@@ -1756,8 +1756,17 @@ fn each_head_step_and_slot_option_shows_in_the_hole_it_is_set_on() {
 }
 
 #[test]
-#[ignore = "known fault: a hole from the inside of a clamp also cuts the wall behind its face"]
-fn a_hole_takes_material_only_on_the_side_it_is_drilled_to() {
+fn a_hole_leaves_what_stands_in_front_of_its_face() {
+    hole_in_a_clamp(&["down"]);
+}
+
+#[test]
+#[ignore = "a hole drilled away from its own face, over a gap, is refused by the engine"]
+fn a_hole_drilled_away_from_its_face_takes_what_is_across_the_gap() {
+    hole_in_a_clamp(&["flipped", "flipped and blind"]);
+}
+
+fn hole_in_a_clamp(ways: &[&str]) {
     let mut failed = Vec::new();
     // In a clamp with a floor of 2 and a lid of 3 over a gap, a hole from the floor's face goes
     // down through the floor, or flipped up through the lid. Blind, it stops 6 mm from the face.
@@ -1766,7 +1775,10 @@ fn a_hole_takes_material_only_on_the_side_it_is_drilled_to() {
         ("down", false, HoleEndCondition::ThroughAll, 0.0, 2.0),
         ("flipped", true, HoleEndCondition::ThroughAll, 7.0, 10.0),
         ("flipped and blind", true, HoleEndCondition::Blind { depth: 6.0 }, 7.0, 8.0),
-    ] {
+    ]
+    .into_iter()
+    .filter(|(what, ..)| ways.contains(what))
+    {
         every(&mut failed, what, || {
             let mut d = block(10.0);
             let s = rect(&mut d, top(2.0), (18.0, 8.0), (10.0, 8.0));

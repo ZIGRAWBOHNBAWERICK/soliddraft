@@ -308,7 +308,7 @@ enum Proved {
     Named(String),
 }
 
-type PartKey = (DocumentId, ContentHash, Option<ConfigurationId>);
+pub(crate) type PartKey = (DocumentId, ContentHash, Option<ConfigurationId>);
 type PlaneKey = (DocumentId, ContentHash, Option<ConfigurationId>, Proved);
 type ShapeKey = (DocumentId, ContentHash, Option<ConfigurationId>, ShapeKind, String);
 
@@ -451,7 +451,7 @@ impl AssemblyDocument {
         Ok(Arc::new(Mutex::new(part)))
     }
 
-    fn keep_proof_part(&mut self, key: PartKey, part: Arc<Mutex<PartDocument>>) {
+    pub(crate) fn keep_proof_part(&mut self, key: PartKey, part: Arc<Mutex<PartDocument>>) {
         if self.proofs.parts.len() == PARTS_KEPT {
             self.proofs.parts.clear();
         }

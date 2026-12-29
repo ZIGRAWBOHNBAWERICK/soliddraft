@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use catallax_import::tolerant::native::NativeLocation;
 use catallax_numbers::{Decider, Refusal};
 
-use super::cover::{Known, ON_FACE, Surfaces};
+use super::cover::Surfaces;
 use super::*;
 
 /// Past this many triangles no side is halved, and the mesh says how far it strays.
@@ -45,7 +45,6 @@ struct Net<'a, 's> {
     points: Vec<Vec3>,
     triangles: Vec<([usize; 3], usize)>,
     seeds: HashMap<(usize, usize), NativeLocation>,
-    known: HashMap<usize, Known>,
     /// How far each corner is from each of its faces.
     corners: HashMap<(usize, usize), Option<f64>>,
     /// How far each side's middle, and each triangle's inside, was found to be.
@@ -65,27 +64,15 @@ impl Net<'_, '_> {
     ) -> Result<Option<(Vec3, Vec<NativeLocation>)>, Refusal> {
         let mut seeds: Vec<Option<NativeLocation>> = faces
             .iter()
-            .map(|face| {
-                let near = near.iter().find_map(|corner| self.seeds.get(&(*corner, *face)));
-                near.copied().or_else(|| self.known.get(face)?.near(point).1)
-            })
+            .map(|face| near.iter().find_map(|corner| self.seeds.get(&(*corner, *face)).copied()))
             .collect();
         let mut on = point;
-        // A foot found from the corners' own that is near for their distance apart is
-        // theirs; only a farther one is worth searching the whole surface for.
-        let mut span: f64 = 0.0;
-        for a in near {
-            for b in near {
-                span = span.max(self.points[*a].distance(self.points[*b]));
-            }
-        }
-        let reach = self.chord.max(span * 0.25);
         // Faces that meet take turns until the point stays on all of them.
         for _ in 0..32 {
             let mut moved: f64 = 0.0;
             for (face, seed) in faces.iter().zip(&mut seeds) {
                 let Some(surface) = self.surfaces.get(self.keys[*face]) else { return Ok(None) };
-                let Some(foot) = surface.foot(on, *seed, reach, dec)? else { return Ok(None) };
+                let Some(foot) = surface.foot(on, *seed, dec)? else { return Ok(None) };
                 moved = moved.max(foot.point.distance(on));
                 on = foot.point;
                 *seed = Some(foot.at);
@@ -109,17 +96,8 @@ impl Net<'_, '_> {
         let Some(surface) = self.surfaces.get(self.keys[face]) else { return Ok(None) };
         let point = self.points[corner];
         // A corner made here was carried onto the face, and its place is at hand.
-        let made = match self.seeds.get(&(corner, face)) {
-            Some(at) => surface.foot(point, Some(*at), ON_FACE, dec)?.map(|foot| (foot.point.distance(point), foot.at)),
-            None => None,
-        };
-        let found = match made {
-            Some(made) => Some(made),
-            None => match self.known.entry(face).or_default().find(surface, point, dec)? {
-                (off, Some(foot)) => Some((off, foot.at)),
-                _ => None,
-            },
-        };
+        let near = self.seeds.get(&(corner, face)).copied();
+        let found = surface.foot(point, near, dec)?.map(|foot| (foot.point.distance(point), foot.at));
         let off = found.map(|(off, _)| off);
         if let Some((_, at)) = found {
             self.seeds.insert((corner, face), at);
@@ -155,18 +133,6 @@ impl Net<'_, '_> {
                 let to = self.points[corners[(i + 1) % 3]].distance(self.points[at]);
                 let from = self.points[corners[(i + 2) % 3]].distance(self.points[at]);
                 room[at] = room[at].min(to.min(from) / 2.0);
-            }
-        }
-        // One found off its face before any was found on it may lie on the surface's other sheet.
-        for again in [false, true] {
-            for (at, faces) in faces.iter().enumerate() {
-                for &face in faces {
-                    if again && self.corner(at, face, dec)?.is_some_and(|off| off > ON_FACE) {
-                        self.corners.remove(&(at, face));
-                        self.seeds.remove(&(at, face));
-                    }
-                    self.corner(at, face, dec)?;
-                }
             }
         }
         for (at, faces) in faces.iter().enumerate() {
@@ -424,7 +390,6 @@ pub(super) fn fit(sample: &Sample, surfaces: &Surfaces<'_>, chord: f64, dec: &mu
         points,
         triangles,
         seeds: HashMap::new(),
-        known: HashMap::new(),
         corners: HashMap::new(),
         sided: HashMap::new(),
         inner: HashMap::new(),

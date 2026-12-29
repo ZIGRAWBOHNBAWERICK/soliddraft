@@ -317,6 +317,13 @@ fn a_part_open_in_two_tabs_is_one_part() {
     push(&mut app, AppAction::BringPartForward(block));
     let older = "block was changed in another tab. This tab shows it as it was.";
     assert_eq!(text(&app, Shown::Part), older);
+    // The app looks at the files every two seconds, and finds what the other tab saved.
+    let looked = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < looked {
+        app.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(text(&app, Shown::Part), older);
     assert_eq!(text(&app, Shown::Precision), "This report is of block. The part in front is block.");
     case.frame(&mut app, "older-tab");
     app.state_mut().state.assembly.session.as_mut().unwrap().assume_quick();

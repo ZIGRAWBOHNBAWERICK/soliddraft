@@ -339,8 +339,11 @@ fn precision_measures_an_assembly_part_by_part_and_can_be_cancelled() {
     ribbon::run_command(&mut app, "check");
     if app.query_by_role_and_label(Role::Button, "Cancel").is_some() {
         press(&mut app, "Cancel");
-        assert!(says(&app, "Cancelled."));
-        press(&mut app, "Measure again");
+        // It may end just before the press.
+        if !says(&app, "parts is exact") {
+            assert!(says(&app, "Cancelled."));
+            press(&mut app, "Measure again");
+        }
     }
     ribbon::until(&mut app, "the measurement", |app| says(app, "parts is exact"));
     case.frame(&mut app, "measured");

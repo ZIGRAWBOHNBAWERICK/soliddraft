@@ -6,7 +6,7 @@
     {
       "tool": "preview_import",
       "arguments": {
-        "path": "ci/fixtures/import/occt-sphere.igs",
+        "path": "ci/fixtures/import/stretched-sphere.igs",
         "format": "iges"
       },
       "refused": "transform that changes lengths or angles",
@@ -150,7 +150,7 @@
     {
       "tool": "preview_import",
       "arguments": {
-        "path": "ci/fixtures/import/occt-sphere.igs",
+        "path": "ci/fixtures/import/stretched-sphere.igs",
         "format": "iges"
       },
       "refused": "transform that changes lengths or angles",

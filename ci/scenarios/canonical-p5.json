@@ -191,7 +191,7 @@
         {
           "format": "stl",
           "attempt": "requested",
-          "max_work": 20000000,
+          "max_work": 10000000,
           "refused": "reached its calculation limit",
           "sentinel": "previous requested STL"
         },

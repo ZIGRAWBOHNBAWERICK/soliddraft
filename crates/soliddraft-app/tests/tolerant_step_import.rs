@@ -142,8 +142,7 @@ fn a_tolerant_part_is_measured_read_and_written_as_a_mesh() {
         let square = tool(doc, "measure", square).unwrap();
         assert!((square["value"].as_f64().unwrap() - 90.0).abs() < 1e-6, "{square}");
         // A command that needs an exact body says so and what works instead, and changes nothing.
-        let shell = json!({ "open_faces": [top], "thickness": 1 });
-        let refused = tool(doc, "shell", shell).unwrap_err();
+        let refused = tool(doc, "thicken", json!({ "faces": [top], "thickness": 1, "side": "front" })).unwrap_err();
         assert!(
             refused.contains("this imported body is approximate, so use an exact body") && doc.features.len() == 1,
             "{refused}"
@@ -430,8 +429,9 @@ fn a_mesh_of_a_tolerant_part_stays_within_the_figure_it_states() {
     assert!(stated <= 0.01 && found <= stated + 1e-5, "stated {stated}, found {found}");
 }
 
-/// A turned block with a countersunk hole, asked for a tenth of the usual chord: the mesh
-/// gets there, and holds the exact volume within its area times the figure.
+/// A turned block with a countersunk hole, written to 0.0000001 mm so that it does not open exact,
+/// and asked for a tenth of the usual chord. The mesh gets there, and holds the exact volume within
+/// its area times the figure.
 fn countersunk_part_keeps_its_figure() {
     let mut source = Document::new("Source", soliddraft_app::startup::kernel());
     let profile = ProfileKind::Rectangle { width: 30.0, height: 20.0 };
@@ -452,14 +452,15 @@ fn countersunk_part_keeps_its_figure() {
     let body = kernel.hole(&OpTag::new("h"), source.display_body().unwrap(), &hole).unwrap().body;
     let exact = kernel.mass_properties(body).unwrap();
     let step = kernel.export_step(body, &StepOptions::default()).unwrap().text;
-    let (triangles, stated) = stl(&open("Sunk", &turned(&step, 53.0, 11.0)), 0.001);
+    let (triangles, stated) = stl(&open("Sunk", &turned(&step, 53.0, 11.0, 7)), 0.001);
     let volume: f64 = triangles.iter().map(|[a, b, c]| a.dot(b.cross(*c)) / 6.0).sum();
     assert!(stated <= 0.001, "stated {stated}");
     assert!((volume - exact.volume).abs() <= exact.area * stated, "{volume} against {}", exact.volume);
 }
 
-/// Turns every point and direction of a STEP text about Y, then about X.
-fn turned(step: &str, about_y: f64, about_x: f64) -> String {
+/// Turns every point and direction of a STEP text about Y, then about X, and writes them to so many
+/// digits after the point.
+fn turned(step: &str, about_y: f64, about_x: f64, digits: usize) -> String {
     let (sy, cy) = about_y.to_radians().sin_cos();
     let (sx, cx) = about_x.to_radians().sin_cos();
     let turn = |line: &str| {
@@ -469,8 +470,8 @@ fn turned(step: &str, about_y: f64, about_x: f64) -> String {
         let v: Vec<f64> = line[open..close].split(',').map(|x| x.trim().parse().unwrap()).collect();
         let [x, y, z] = <[f64; 3]>::try_from(v).ok()?;
         let [x, z] = [cy * x + sy * z, -sy * x + cy * z];
-        let out =
-            [x, cx * y - sx * z, sx * y + cx * z].map(|a| format!("{:.15}", if a.abs() < 1e-12 { 0.0 } else { a }));
+        let written = |a: f64| format!("{:.digits$}", if a.abs() < 1e-12 { 0.0 } else { a });
+        let out = [x, cx * y - sx * z, sx * y + cx * z].map(written);
         Some(format!("{}{}{}", &line[..open], out.join(","), &line[close..]))
     };
     step.lines().map(|line| turn(line).unwrap_or_else(|| line.to_owned())).collect::<Vec<_>>().join("\n")
@@ -529,7 +530,7 @@ fn a_turned_part_reads_as_the_part_does() {
             exact.channels.len(),
         );
         for (about_y, about_x) in [(37.0, 0.0), (53.0, 11.0), (29.0, -41.0)] {
-            let doc = open(name, &turned(&step, about_y, about_x));
+            let doc = open(name, &turned(&step, about_y, about_x, 15));
             let body = doc.display_body().unwrap();
             // Some open exact and some do not, and both read alike.
             let facing = |normal: Vec3| {

@@ -696,11 +696,11 @@ impl Approximate {
             .collect();
         Ok(Topology {
             kind: self.kind(),
-            faces,
             edges,
             vertex_count: vertices.len(),
             vertices,
-            bbox: bounds(sample.positions.iter().copied().map(Vec3::from), chord),
+            bbox: around(&faces),
+            faces,
             display_chord_height: Some(chord),
             index: Default::default(),
         })
@@ -763,14 +763,26 @@ impl Approximate {
     /// strays from them gives no numbers.
     fn measure_faces(&self) -> KernelResult<cover::Measured> {
         if let Geometry::Opened(opened) = &self.geometry {
-            if let Some(mass) = imported::healed_mass(opened) {
+            let (mass, tried) = imported::healed_mass(opened, crate::WEIGHT_WORK);
+            if let Some(mass) = mass {
                 return Ok(shown(mass, true));
             }
-            // A healed body's display is Catallax's mesh of a checked model, which follows it.
             if opened.healed().is_some() {
-                return Ok(shown(self.display_mass()?, false));
+                return match self.walk_faces() {
+                    Ok(measured) => Ok(cover::Measured { settled: measured.settled && tried, ..measured }),
+                    Err(error) if stopped() => Err(error),
+                    // The display of a large part can lie far from its faces, so it comes last.
+                    Err(_) => match imported::healed_mass(opened, crate::MASS_WORK).0 {
+                        Some(mass) => Ok(shown(mass, true)),
+                        None => self.display_mass().map(|mass| shown(mass, false)),
+                    },
+                };
             }
         }
+        self.walk_faces()
+    }
+
+    pub(crate) fn walk_faces(&self) -> KernelResult<cover::Measured> {
         self.on_faces(|sample, surfaces, chord, dec| cover::measure(sample, surfaces, chord, cover::WALK_WORK, dec))
     }
 
@@ -1148,6 +1160,13 @@ fn bounds(points: impl Iterator<Item = Vec3>, padding: f64) -> Aabb {
     }
     let pad = Vec3::new(padding, padding, padding);
     if any { Aabb { min: min - pad, max: max + pad } } else { Aabb { min: Vec3::ZERO, max: Vec3::ZERO } }
+}
+
+/// The box around a body's faces. Its display can hold points that no face uses, which lie
+/// anywhere. A face with no place has an empty box.
+pub(crate) fn around(faces: &[FaceInfo]) -> Aabb {
+    let placed = faces.iter().map(|face| face.bbox).filter(|bbox| bbox.min != bbox.max);
+    bounds(placed.flat_map(|bbox| [bbox.min, bbox.max]), 0.0)
 }
 
 /// The triangles of each face a display drew, by the face's key.

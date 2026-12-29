@@ -192,13 +192,16 @@ fn u3d(pdf: &[u8]) -> Triangles {
     (0..faces).map(|face| [1, 3, 5].map(|field| point(word(first + 28 * face + 4 * field) as usize))).collect()
 }
 
-/// Whether every side of a triangle is run once each way.
+/// Whether every side of a triangle is run once each way. One shorter than the rounding is a point.
 fn closed(mesh: &[[Vec3; 3]]) -> bool {
     let at = |p: Vec3| [p.x, p.y, p.z].map(|v| (v * 1e4).round() as i64);
     let mut sides = std::collections::BTreeMap::new();
     for [a, b, c] in mesh {
         for (from, to) in [(a, b), (b, c), (c, a)] {
             let (from, to) = (at(*from), at(*to));
+            if from == to {
+                continue;
+            }
             *sides.entry((from.min(to), from.max(to))).or_insert(0) += if from < to { 1 } else { -1 };
         }
     }

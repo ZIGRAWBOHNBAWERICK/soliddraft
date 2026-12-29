@@ -389,7 +389,7 @@ impl Document {
         Snapshot {
             id: self.id,
             recipe: self.recipe(),
-            readings: self.readings.to_value(&self.features),
+            readings: self.readings_value(),
             settings: self.settings.clone(),
             view: self.view.clone(),
             backend: self.kernel.backend(),
@@ -520,7 +520,7 @@ impl Document {
     }
 
     fn manifest_for(&self, extras: &Extras<'_>) -> Manifest {
-        let readings = self.readings.to_value(&self.features).is_some();
+        let readings = self.readings_value().is_some();
         let mut m = part_manifest(self.id, &self.kernel.backend(), &self.truth(), readings, &self.settings, &self.view);
         m.semantic_hash = as_stated(m.semantic_hash, &self.stated_revision);
         m.called = self.called_in(extras.saved_as);
@@ -560,7 +560,7 @@ impl Document {
     /// The part file's bytes, with what `extras` adds or leaves out.
     pub fn to_bytes_with(&self, extras: &Extras<'_>) -> Result<Vec<u8>, FileError> {
         let mut entries = vec![Entry::new(PART, self.part_json().into_bytes())];
-        entries.extend(readings_entry(self.readings.to_value(&self.features).as_ref())?);
+        entries.extend(readings_entry(self.readings_value().as_ref())?);
         entries.extend(optional_entries(&self.settings, &self.view)?);
         let mut m = self.manifest_for(extras);
         if self.saves_display_data(extras) {
@@ -1452,7 +1452,7 @@ impl Document {
         // `part` is as [`Self::truth`] gives it, and the files it and the history name are once.
         kept_value(|| {
             let part = serde_json::to_value(self.recipe()).expect("a recipe always serialises");
-            serde_json::json!({"part":part, "readings":self.readings.to_value(&self.features),
+            serde_json::json!({"part":part, "readings":self.readings_value(),
                 "id":self.id, "settings":self.settings,
                 "undo":self.undo, "redo":self.redo, "backend":self.kernel.backend()})
         })

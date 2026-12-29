@@ -23,11 +23,14 @@ struct Importer {
     solids: usize,
     curved: bool,
     unsupported: bool,
+    /// How many times a body was weighed.
+    weighs: std::sync::atomic::AtomicUsize,
 }
 
 impl Importer {
     fn new(solids: usize) -> Arc<Importer> {
-        Arc::new(Importer { inner: CatallaxKernel::new(), solids, curved: false, unsupported: false })
+        let inner = CatallaxKernel::new();
+        Arc::new(Importer { inner, solids, curved: false, unsupported: false, weighs: Default::default() })
     }
 }
 
@@ -72,7 +75,11 @@ impl Kernel for Importer {
         self.inner.tessellate_edges(body, params)
     }
     fn mass_properties(&self, body: BodyId) -> KernelResult<MassProperties> {
+        self.weighs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.inner.mass_properties(body)
+    }
+    fn cached_mass_properties(&self, body: BodyId) -> Option<MassProperties> {
+        self.inner.cached_mass_properties(body)
     }
     fn validate(&self, body: BodyId) -> KernelResult<Validation> {
         self.inner.validate(body)
@@ -390,6 +397,16 @@ fn a_configured_import_saves_before_and_after_it_is_reopened() {
     let kernel = Importer::new(1);
     let mut doc = Document::new("Part1", kernel.clone());
     let id = add(&mut doc, FeatureKind::ImportStep(import())).unwrap();
+    // Opening does not wait for the weight: the part is there and saves before anyone asks.
+    let measured = |doc: &Document| {
+        let bytes = doc.to_bytes().unwrap();
+        let text = soliddraft_document::manifest::Package::from_bytes(&bytes).unwrap().read_text("readings.json");
+        serde_json::from_str::<serde_json::Value>(&text.unwrap().unwrap()).unwrap()["1"]["import"]["measured"].clone()
+    };
+    assert!(measured(&doc)["volume_mm3"].is_null(), "{}", measured(&doc));
+    assert_eq!(kernel.weighs.load(std::sync::atomic::Ordering::Relaxed), 0);
+    // Once it has been weighed, the saved part records the volume.
+    doc.kernel().mass_properties(doc.body().unwrap()).unwrap();
     configure(&mut doc, "First");
     let revision = doc.semantic_hash();
     let mut doc = Document::from_bytes(&doc.to_bytes().unwrap(), kernel.clone()).unwrap();

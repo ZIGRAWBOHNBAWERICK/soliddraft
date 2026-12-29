@@ -815,6 +815,63 @@ fn a_fillet_both_constructions_refuse_says_so_in_the_panel() {
     app.render().unwrap().save(proof_folder().join("fillet-trim-refusal.png")).unwrap();
 }
 
+/// A 60 x 40 x 10 plate with a 10 mm hole 15 mm from its nearest side: the hole's rim and
+/// that side's edge round together until the two rounds meet at 5 mm.
+fn plate_with_a_hole() -> Document {
+    let mut doc = Document::new("Plate", soliddraft_app::startup::kernel());
+    let sketch = doc
+        .apply(Command::AddSketch { plane: SketchPlane::Reference { plane: PlaneKind::Top, offset: 0.0 } })
+        .unwrap()
+        .unwrap();
+    let mut drawing = soliddraft_sketch::Sketch::new();
+    drawing.rectangle(P2::new(0.0, 0.0), 60.0, 40.0).unwrap();
+    drawing.circle_at(P2::new(10.0, 5.0), 10.0).unwrap();
+    doc.apply(Command::EditSketch { id: sketch, sketch: drawing }).unwrap();
+    doc.apply(Command::AddExtrude {
+        params: ExtrudeParams { sketch: Some(sketch), depth: 10.0, ..Default::default() },
+        via_assistant: false,
+    })
+    .unwrap();
+    doc
+}
+
+/// The plate's top face takes the fillet on all five edges at the size the form opens with.
+/// A radius past the one where the rounds meet names both edges, and the radius on the
+/// button is one that builds.
+#[test]
+fn a_plate_and_its_hole_round_together_and_a_radius_is_offered_only_when_it_builds() {
+    let _gpu = gpu();
+    let mut app = harness(plate_with_a_hole());
+    // The hole's edge turns into a torus: at a depth its circle has grown by d, and the
+    // outline has shrunk by d, where d integrates to r^2 (1 - pi/4) and d^2 to
+    // r^3 (5/3 - pi/2).
+    let expected = |r: f64| {
+        let pi = std::f64::consts::PI;
+        let (first, second) = (r * r * (1.0 - pi / 4.0), r.powi(3) * (5.0 / 3.0 - pi / 2.0));
+        24_000.0 - 250.0 * pi - 200.0 * first + 4.0 * second - pi * (10.0 * first + second)
+    };
+    click_world(&mut app, glam::Vec3::new(-15.0, 0.0, 10.0));
+    button(&mut app, "Fillet");
+    {
+        let editor = app.state().state.editor.as_ref().expect("Fillet opens on a face pick");
+        assert_eq!(editor.edges().len(), 5);
+        assert_eq!(rounding_size(editor), 4.0, "the size the form opens with");
+        assert!(editor.error.is_none() && editor.preview.result.is_some(), "4 mm previews: {:?}", editor.error);
+    }
+    type_field(&mut app, "Radius value", "30");
+    app.run_steps(30);
+    let said = app.query_all_by_label_contains("meet each other").next().is_some();
+    let why = app.state().state.editor.as_ref().unwrap().error.clone();
+    assert!(said, "the panel says which rounds meet: {why:?}");
+    app.render().unwrap().save(proof_folder().join("fillet-plate-and-hole-refusal.png")).unwrap();
+    button(&mut app, "Apply 4.99 mm radius");
+    app.run_steps(30);
+    let state = &app.state().state;
+    assert!(state.editor.is_none(), "the offered radius built: {:?}", state.note.as_ref().map(|n| &n.text));
+    let got = volume(&state.doc);
+    assert!(close(got, expected(4.99)), "{got} not {}", expected(4.99));
+}
+
 // ---------------------------------------------------------------------------
 // (2) and (3) A kernel refusal: the typed reason, and a part that stays usable.
 

@@ -370,6 +370,9 @@ impl Default for ViewportState {
 
 /// The band at the viewport's bottom that the heads-up pills and the navigation bar take.
 pub(crate) const HUD_BAND: f32 = 84.0;
+/// The options bar, which floats over a view's top whenever something is selected or a form is
+/// open.
+const OPTIONS_BAND: f32 = crate::options_bar::HEIGHT + 8.0;
 /// The band at the viewport's top that an open sketch's status takes.
 const SKETCH_STATUS_BAND: f32 = 60.0;
 
@@ -498,16 +501,7 @@ impl ViewportState {
         let mut events = ViewportEvents::default();
         let rect = ui.available_rect_before_wrap();
         self.rect = rect;
-        // A fit frames the part clear of the heads-up pills and the navigation bar at the
-        // bottom, and of an open sketch's status at the top.
-        self.camera.set_framing(camera::Framing {
-            // A part keeps clear of the options bar, which floats over the viewport's top
-            // whenever something is selected or a form is open.
-            top: if sketching { SKETCH_STATUS_BAND } else { crate::options_bar::HEIGHT + 8.0 },
-            bottom: HUD_BAND,
-            height: rect.height(),
-            width: rect.width(),
-        });
+        self.frame_fits(if sketching { SKETCH_STATUS_BAND } else { OPTIONS_BAND });
         let response = ui.allocate_rect(rect, Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "3D viewport"));
         events.worked = response.clicked() || response.drag_stopped_by(egui::PointerButton::Primary);
@@ -912,9 +906,18 @@ impl ViewportState {
             self.context_pick.filter(|pick| pick.rect == rect && pick.view == view && pick.revision == revision);
     }
 
+    /// Tells the camera the room of the view just laid out. A fit frames the model clear of the
+    /// heads-up pills and the navigation bar at the bottom, and of `top`, what floats over the
+    /// view's top.
+    fn frame_fits(&mut self, top: f32) {
+        let (height, width) = (self.rect.height(), self.rect.width());
+        self.camera.set_framing(camera::Framing { top, bottom: HUD_BAND, height, width });
+    }
+
     /// The room of an assembly's view, before anything is drawn in it.
     pub(crate) fn assembly_area(&mut self, ui: &mut egui::Ui) -> egui::Response {
         self.rect = ui.available_rect_before_wrap();
+        self.frame_fits(OPTIONS_BAND);
         let response = ui.allocate_rect(self.rect, Sense::click_and_drag());
         response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Other, true, "Assembly viewport"));
         response

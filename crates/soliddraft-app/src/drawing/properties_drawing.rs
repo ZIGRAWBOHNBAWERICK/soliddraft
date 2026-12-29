@@ -762,11 +762,12 @@ fn annotation_panel(
                     };
                     let unit = if d.kind == DimensionKind::Angular { "°" } else { " mm" };
                     value_row(ui, "Measured", &format!("{value:.2}{unit} (reference)"));
+                    let own = |value| soliddraft_kernel_api::pmi::signed(value, |v| v.to_string());
                     let tol = match d.tolerance {
                         Tolerance::None => "None".to_owned(),
                         Tolerance::Symmetric { value } => format!("Bilateral ± {value}"),
-                        Tolerance::Deviation { upper, lower } => format!("Deviation +{upper} / {lower}"),
-                        Tolerance::Limits { upper, lower } => format!("Limits +{upper} / {lower}"),
+                        Tolerance::Deviation { upper, lower } => format!("Deviation {} / {}", own(upper), own(lower)),
+                        Tolerance::Limits { upper, lower } => format!("Limits {} / {}", own(upper), own(lower)),
                         Tolerance::Fit { class } => format!("Class {class}"),
                         Tolerance::Basic => "Basic".to_owned(),
                     };

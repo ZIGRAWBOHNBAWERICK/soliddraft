@@ -95,7 +95,17 @@ pub struct DanglingAnnotation {
 /// pins the drawing's model reference at the part's revision. This is the drawing half
 /// of a Rebuild; the caller binds and re-paths the reference (see
 /// `soliddraft_document::resolve::repin`).
+///
+/// A drawing that cannot follow, such as one whose hole table no longer fits its sheet, stays as
+/// it was.
 pub fn update_from_model(drawing: &mut Drawing, part: &Part) -> Result<UpdateReport, DrawingError> {
+    let mut next = drawing.clone();
+    let report = follow_model(&mut next, part)?;
+    *drawing = next;
+    Ok(report)
+}
+
+fn follow_model(drawing: &mut Drawing, part: &Part) -> Result<UpdateReport, DrawingError> {
     let index = PartIndex::build(part)?;
     let mut report = UpdateReport {
         digest_before: drawing.model.pinned.clone(),
@@ -172,7 +182,7 @@ pub fn update_from_model(drawing: &mut Drawing, part: &Part) -> Result<UpdateRep
     let failed = |id| report.dangling_views.iter().any(|failure| failure.view == id);
     for sheet in &mut drawing.sheets {
         let symbols = library::template(sheet.template.as_str()).style_file().symbols.clone();
-        refresh_hole_tables(sheet, &index, &contexts, |view| !failed(view));
+        refresh_hole_tables(sheet, &index, &contexts, |view| !failed(view))?;
         for a in &mut sheet.annotations {
             let Some(ctx) = contexts.get(&a.view) else { continue };
             if failed(a.view) || sheet.views.iter().any(|v| v.id == a.view && v.excluded_from_update) {
@@ -429,7 +439,7 @@ fn regenerate(
     }
     let shown = shown_transforms(drawing);
     for sheet in &mut staged.sheets {
-        refresh_hole_tables(sheet, &index, &contexts, |view| ids.contains(&view));
+        refresh_hole_tables(sheet, &index, &contexts, |view| ids.contains(&view))?;
         let symbols = &library::template(sheet.template.as_str()).style_file().symbols;
         for a in sheet.annotations.iter_mut().filter(|a| ids.contains(&a.view)) {
             let context = &contexts[&a.view];
@@ -449,20 +459,27 @@ fn refresh_hole_tables(
     index: &PartIndex,
     contexts: &Contexts,
     updated: impl Fn(ViewId) -> bool,
-) {
-    let Some(namer) = index.namer() else { return };
+) -> Result<(), DrawingError> {
+    let Some(namer) = index.namer() else { return Ok(()) };
     for table in &mut sheet.tables {
         if let Some(view) = table.hole_view.filter(|&view| updated(view))
             && let Some(ctx) = contexts.get(&view)
             && sheet.views.iter().any(|v| v.id == view && !v.excluded_from_update)
         {
+            let fits = |t: &crate::Table| crate::display::fits_sheet(sheet.template.as_str(), t.position, t.size());
+            let fitted = fits(table);
             match table.kind {
                 // A pattern with nothing left to list keeps its table, empty.
                 crate::TableKind::Bend => table.bends = ctx.bend_rows().unwrap_or_default(),
                 _ => table.holes = ctx.projected.hole_rows(namer),
             }
+            // One the user put past the edge stays theirs.
+            if fitted {
+                table.keep_on(sheet.template.as_str())?;
+            }
         }
     }
+    Ok(())
 }
 
 fn collect(drawing: &Drawing, report: &mut UpdateReport) {

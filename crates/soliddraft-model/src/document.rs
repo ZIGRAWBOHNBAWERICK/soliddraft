@@ -77,7 +77,9 @@ pub struct BuiltSketch {
 /// the tree names them: "...; runs into Boss-Extrude1 · Side of arc 3".
 pub const RUNS_INTO: &str = "; runs into ";
 
-/// What a refusal ends with when the blends of two picked edges meet each other.
+/// What a refusal adds when the blends of two picked edges meet each other, before the faces
+/// beyond the two edges where the tree has names for them: "...; blends meet at
+/// Boss-Extrude1 · Side of line 2 and Hole1 · Wall".
 pub const BLENDS_MEET: &str = "; blends meet";
 
 /// What a refused fillet's message adds before the two faces it is too large to fit

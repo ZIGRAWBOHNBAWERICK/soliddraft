@@ -342,6 +342,8 @@ pub struct FeatureEditor {
     /// Why OK was refused, with the values it was refused for. It shows until a value
     /// changes.
     refused: Option<(EditorParams, String)>,
+    /// The radius a refused fillet offers instead, which the preview has built.
+    fits: Option<f64>,
     /// A revolve's Merge result: join the body it grows from. Off starts a new body. An
     /// extrusion keeps its own in its parameters.
     pub merge: bool,
@@ -507,6 +509,7 @@ impl FeatureEditor {
             marked: (Vec::new(), None),
             last: None,
             refused: None,
+            fits: None,
             merge: true,
             show_preview: true,
             unread: false,
@@ -571,13 +574,32 @@ impl FeatureEditor {
     }
 
     pub(crate) fn suggested_fillet_radius(&self) -> Option<f64> {
-        let EditorParams::Fillet(params) = &self.params else { return None };
-        if self.feedback.pick.is_some() {
+        if self.feedback.pick.is_some() || self.last.as_ref() != Some(&self.params) {
             return None;
         }
-        let reason =
-            self.refusal().or_else(|| self.error.as_deref().filter(|_| self.last.as_ref() == Some(&self.params)))?;
-        crate::geometry_message::suggested_fillet_radius(reason, params.radius)
+        self.fits
+    }
+
+    /// The radius under the limit a refusal of `params` states, once it has built. A limit is
+    /// where one cause of the refusal starts, and another may start sooner, so a refused try
+    /// goes on from its own limit.
+    fn radius_that_builds(
+        doc: &Document,
+        params: &FilletParams,
+        before: Option<soliddraft_kernel_api::BodyId>,
+        refusal: &str,
+    ) -> Option<f64> {
+        const TRIES: usize = 3;
+        let mut params = params.clone();
+        let mut refusal = refusal.to_owned();
+        for _ in 0..TRIES {
+            params.radius = crate::geometry_message::suggested_fillet_radius(&refusal, params.radius)?;
+            match doc.preview_rounding(&params.blend(), false, before) {
+                Ok(_) => return Some(params.radius),
+                Err(why) => refusal = why,
+            }
+        }
+        None
     }
 
     pub fn title(&self) -> String {
@@ -743,6 +765,7 @@ impl FeatureEditor {
             return;
         }
         self.last = Some(self.params.clone());
+        self.fits = None;
         self.off_face = match &self.params {
             EditorParams::Hole(h) => h.positions_off_face(doc),
             _ => Vec::new(),
@@ -855,6 +878,9 @@ impl FeatureEditor {
             }
             Err(e) => {
                 self.preview = Preview::default();
+                if let EditorParams::Fillet(params) = &self.params {
+                    self.fits = Self::radius_that_builds(doc, params, before, &e);
+                }
                 self.error = Some(e);
             }
         }

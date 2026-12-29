@@ -14,11 +14,14 @@ use soliddraft_kernel_api::{
     Aabb, BodyId, EdgeId, EdgeInfo, FaceId, FaceInfo, FilletStyle, SurfaceKind, Topology, Vec3,
 };
 
-use crate::document::{BLENDS_MEET, Document, RUNS_INTO};
+use crate::document::{BLENDS_MEET, Document, FITS_BETWEEN, RUNS_INTO};
 use crate::feature::BlendFeature;
 
 /// The kernel's refusals of a blend for want of room.
 const NO_ROOM: [&str; 2] = ["fillet.unsupported-overflow", "chamfer.unsupported-overflow"];
+
+/// The kernel's refusal of a radius that misses one face of an edge altogether.
+const TOO_LARGE: &str = "fillet.radius-too-large";
 
 /// How many points of a boundary are tried before closing in on the nearest.
 const TRIES: usize = 64;
@@ -47,6 +50,8 @@ struct Reached {
     /// The faces beyond the boundaries reached there; none where another picked edge's blend
     /// is what it meets.
     faces: Vec<FaceId>,
+    /// The faces beyond the two picked edges whose blends meet there.
+    pair: Vec<FaceId>,
 }
 
 impl Document {
@@ -61,17 +66,37 @@ impl Document {
         b: &BlendFeature,
         chamfer: bool,
     ) -> String {
-        if !NO_ROOM.iter().any(|code| message.contains(code)) {
+        let too_large = message.contains(TOO_LARGE);
+        if !too_large && !NO_ROOM.iter().any(|code| message.contains(code)) {
             return message;
         }
         let Ok(topology) = self.view_of(body) else { return message };
         let Some(reached) = self.first_reached(&topology, body, edges, b, chamfer) else { return message };
-        let mut names: Vec<String> = Vec::new();
-        for label in reached.faces.iter().filter_map(|face| self.face_label(*face)) {
-            if !names.contains(&label.text) {
-                names.push(label.text);
+        // Which face the ball misses says more than what a smaller one reaches, unless the
+        // blends meet before that.
+        let mut message = message;
+        if too_large {
+            let stated = message
+                .split("; radius limit ")
+                .skip(1)
+                .filter_map(|rest| rest.split_once(" mm")?.0.parse::<f64>().ok())
+                .fold(f64::INFINITY, f64::min);
+            if reached.pair.is_empty() || reached.share * b.size > stated + 1e-3 {
+                return message;
             }
+            let ends = [RUNS_INTO, FITS_BETWEEN].into_iter().filter_map(|marker| message.find(marker)).min();
+            message.truncate(ends.unwrap_or(message.len()));
         }
+        let named = |faces: &[FaceId]| {
+            let mut names: Vec<String> = Vec::new();
+            for label in faces.iter().filter_map(|face| self.face_label(*face)) {
+                if !names.contains(&label.text) {
+                    names.push(label.text);
+                }
+            }
+            names
+        };
+        let names = named(&reached.faces);
         if names.is_empty() && !reached.faces.is_empty() {
             return message;
         }
@@ -85,7 +110,10 @@ impl Document {
             format!("; radius limit {} mm", (reached.share * size * 1000.0).round() / 1000.0)
         });
         match names.is_empty() {
-            true => format!("{message}{limit}{BLENDS_MEET}"),
+            true => match named(&reached.pair) {
+                at if at.is_empty() => format!("{message}{limit}{BLENDS_MEET}"),
+                at => format!("{message}{limit}{BLENDS_MEET} at {}", at.join(" and ")),
+            },
             false => format!("{message}{limit}{RUNS_INTO}{}", names.join(" and ")),
         }
     }
@@ -137,11 +165,17 @@ impl Document {
                     if share <= 1e-6 || share > 1.0 + 1e-9 {
                         continue;
                     }
-                    let faces = if toward.is_some() { Vec::new() } else { vec![beyond] };
+                    let (faces, pair) = match toward {
+                        Some(_) => {
+                            let own = e.faces.iter().copied().filter(|&f| f != face.id);
+                            (Vec::new(), own.chain([beyond]).collect())
+                        }
+                        None => (vec![beyond], Vec::new()),
+                    };
                     match &mut first {
                         Some(r) if (share - r.share).abs() <= 1e-6 => r.faces.extend(faces),
                         Some(r) if share > r.share => {}
-                        _ => first = Some(Reached { share, faces }),
+                        _ => first = Some(Reached { share, faces, pair }),
                     }
                 }
             }

@@ -665,7 +665,7 @@ mod tests {
     #[test]
     fn an_exact_construction_without_end_leaves_work_for_the_body_as_it_stands() {
         let kernel = CatallaxKernel::new();
-        let body = imported(&kernel, CLOSED.as_bytes());
+        let body = read_at(&kernel, CLOSED.as_bytes(), None);
         assert_eq!(kernel.body_accuracy(body).unwrap(), BodyAccuracy::Exact);
         let face = kernel.topology(body).unwrap().faces.swap_remove(0);
         let hole = Hole {
@@ -690,8 +690,9 @@ mod tests {
                 kernel.native(state, &tag, OpKind::Hole, body, &[body], native.clone(), None, &[], way)
             }));
         });
-        let drilled = made.unwrap().unwrap().body;
-        assert_eq!(kernel.body_accuracy(drilled).unwrap(), BodyAccuracy::Tolerant);
+        let volume = |body| kernel.mass_properties(body).unwrap().volume.without_mark();
+        let taken = volume(body) - volume(made.unwrap().unwrap().body);
+        assert!((taken - std::f64::consts::PI / 4.0).abs() < 0.001, "{taken}");
         assert!(work.unwrap().unwrap() < crate::EDIT_STOPGAP_WORK / 2);
     }
 
@@ -750,7 +751,7 @@ mod tests {
         imported_at(kernel, source, None)
     }
 
-    fn imported_at(kernel: &CatallaxKernel, source: &[u8], pose: Option<&ImportPose>) -> BodyId {
+    fn read_at(kernel: &CatallaxKernel, source: &[u8], pose: Option<&ImportPose>) -> BodyId {
         let options = Default::default();
         let sha256 = catallax_import::sha256_hex(source);
         let request = ImportStepRequest {
@@ -765,7 +766,11 @@ mod tests {
             numbering: None,
             pose,
         };
-        let body = kernel.import_step(&OpTag::new("box"), &request).unwrap().bodies[0].result.body;
+        kernel.import_step(&OpTag::new("box"), &request).unwrap().bodies[0].result.body
+    }
+
+    fn imported_at(kernel: &CatallaxKernel, source: &[u8], pose: Option<&ImportPose>) -> BodyId {
+        let body = read_at(kernel, source, pose);
         assert_eq!(kernel.body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
         body
     }

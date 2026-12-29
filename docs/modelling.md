@@ -644,6 +644,33 @@ Another shaft, a hole's edge or a thread longer than the shaft is refused with t
 The `thread` line takes `edge`, `size` and optionally `pitch`, `class` and `length`. With
 `feature` it changes a saved thread.
 
+### Freeform shapes
+
+A freeform shape is a smooth body that follows a cage, a box or a ring of flat faces around
+it. Use it for handles, shells, bottles and other shapes that no sketch describes.
+
+1. Choose **Freeform** in Create and start with a box or a ring. Give its size.
+2. Pull the cage. Drag a point, an edge or a face, or use the handle to move, turn or scale
+   what is picked, or type the number. Hold Alt while pulling a face to grow new faces from
+   it. **Add loop** makes the cage finer where you point. The mirrors keep two sides the same.
+3. Press **Finish**. The shape is now an ordinary body.
+
+Then work on it as on any other body. For a flat face, sketch a rectangle on the Top plane at
+the height you want, larger than the shape, and **Cut** through all. **Hole** drills into a
+flat face. **Extrude** joins a plate or a boss to it. **Fillet** rounds the edges you pick.
+**Shell** hollows it to the wall you give and leaves the picked faces open. **Export STEP**
+writes it as a solid for other CAD programs. Double-click the shape in the tree to open the
+cage again. The cuts, holes and rounds after it follow.
+
+Hollow before you round: hollowing a shape whose edge is already rounded can be refused.
+Hollowing takes much longer than the other steps, up to a minute or more on a large shape,
+and so does working out the volume of the hollowed part.
+
+In a script, `part.form` makes a shape from a box, a ring or a whole cage, and
+`part.edit_form` pulls it ([code mode](code-mode.md)). The scripts
+`crates/soliddraft-app/tests/scripts/form-*.ts` make a palm stone, a grip, a pod on a plate,
+a three-way joint, a mouse shell and a bottle from their cages.
+
 ### Shell
 
 Shell hollows the body with a wall of the given thickness and opens the picked faces. The

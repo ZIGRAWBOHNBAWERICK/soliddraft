@@ -343,8 +343,9 @@ fn a_loose_lofted_part_is_hollowed_whole_or_not_at_all() {
             soliddraft_app::script::run(&mut part.state.doc, &source, "").map(drop).map_err(|why| why.to_string())
         };
         if let Err(why) = made {
-            // A script that does not run at all is no refusal of the part.
-            assert!(why.contains(refusal.get_or_insert_with(|| why.clone()).as_str()), "{way}: {why}, {refusal:?}");
+            // Both name the line first. A script that does not run at all is no refusal of the part.
+            let why = why.split_once(": ").expect("the line and the reason").1.to_owned();
+            assert_eq!(*refusal.get_or_insert_with(|| why.clone()), why, "{way}");
             assert_eq!(part.state.doc.model().part_json(), before, "{way}: a refusal changes nothing");
             continue;
         }

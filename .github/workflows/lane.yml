@@ -271,6 +271,4 @@ jobs:
           mkdir -p "$RUNNER_TEMP/soliddraft-runtime"
           chmod 700 "$RUNNER_TEMP/soliddraft-runtime"
           echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/soliddraft-runtime" >> "$GITHUB_ENV"
-      - run: >-
-          cargo nextest run --archive-file "$RUNNER_TEMP/tests.tar.zst" --workspace-remap .
-          --config-file ci/nextest.toml --profile ci --no-fail-fast --partition count:${{ matrix.part }}/8
+      - run: ci/run test-shard "$RUNNER_TEMP/tests.tar.zst" ${{ matrix.part }}/8

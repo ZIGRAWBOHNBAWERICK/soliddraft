@@ -325,6 +325,7 @@ fn the_feature_finder_reads_a_hollow_opened_part() {
 fn a_loose_lofted_part_is_hollowed_whole_or_not_at_all() {
     const PLATES: f64 = 832.0;
     soliddraft_app::script::use_engine(env!("CARGO_BIN_EXE_soliddraft-app"));
+    let mut refusal: Option<String> = None;
     for way in ["command", "script"] {
         let mut part = Part::new(&format!("loft-{way}"));
         part.import("step", include_bytes!("data/loose-loft.step"));
@@ -342,11 +343,12 @@ fn a_loose_lofted_part_is_hollowed_whole_or_not_at_all() {
             soliddraft_app::script::run(&mut part.state.doc, &source, "").map(drop).map_err(|why| why.to_string())
         };
         if let Err(why) = made {
-            println!("{way}: refused: {why}");
+            // A script that does not run at all is no refusal of the part.
+            assert!(why.contains(refusal.get_or_insert_with(|| why.clone()).as_str()), "{way}: {why}, {refusal:?}");
             assert_eq!(part.state.doc.model().part_json(), before, "{way}: a refusal changes nothing");
             continue;
         }
-        println!("{way}: made, {} mm³", part.volume());
+        assert_eq!(refusal, None, "{way}: made, though the command was refused");
         assert!((part.volume() - PLATES).abs() < 1.0, "{way}: {} of {PLATES}", part.volume());
         part.meshes_hold(PLATES);
         let (step, _) = part.export("step");

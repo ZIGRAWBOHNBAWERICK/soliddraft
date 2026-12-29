@@ -484,3 +484,5 @@ mod viewport_silhouette;
 mod wall_thickness;
 #[path = "works_regressions.rs"]
 mod works_regressions;
+#[path = "zz_probe.rs"]
+mod zz_probe;

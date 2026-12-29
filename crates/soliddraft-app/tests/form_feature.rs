@@ -327,3 +327,41 @@ fn the_planned_cages_build_to_their_volumes_and_reopen() {
         assert!((reopened - volume(&doc)).abs() < 1e-6, "{name}");
     }
 }
+
+/// Runs one of the six planned parts' scripts, checks that the whole part is sound and can be
+/// written as STEP, and gives its volume.
+fn scripted(name: &str, source: &str) -> f64 {
+    script::use_engine(env!("CARGO_BIN_EXE_soliddraft-app"));
+    let mut doc = Document::new(name, kernel());
+    script::run(&mut doc, source, "").unwrap_or_else(|failure| panic!("{name}: {failure}"));
+    sound(&mut doc);
+    let body = doc.display_body().expect("a solid");
+    doc.kernel().export_step(body, &Default::default()).unwrap_or_else(|error| panic!("{name}: {error}"));
+    volume(&doc)
+}
+
+/// The planned volumes were worked out from the cages, apart from the rounds, which are
+/// OpenCASCADE's and are allowed 1 part in 100,000.
+fn close(found: f64, planned: f64) {
+    assert!((found / planned - 1.0).abs() < 1e-5, "{found} and not {planned}");
+}
+
+#[test]
+fn the_planned_palm_stone_is_cut_and_rounded() {
+    close(scripted("palm stone", include_str!("scripts/form-palm-stone.ts")), 111_836.6);
+}
+
+#[test]
+fn the_planned_grip_is_cut_drilled_and_rounded() {
+    close(scripted("grip", include_str!("scripts/form-grip.ts")), 89_077.2);
+}
+
+#[test]
+fn the_planned_pod_is_cut_joined_and_rounded() {
+    close(scripted("pod", include_str!("scripts/form-pod.ts")), 247_108.7);
+}
+
+#[test]
+fn the_planned_joint_is_cut_drilled_and_rounded() {
+    close(scripted("joint", include_str!("scripts/form-joint.ts")), 139_727.8);
+}

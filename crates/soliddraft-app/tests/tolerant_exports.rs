@@ -127,13 +127,17 @@ impl Part {
         bytes
     }
 
-    /// The part's IGES, read back into a new part, holds `volume`. The reader takes a file
-    /// whose faces close, so not one with a corner written off them.
+    /// The part's IGES, read back into a new part, holds `volume`, and still does once that part
+    /// was saved and opened again.
     fn iges_holds(&mut self, volume: f64) {
         let bytes = self.iges();
         let mut read = Self::new(&format!("{}-read", self.dir.file_name().unwrap().to_str().unwrap()));
         read.import("iges", &bytes);
         assert!((read.volume() - volume).abs() < 2e-3, "IGES holds {} of {volume}", read.volume());
+        let path = read.dir.join("read.dwprt");
+        soliddraft_app::file::save(&mut read.state.doc, &path).unwrap();
+        read.state = AppState::new(soliddraft_app::file::open(&path, soliddraft_app::startup::kernel(), None).unwrap());
+        assert!((read.volume() - volume).abs() < 2e-3, "reopened, IGES holds {} of {volume}", read.volume());
     }
 
     /// The STL and the 3D PDF hold closed meshes of `volume`, within their chords.
@@ -213,18 +217,13 @@ fn a_hollow_opened_part_goes_into_iges_stl_and_3d_pdf() {
         part.tolerant();
         assert!((part.volume() - volume).abs() < 2e-3, "{name}: {} of {volume}", part.volume());
         part.meshes_hold(volume);
-        // The reader of IGES does not take a solid with a hollow inside it.
-        if open {
-            part.iges_holds(volume);
-        } else {
-            part.iges();
-        }
+        part.iges_holds(volume);
         let mut opened = Part::new(&format!("{name}-file"));
         opened.import("step", off_corner(&part.step(), [10.0, 8.0, 0.0], 0.003).as_bytes());
         opened.tolerant();
         assert!((opened.volume() - volume).abs() < 2e-3, "{name} opened: {} of {volume}", opened.volume());
         opened.meshes_hold(volume);
-        opened.iges();
+        opened.iges_holds(volume);
     }
 }
 
@@ -325,6 +324,7 @@ fn the_feature_finder_reads_a_hollow_opened_part() {
 fn a_loose_lofted_part_is_hollowed_whole_or_not_at_all() {
     const PLATES: f64 = 832.0;
     soliddraft_app::script::use_engine(env!("CARGO_BIN_EXE_soliddraft-app"));
+    let mut refusal: Option<String> = None;
     for way in ["command", "script"] {
         let mut part = Part::new(&format!("loft-{way}"));
         part.import("step", include_bytes!("data/loose-loft.step"));
@@ -342,11 +342,13 @@ fn a_loose_lofted_part_is_hollowed_whole_or_not_at_all() {
             soliddraft_app::script::run(&mut part.state.doc, &source, "").map(drop).map_err(|why| why.to_string())
         };
         if let Err(why) = made {
-            println!("{way}: refused: {why}");
+            // Both name the line first. A script that does not run at all is no refusal of the part.
+            let why = why.split_once(": ").expect("the line and the reason").1.to_owned();
+            assert_eq!(*refusal.get_or_insert_with(|| why.clone()), why, "{way}");
             assert_eq!(part.state.doc.model().part_json(), before, "{way}: a refusal changes nothing");
             continue;
         }
-        println!("{way}: made, {} mm³", part.volume());
+        assert_eq!(refusal, None, "{way}: made, though the command was refused");
         assert!((part.volume() - PLATES).abs() < 1.0, "{way}: {} of {PLATES}", part.volume());
         part.meshes_hold(PLATES);
         let (step, _) = part.export("step");

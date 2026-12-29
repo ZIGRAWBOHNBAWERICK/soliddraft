@@ -12,6 +12,9 @@ use std::path::PathBuf;
 pub(super) struct Disk {
     /// Counts the changes found.
     pub changes: u64,
+    /// Counts the looks that saw a file for the first time. It was read before that, and may have
+    /// changed in between, so what is made from the files is looked at again.
+    first_seen: u64,
     /// The revision found in each open part's file that changed, and when the look at it began.
     parts: Vec<Found>,
     /// What changed below the drawing's assembly while that is not open.
@@ -28,8 +31,8 @@ struct Found {
 }
 
 /// What a look at a closed assembly was made from: the drawing, the assembly's file, the open
-/// documents and the changes on the disk until then.
-type ClosedKey = (DocumentId, PathBuf, Vec<soliddraft_document::OpenDocument>, u64);
+/// documents and the changes and new files on the disk until then.
+type ClosedKey = (DocumentId, PathBuf, Vec<soliddraft_document::OpenDocument>, (u64, u64));
 
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Default)]
@@ -204,12 +207,14 @@ mod watch {
         let was = std::mem::take(&mut disk.watch.seen);
         let changed = |now: &Seen| was.iter().any(|(path, stamp)| *path == now.path && *stamp != now.stamp);
         let any = seen.iter().any(changed);
+        let first = seen.iter().any(|now| was.iter().all(|(path, _)| *path != now.path));
         disk.parts.retain(|f| seen.iter().any(|now| now.path == f.path && now.revision.is_none() && !changed(now)));
         let found = |now: &Seen| Some(Found { path: now.path.clone(), revision: now.revision.clone()?, at });
         disk.parts.extend(seen.iter().filter_map(found));
         disk.watch.seen = seen.into_iter().map(|now| (now.path, now.stamp)).collect();
-        if any {
-            disk.changes += 1;
+        disk.changes += u64::from(any);
+        disk.first_seen += u64::from(first);
+        if any || first {
             let open = crate::assembly::documents(state);
             if let Some(s) = state.assembly.session.as_mut() {
                 s.doc.refresh_references(open);
@@ -226,7 +231,7 @@ mod watch {
             return;
         };
         let open = crate::assembly::documents(state);
-        let of = (drawing, file, open, state.behind.disk.changes);
+        let of = (drawing, file, open, (state.behind.disk.changes, state.behind.disk.first_seen));
         let closed = &mut state.behind.disk.closed;
         if closed.of.as_ref() != Some(&of) {
             if closed.of.as_ref().is_none_or(|was| (was.0, &was.1) != (of.0, &of.1)) {

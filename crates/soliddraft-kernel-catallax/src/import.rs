@@ -468,7 +468,48 @@ impl CatallaxKernel {
         }
     }
 
+    /// The body: exact where its faces and edges meet exactly, and otherwise opened within a
+    /// tolerance, as a body of a STEP file is.
     fn import_iges_body(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {
+        if request.was_exact == Some(false)
+            && !request.prove
+            && let Ok(loose) = self.import_loose_iges(tag, request)
+        {
+            return Ok(loose);
+        }
+        self.import_exact_iges(tag, request).or_else(|refused| {
+            self.import_loose_iges(tag, request).map_err(|loose| {
+                log::warn!("{}: not opened within a tolerance: {loose}", request.name);
+                refused
+            })
+        })
+    }
+
+    fn import_loose_iges(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {
+        let unread = |error| refusal(ImportFormat::Iges, error);
+        let solids = source_format(ImportFormat::Iges).solid_entities(request.source).map_err(unread)?;
+        let place = match request.source_solid {
+            Some(key) => solids.iter().position(|solid| solid == key),
+            None => (solids.len() == 1).then_some(0),
+        };
+        let step = catallax_import::iges_solids_as_step(request.source).map_err(unread)?;
+        let opened = self.opened_step(&step)?;
+        // The text numbers the solids in the order of the file.
+        let mut bodies: Vec<&str> = opened.source().bodies().iter().map(|body| body.name()).collect();
+        bodies.sort_by_key(|name| name.trim_start_matches('#').parse::<u64>().unwrap_or(u64::MAX));
+        let solid = place.filter(|_| bodies.len() == solids.len()).map(|place| (bodies[place], &solids[place]));
+        let (body, solid) =
+            solid.ok_or_else(|| KernelError::InvalidInput("Choose one source solid for each imported body.".into()))?;
+        let sha256 = catallax_import::sha256_hex(&step);
+        let read = ImportStepRequest { source: &step, sha256: &sha256, source_solid: Some(body), ..*request };
+        let mut imported = self.import_step_body(tag, &read)?;
+        // The part holds the IGES file, and names what it took from it.
+        imported.record.source.sha256 = request.sha256.into();
+        imported.bodies.iter_mut().for_each(|body| body.name.clone_from(solid));
+        Ok(imported)
+    }
+
+    fn import_exact_iges(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {
         use catallax_import::SourceFormat::Iges;
         let mut model = catallax_topology::Model::new();
         let imported = match request.source_solid {

@@ -503,6 +503,14 @@ impl CatallaxKernel {
         let sha256 = catallax_import::sha256_hex(&step);
         let read = ImportStepRequest { source: &step, sha256: &sha256, source_solid: Some(body), ..*request };
         let mut imported = self.import_step_body(tag, &read)?;
+        // A face whose edges bound nothing of it cannot be opened, and its solid is refused with it.
+        for made in &imported.bodies {
+            if let Some(missing) = self.undrawn_faces(made.result.body)?.first() {
+                let why = missing.why.clone();
+                self.state()?.bodies.remove(&made.result.body);
+                return Err(KernelError::InvalidInput(why));
+            }
+        }
         // The part holds the IGES file, and names what it took from it.
         imported.record.source.sha256 = request.sha256.into();
         imported.bodies.iter_mut().for_each(|body| body.name.clone_from(solid));

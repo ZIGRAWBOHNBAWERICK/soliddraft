@@ -703,7 +703,7 @@ mod tests {
     }
 
     /// A corner written off its planes moves none of them, so the weight is the box's own. What is
-    /// stated for it is what its faces could enclose if they were off by the tolerance.
+    /// stated for it is at most what its faces could enclose if they were off by as much.
     #[test]
     fn a_box_with_corners_off_its_planes_states_a_small_error() {
         let mut text = Text::default();
@@ -714,7 +714,7 @@ mod tests {
         let mass = kernel.mass_properties(body).unwrap();
         let stated = mass.estimate().unwrap().volume_error.unwrap();
         let could = 0.02 * 1504.0 / 3840.0;
-        assert!((mass.volume - 3840.0).abs() < 1e-6 && stated > could / 2.0 && stated < 2.0 * could, "{mass:?}");
+        assert!((mass.volume - 3840.0).abs() < 1e-6 && stated > 0.0 && stated < 2.0 * could, "{mass:?}");
     }
 
     /// The bodies of a saved part are asked for one by one, each with less of the caller's

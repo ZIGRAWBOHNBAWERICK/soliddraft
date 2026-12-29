@@ -52,103 +52,48 @@ concurrency:
 # Health records expire after 15 minutes. Archive consumers stay on GitHub.
 # NixOS handles only plain Cargo jobs; macOS and Windows retain their hosted runners.
 jobs:
-  select:
-    name: Select affected checks
+  plan:
+    name: Plan the full test
     runs-on: ubuntu-latest
     outputs:
-      selected: ${{ steps.select.outputs.selected }}
-      packaging: ${{ steps.select.outputs.packaging }}
+      parts: ${{ steps.plan.outputs.parts }}
+      packaging: ${{ steps.plan.outputs.packaging }}
       blade_runner: ${{ steps.runner.outputs.blade }}
       archive_runner: ${{ steps.runner.outputs.archive }}
       plain_runner: ${{ steps.runner.outputs.plain }}
       plain_jobs: ${{ steps.runner.outputs.plain_jobs }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - id: runner
         env:
-          USE_BOAT: ${{ vars.USE_BOAT == 'true' || (github.event_name == 'workflow_dispatch' && inputs.benchmark_boat) }}
+          USE_BOAT: ${{ vars.USE_BOAT == 'true' || inputs.benchmark_boat }}
           RUNNER_BLADE_OK_AT: ${{ vars.RUNNER_BLADE_OK_AT }}
           RUNNER_BOAT_OK_AT: ${{ vars.RUNNER_BOAT_OK_AT }}
           RUNNER_BOHN03_OK_AT: ${{ vars.RUNNER_BOHN03_OK_AT }}
         run: python3 ci/select-runner.py
-      - uses: ./.github/actions/rust-toolchain
-        with:
-          channel: stable
-      - id: select
+      - id: plan
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           WINDOWS: ${{ inputs.windows_catch_up }}
-          BENCHMARK_LINUX_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.benchmark_linux_only }}
-          REFRESH_CATALLAX_VIEWS: ${{ github.event_name == 'workflow_dispatch' && inputs.refresh_catallax_views }}
+          BENCHMARK_LINUX_ONLY: ${{ inputs.benchmark_linux_only }}
+          REFRESH_CATALLAX_VIEWS: ${{ inputs.refresh_catallax_views }}
           MACOS_TESTS: ${{ inputs.macos_tests }}
-        run: |
-          mkdir -p "$RUNNER_TEMP/check-selection"
-          if [[ "$REFRESH_CATALLAX_VIEWS" != true ]]; then
-            python3 ci/select-checks.py --base "$BASE_SHA" --event "$EVENT" --ref "$REF" --windows "$WINDOWS" --output "$RUNNER_TEMP/check-selection/selection.json"
-          fi
-          python3 - "$RUNNER_TEMP/check-selection/selection.json" "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY" <<'PYTHON'
-          import json, os, runpy, sys
-          if os.environ["REFRESH_CATALLAX_VIEWS"] == "true":
-              result = {"selected": ["kernel"], "reasons": {"kernel": ["requested view and drawing baseline refresh"]}}
-              with open(sys.argv[1], "w") as selection:
-                  json.dump(result, selection)
-          else:
-              result = json.load(open(sys.argv[1]))
-          if os.environ.get("MACOS_TESTS"):
-              if os.environ["REFRESH_CATALLAX_VIEWS"] == "true" or os.environ.get("BENCHMARK_LINUX_ONLY") == "true":
-                  sys.exit("Named macOS tests cannot be combined with another kind of manual run")
-              package, *targets = os.environ["MACOS_TESTS"].split()
-              result = {"selected": ["test-macos"], "reasons": {"test-macos": ["manual run of named macOS tests"]},
-                        "work": {"packages": [package], "test_targets": sorted(set(targets)) or None, "scenarios": None}}
-              with open(sys.argv[1], "w") as selection:
-                  json.dump(result, selection)
-          if os.environ.get("BENCHMARK_LINUX_ONLY") == "true":
-              if os.environ["REFRESH_CATALLAX_VIEWS"] == "true" or os.environ["WINDOWS"] == "true":
-                  sys.exit("Linux benchmarking cannot be combined with baseline refresh or Windows catch-up")
-              sys.path.insert(0, "ci")
-              policy = runpy.run_path("ci/select-checks.py")
-              linux = sorted(policy["LINUX"])
-              result = {"selected": linux, "reasons": {u: ["manual full Linux benchmark"] for u in linux},
-                        "work": policy["FULL_WORK"]}
-              with open(sys.argv[1], "w") as selection:
-                  json.dump(result, selection)
-          # Apply after accepted/candidate selection so PRs never require macOS jobs.
-          if os.environ.get("EVENT") == "pull_request":
-              macos = {"test-macos", "interactive-macos", "package-macos"}
-              result["selected"] = [u for u in result["selected"] if u not in macos]
-              result["reasons"] = {u: why for u, why in result["reasons"].items() if u not in macos}
-              with open(sys.argv[1], "w") as selection:
-                  json.dump(result, selection)
-          with open(sys.argv[2], "a") as output:
-              output.write("selected=" + json.dumps(result["selected"]) + "\n")
-              output.write("packaging=" + str(any(u.startswith("package-") for u in result["selected"])).lower() + "\n")
-          with open(sys.argv[3], "a") as summary:
-              summary.write("## Selected checks\n\n")
-              for unit, reasons in sorted(result["reasons"].items()):
-                  summary.write(f"- {unit}: {'; '.join(reasons)}\n")
-              if "work" in result:
-                  summary.write("\n## Work inside selected jobs\n\n")
-                  for kind, values in result["work"].items():
-                      summary.write(f"- {kind}: {', '.join(values) if values is not None else 'full'}\n")
-          PYTHON
+        run: python3 ci/full-test.py plan "$RUNNER_TEMP/full-test-plan/plan.json"
       - uses: actions/upload-artifact@v4
         with:
-          name: check-selection
-          path: ${{ runner.temp }}/check-selection
+          name: full-test-plan
+          path: ${{ runner.temp }}/full-test-plan
           if-no-files-found: error
 
   # Formatting and lints.
   lint:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.selected), 'lint')
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'lint')
     name: Lint (fmt, clippy)
-    runs-on: ${{ fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'BohnBawerick')) && needs.select.outputs.blade_runner || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && needs.plan.outputs.blade_runner || '["ubuntu-latest"]') }}
     container:
-      image: ${{ contains(fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'BohnBawerick')) && needs.select.outputs.blade_runner || '["ubuntu-latest"]'), 'blade-sd') && 'ubuntu@sha256:77eb101c607d6e3d4f5ad0c8a02c2136c689b98aba1f359e6502ba517e5c57ec' || '' }}
+      image: ${{ contains(fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && needs.plan.outputs.blade_runner || '["ubuntu-latest"]'), 'blade-sd') && 'ubuntu@sha256:77eb101c607d6e3d4f5ad0c8a02c2136c689b98aba1f359e6502ba517e5c57ec' || '' }}
       volumes:
         - /var/run/docker.sock:/var/run/docker.sock
         - ${{ github.workspace }}:/home/runner/work/soliddraft/soliddraft
@@ -224,12 +169,12 @@ jobs:
           if-no-files-found: warn
 
   kernel:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.selected), 'kernel')
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'kernel')
     name: Catallax adapter and recipes
-    runs-on: ${{ fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'BohnBawerick')) && needs.select.outputs.archive_runner || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && needs.plan.outputs.archive_runner || '["ubuntu-latest"]') }}
     container:
-      image: ${{ contains(fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'BohnBawerick')) && needs.select.outputs.archive_runner || '["ubuntu-latest"]'), 'blade-sd') && 'ubuntu@sha256:77eb101c607d6e3d4f5ad0c8a02c2136c689b98aba1f359e6502ba517e5c57ec' || '' }}
+      image: ${{ contains(fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && needs.plan.outputs.archive_runner || '["ubuntu-latest"]'), 'blade-sd') && 'ubuntu@sha256:77eb101c607d6e3d4f5ad0c8a02c2136c689b98aba1f359e6502ba517e5c57ec' || '' }}
       volumes:
         - /var/run/docker.sock:/var/run/docker.sock
         - ${{ github.workspace }}:/home/runner/work/soliddraft/soliddraft
@@ -331,12 +276,12 @@ jobs:
           if-no-files-found: warn
 
   step-opencascade:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.selected), 'step-opencascade')
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'step-opencascade')
     name: Bracket STEP in OpenCASCADE
-    runs-on: ${{ fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'BohnBawerick')) && needs.select.outputs.archive_runner || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && needs.plan.outputs.archive_runner || '["ubuntu-latest"]') }}
     container:
-      image: ${{ contains(fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'BohnBawerick')) && needs.select.outputs.archive_runner || '["ubuntu-latest"]'), 'blade-sd') && 'ubuntu@sha256:77eb101c607d6e3d4f5ad0c8a02c2136c689b98aba1f359e6502ba517e5c57ec' || '' }}
+      image: ${{ contains(fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && needs.plan.outputs.archive_runner || '["ubuntu-latest"]'), 'blade-sd') && 'ubuntu@sha256:77eb101c607d6e3d4f5ad0c8a02c2136c689b98aba1f359e6502ba517e5c57ec' || '' }}
       volumes:
         - /var/run/docker.sock:/var/run/docker.sock
         - ${{ github.workspace }}:/home/runner/work/soliddraft/soliddraft
@@ -512,8 +457,8 @@ jobs:
   # check reads its syntax checker and its CSV files. SFA is a test tool; the application
   # never runs it.
   step-nist:
-    needs: [select, step-opencascade]
-    if: contains(fromJSON(needs.select.outputs.selected), 'step-opencascade')
+    needs: [plan, step-opencascade]
+    if: contains(fromJSON(needs.plan.outputs.parts), 'step-opencascade')
     name: Bracket STEP in the NIST STEP File Analyzer
     runs-on: windows-latest
     timeout-minutes: 30
@@ -566,17 +511,17 @@ jobs:
           if-no-files-found: warn
 
   build-linux:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.selected), 'test-linux')
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'test-linux')
     name: Build workspace tests (Linux)
     env:
       CARGO_PROFILE_TEST_OPT_LEVEL: 2
       # Symbol tables were a quarter of each of some 400 test programs. Nothing reads them: a
       # failing test still names its file and line.
       CARGO_PROFILE_DEV_STRIP: symbols
-    runs-on: ${{ fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'BohnBawerick')) && needs.select.outputs.archive_runner || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && needs.plan.outputs.archive_runner || '["ubuntu-latest"]') }}
     container:
-      image: ${{ contains(fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'BohnBawerick')) && needs.select.outputs.archive_runner || '["ubuntu-latest"]'), 'blade-sd') && 'ubuntu@sha256:77eb101c607d6e3d4f5ad0c8a02c2136c689b98aba1f359e6502ba517e5c57ec' || '' }}
+      image: ${{ contains(fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && needs.plan.outputs.archive_runner || '["ubuntu-latest"]'), 'blade-sd') && 'ubuntu@sha256:77eb101c607d6e3d4f5ad0c8a02c2136c689b98aba1f359e6502ba517e5c57ec' || '' }}
       volumes:
         - /var/run/docker.sock:/var/run/docker.sock
         - ${{ github.workspace }}:/home/runner/work/soliddraft/soliddraft
@@ -644,14 +589,14 @@ jobs:
           tool: cargo-nextest
       - uses: actions/download-artifact@v4
         with:
-          name: check-selection
-          path: ${{ runner.temp }}/check-selection
-      - name: Build the selected test archive once
+          name: full-test-plan
+          path: ${{ runner.temp }}/full-test-plan
+      - name: Build the test archive once
         working-directory: ${{ env.LINUX_ARCHIVE_WORKSPACE }}
-        run: ci/run test-build "$SOLIDDRAFT_SCRATCH/workspace-tests.tar.zst" "$RUNNER_TEMP/check-selection/selection.json"
+        run: ci/run test-build "$SOLIDDRAFT_SCRATCH/workspace-tests.tar.zst" "$RUNNER_TEMP/full-test-plan/plan.json"
       - name: Run workspace documentation tests
         working-directory: ${{ env.LINUX_ARCHIVE_WORKSPACE }}
-        run: ci/run test-doc "$RUNNER_TEMP/check-selection/selection.json"
+        run: ci/run test-doc "$RUNNER_TEMP/full-test-plan/plan.json"
       - name: Release Blade build output before uploading artifacts
         if: startsWith(runner.name, 'blade-sd-')
         run: |
@@ -698,8 +643,8 @@ jobs:
           if-no-files-found: warn
 
   partition-linux:
-    needs: [select, build-linux]
-    if: contains(fromJSON(needs.select.outputs.selected), 'test-linux')
+    needs: [plan, build-linux]
+    if: contains(fromJSON(needs.plan.outputs.parts), 'test-linux')
     name: Execute Linux partition ${{ matrix.shard }}/8
     strategy:
       fail-fast: false
@@ -762,8 +707,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   test-linux:
-    needs: [select, build-linux, partition-linux]
-    if: always() && contains(fromJSON(needs.select.outputs.selected), 'test-linux')
+    needs: [plan, build-linux, partition-linux]
+    if: always() && contains(fromJSON(needs.plan.outputs.parts), 'test-linux')
     name: Workspace (Linux, shard ${{ matrix.shard }}/4)
     strategy:
       fail-fast: false
@@ -789,8 +734,8 @@ jobs:
           if-no-files-found: error
           retention-days: 1
   build-macos:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.selected), 'test-macos')
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'test-macos')
     name: Build workspace tests (macos-latest)
     env:
       CARGO_PROFILE_TEST_OPT_LEVEL: 2
@@ -811,12 +756,12 @@ jobs:
           tool: cargo-nextest
       - uses: actions/download-artifact@v4
         with:
-          name: check-selection
-          path: ${{ runner.temp }}/check-selection
-      - name: Build the selected test archive once
-        run: ci/run test-build "$RUNNER_TEMP/workspace-tests.tar.zst" "$RUNNER_TEMP/check-selection/selection.json"
+          name: full-test-plan
+          path: ${{ runner.temp }}/full-test-plan
+      - name: Build the test archive once
+        run: ci/run test-build "$RUNNER_TEMP/workspace-tests.tar.zst" "$RUNNER_TEMP/full-test-plan/plan.json"
       - name: Run workspace documentation tests
-        run: ci/run test-doc "$RUNNER_TEMP/check-selection/selection.json"
+        run: ci/run test-doc "$RUNNER_TEMP/full-test-plan/plan.json"
       - name: Reduce the test archive transfer size
         run: python3 ci/compact-archive.py "$RUNNER_TEMP/workspace-tests.tar.zst"
       - uses: actions/upload-artifact@v4
@@ -836,8 +781,8 @@ jobs:
           fi
 
   test-macos:
-    needs: [select, build-macos]
-    if: contains(fromJSON(needs.select.outputs.selected), 'test-macos')
+    needs: [plan, build-macos]
+    if: contains(fromJSON(needs.plan.outputs.parts), 'test-macos')
     name: Workspace (macos-latest, shard ${{ matrix.shard }}/2)
     strategy:
       fail-fast: false
@@ -871,12 +816,12 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Paid hosted minutes: release branches and a manual run with windows_catch_up select this job.
+  # Paid hosted minutes: release branches and a a manual run with windows_catch_up run this job.
   # A single Windows job ran past GitHub's six-hour limit, so each shard builds the workspace
   # tests and runs its nextest partition; together they run the whole workspace.
   test-windows:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.selected), 'test-windows')
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'test-windows')
     name: Workspace (windows-latest, shard ${{ matrix.shard }}/4)
     strategy:
       fail-fast: false
@@ -914,8 +859,8 @@ jobs:
           retention-days: 1
   # Catallax is compiled into the application WebAssembly module.
   web:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.selected), 'web')
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'web')
     name: Web build (wasm32)
     runs-on: ubuntu-latest
     steps:
@@ -1325,12 +1270,12 @@ jobs:
           if-no-files-found: ignore
 
   msrv:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.selected), 'msrv')
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'msrv')
     name: Minimum Rust version (Rust-only crates)
-    runs-on: ${{ fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'BohnBawerick')) && needs.select.outputs.plain_runner || '["ubuntu-latest"]') }}
+    runs-on: ${{ fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && needs.plan.outputs.plain_runner || '["ubuntu-latest"]') }}
     container:
-      image: ${{ contains(fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'BohnBawerick')) && needs.select.outputs.plain_runner || '["ubuntu-latest"]'), 'blade-sd') && 'ubuntu@sha256:77eb101c607d6e3d4f5ad0c8a02c2136c689b98aba1f359e6502ba517e5c57ec' || '' }}
+      image: ${{ contains(fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && needs.plan.outputs.plain_runner || '["ubuntu-latest"]'), 'blade-sd') && 'ubuntu@sha256:77eb101c607d6e3d4f5ad0c8a02c2136c689b98aba1f359e6502ba517e5c57ec' || '' }}
       volumes:
         - /var/run/docker.sock:/var/run/docker.sock
         - ${{ github.workspace }}:/home/runner/work/soliddraft/soliddraft
@@ -1338,7 +1283,7 @@ jobs:
       run:
         shell: bash
     env:
-      CARGO_BUILD_JOBS: ${{ needs.select.outputs.plain_jobs }}
+      CARGO_BUILD_JOBS: ${{ needs.plan.outputs.plain_jobs }}
     steps:
       - name: Prepare Blade Ubuntu container
         if: startsWith(runner.name, 'blade-sd-')
@@ -1377,7 +1322,7 @@ jobs:
         with:
           channel: 1.88
       - uses: Swatinem/rust-cache@v2
-        if: needs.select.outputs.plain_jobs != '1' && !startsWith(runner.name, 'blade-sd-')
+        if: needs.plan.outputs.plain_jobs != '1' && !startsWith(runner.name, 'blade-sd-')
         with:
           cache-bin: false
           shared-key: native-dev
@@ -1408,8 +1353,8 @@ jobs:
           if-no-files-found: warn
 
   interactive-linux:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.selected), 'interactive-linux')
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'interactive-linux')
     name: Catallax bracket (Linux)
     runs-on: ubuntu-latest
     env:
@@ -1470,8 +1415,8 @@ jobs:
           path: target/renders/
 
   interactive-macos:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.selected), 'interactive-macos')
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'interactive-macos')
     name: Catallax bracket (macos-latest)
     runs-on: macos-latest
     env:
@@ -1524,8 +1469,8 @@ jobs:
           path: target/renders/
 
   application-loop:
-    needs: select
-    if: contains(fromJSON(needs.select.outputs.selected), 'application-loop')
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'application-loop')
     name: Application scenarios (MCP, viewport, kernel replay)
     runs-on: ubuntu-latest
     strategy:
@@ -1691,11 +1636,11 @@ jobs:
           PYTHON
       - uses: actions/download-artifact@v4
         with:
-          name: check-selection
-          path: ${{ runner.temp }}/check-selection
-      - name: Run the selected application scenarios and feature-count latency trends
+          name: full-test-plan
+          path: ${{ runner.temp }}/full-test-plan
+      - name: Run the application scenarios and feature-count latency trends
         if: matrix.lane != 'proof'
-        run: python3 ci/run-selected.py scenarios --selection "$RUNNER_TEMP/check-selection/selection.json" --out "$RUNNER_TEMP/application-loop" --shard "${{ matrix.lane }}/3"
+        run: python3 ci/run-tests.py scenarios --out "$RUNNER_TEMP/application-loop" --shard "${{ matrix.lane }}/3"
       - name: Publish click-budget and trend evidence
         if: always()
         run: |
@@ -1723,43 +1668,29 @@ jobs:
           fi
 
   packaging:
-    needs: select
-    if: needs.select.outputs.packaging == 'true'
+    needs: plan
+    if: needs.plan.outputs.packaging == 'true'
     permissions:
       contents: read
     uses: ./.github/workflows/packages.yml
     with:
-      windows: ${{ contains(fromJSON(needs.select.outputs.selected), 'package-windows') }}
+      windows: ${{ contains(fromJSON(needs.plan.outputs.parts), 'package-windows') }}
 
   gate:
-    name: ${{ github.event_name == 'workflow_dispatch' && inputs.refresh_catallax_views && 'Baseline refresh gate' || github.event_name == 'workflow_dispatch' && inputs.benchmark_linux_only && 'Linux benchmark gate' || github.event_name == 'workflow_dispatch' && inputs.macos_tests && 'Named macOS tests gate' || 'Full test gate' }}
+    name: ${{ inputs.refresh_catallax_views && 'Baseline refresh gate' || inputs.benchmark_linux_only && 'Linux benchmark gate' || inputs.macos_tests && 'Named macOS tests gate' || 'Full test gate' }}
     if: always()
-    needs: [select, lint, kernel, step-opencascade, step-nist, build-linux, partition-linux, test-linux, build-macos, test-macos, test-windows, web, msrv, interactive-linux, interactive-macos, application-loop, packaging]
+    needs: [plan, lint, kernel, step-opencascade, step-nist, build-linux, partition-linux, test-linux, build-macos, test-macos, test-windows, web, msrv, interactive-linux, interactive-macos, application-loop, packaging]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/download-artifact@v4
-        if: needs.select.result == 'success'
+        if: needs.plan.result == 'success'
         with:
-          name: check-selection
-          path: ${{ runner.temp }}/check-selection
-      - name: Require every selected check on this candidate
+          name: full-test-plan
+          path: ${{ runner.temp }}/full-test-plan
+      - name: Require every planned part
         env:
           NEEDS: ${{ toJSON(needs) }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
         run: |
-          printf '%s' "$NEEDS" > "$RUNNER_TEMP/check-needs.json"
-          if ! git show "$BASE_SHA:ci/check-registry.json" > "$RUNNER_TEMP/base-registry.json"; then
-            # Before R2, all eleven hosted units existed without a registry.
-            python3 - "$RUNNER_TEMP/base-registry.json" <<'PYTHON'
-          import json, sys
-          units = ["select", "lint", "kernel", "step-opencascade", "test-linux", "test-macos", "test-windows", "web", "msrv", "interactive-linux", "interactive-macos", "application-loop"]
-          json.dump({"jobs": dict.fromkeys(units)}, open(sys.argv[1], "w"))
-          PYTHON
-          fi
-          python3 ci/check-gate.py --registry ci/check-registry.json --base-registry "$RUNNER_TEMP/base-registry.json" --selection "$RUNNER_TEMP/check-selection/selection.json" --needs "$RUNNER_TEMP/check-needs.json" > "$RUNNER_TEMP/gate-verdict.json" || failed=1
-          cat "$RUNNER_TEMP/gate-verdict.json"
-          cat "$RUNNER_TEMP/gate-verdict.json" >> "$GITHUB_STEP_SUMMARY"
-          exit "${failed:-0}"
+          printf '%s' "$NEEDS" > "$RUNNER_TEMP/needs.json"
+          python3 ci/full-test.py gate "$RUNNER_TEMP/full-test-plan/plan.json" "$RUNNER_TEMP/needs.json"

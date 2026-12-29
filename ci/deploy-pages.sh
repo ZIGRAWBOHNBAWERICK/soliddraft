@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Puts a released browser build on the project's own site, by hand.
 set -euo pipefail
 
 if [[ $# != 1 || ! $1 =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then

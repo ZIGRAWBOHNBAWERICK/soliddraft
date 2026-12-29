@@ -1,7 +1,0 @@
-{
-  "files": {
-    "ci/browser-script.mjs": [
-      "web"
-    ]
-  }
-}

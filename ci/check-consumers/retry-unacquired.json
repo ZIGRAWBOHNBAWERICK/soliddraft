@@ -1,8 +1,0 @@
-{
-  "files": {
-    "ci/retry-unacquired.py": [
-      "lint"
-    ],
-    "ci/test_retry_unacquired.py": []
-  }
-}

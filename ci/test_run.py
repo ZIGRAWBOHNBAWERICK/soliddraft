@@ -36,12 +36,12 @@ class TestCommandWrapper(unittest.TestCase):
             log = root / 'arguments.json'
             cases = [
                 (['test-build', 'test archive.tar.zst'],
-                 ['ci/run-selected.py', 'test-build', 'test archive.tar.zst']),
-                (['test-build', 'test archive.tar.zst', 'selected work.json'],
-                 ['ci/run-selected.py', 'test-build', 'test archive.tar.zst', '--selection', 'selected work.json']),
-                (['test-doc'], ['ci/run-selected.py', 'test-doc']),
-                (['test-doc', 'selected work.json'],
-                 ['ci/run-selected.py', 'test-doc', '--selection', 'selected work.json']),
+                 ['ci/run-tests.py', 'test-build', 'test archive.tar.zst']),
+                (['test-build', 'test archive.tar.zst', 'a plan.json'],
+                 ['ci/run-tests.py', 'test-build', 'test archive.tar.zst', '--plan', 'a plan.json']),
+                (['test-doc'], ['ci/run-tests.py', 'test-doc']),
+                (['test-doc', 'a plan.json'],
+                 ['ci/run-tests.py', 'test-doc', '--plan', 'a plan.json']),
                 (['test-shard', 'test archive.tar.zst', '1/2'],
                  ['ci/balance.py', 'run', 'test archive.tar.zst', '1/2']),
                 (['test-shard', 'test archive.tar.zst', '1/2', 'case report.json'],

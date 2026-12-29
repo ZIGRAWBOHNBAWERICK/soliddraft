@@ -402,7 +402,7 @@ impl Writer<'_> {
         let own = own.map(|c| c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8));
         // Manufacturing information added in SolidDraft is only in the part's own export.
         let added = head.has_pmi && self.kernel.read_step_pmi(file).map_or(true, |read| read.pmi.is_empty());
-        (own == colour && !added).then(|| file.clone())
+        (own == colour && !added).then(|| file.to_vec())
     }
 }
 

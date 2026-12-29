@@ -3758,9 +3758,8 @@ impl Document {
         match input["op"].as_str().unwrap_or_default() {
             "app_command" => {
                 self.assistant_mark = input["assistant_mark"].as_bool().unwrap_or(false);
-                return self
-                    .apply(serde_json::from_value(input["command"].clone()).map_err(|e| e.to_string())?)
-                    .map(|_| ());
+                let command = model::read_kept(&input["sources"], input["command"].clone());
+                return self.apply(command.map_err(|e| e.to_string())?).map(|_| ());
             }
             "app_undo" => return self.undo().map(|_| ()),
             "app_redo" => return self.redo().map(|_| ()),

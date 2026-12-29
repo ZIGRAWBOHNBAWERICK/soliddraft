@@ -76,9 +76,12 @@ fn merged_kind(base: &Feature, edited: &Feature, now: &Feature) -> Result<Featur
     if base.kind == now.kind {
         return Ok(edited.kind.clone());
     }
-    let value = |feature: &Feature| serde_json::to_value(&feature.kind).map_err(|e| e.to_string());
-    let both = merged(&value(base)?, &value(edited)?, &value(now)?);
-    let mut kind: FeatureKind = serde_json::from_value(both).map_err(|e| e.to_string())?;
+    let merge = || -> serde_json::Result<FeatureKind> {
+        let value = |feature: &Feature| serde_json::to_value(&feature.kind);
+        serde_json::from_value(merged(&value(base)?, &value(edited)?, &value(now)?))
+    };
+    // Imported files go through by their hash, so the merged feature shares the same bytes.
+    let mut kind = crate::source::by_hash(Default::default(), merge).0.map_err(|e| e.to_string())?;
     if let FeatureKind::Sketch(sketch) = &mut kind {
         let mut ids: Vec<_> = sketch.sketch.entities.iter().map(|entity| entity.id).collect();
         let count = ids.len();

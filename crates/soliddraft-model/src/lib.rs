@@ -60,6 +60,7 @@ mod script;
 pub mod sheet_metal;
 mod sketch_links;
 pub mod slot;
+mod source;
 mod thin;
 pub mod thread;
 mod tilted_start;
@@ -104,6 +105,7 @@ pub use reference::{
 pub use script::{Contents, Due, Outcome, PartScript, START_OVER, ScriptCall, Settled, WholePart};
 pub use sketch_links::{LinkSource, place_link, project_context, project_curve, project_point};
 pub use soliddraft_document::StatedName;
+pub use source::{SourceBytes, Sources, by_hash, read_kept};
 pub use thread::ShaftThread;
 pub use value_expr::{
     Expression, FORMULA_FUNCTIONS, ValueTable, formula_error_code, names as expression_names, typed_number,

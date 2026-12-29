@@ -274,6 +274,77 @@ fn source_bytes_reopen_identically() {
     assert_eq!(status(&reopened, id), FeatureStatus::Ok);
 }
 
+/// A file of many bodies is one feature each. They share one copy of the file in memory, and the
+/// part file and the journal hold it once, so neither grows by the file for every body.
+#[test]
+fn the_bodies_of_one_file_hold_it_once() {
+    use std::io::Write;
+    /// A journal kept in memory.
+    #[derive(Clone, Default)]
+    struct Kept(Arc<Mutex<Vec<u8>>>);
+    impl Write for Kept {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let source: &[u8] = include_bytes!("../../../ci/fixtures/import/two-blocks-5um.step");
+    let hex: String = source.iter().map(|b| format!("{b:02x}")).collect();
+    let kernel: Arc<dyn Kernel> = Arc::new(CatallaxKernel::new());
+    let shared = |doc: &Document| {
+        let files: Vec<_> = doc
+            .features()
+            .iter()
+            .filter_map(|f| match &f.kind {
+                FeatureKind::ImportStep(import) => Some(import.source.as_ptr()),
+                _ => None,
+            })
+            .collect();
+        files.len() == 2 && files[0] == files[1]
+    };
+    let once = |text: &str| text.matches(&hex).count() == 1;
+
+    let journal = Kept::default();
+    let session =
+        soliddraft_document::journal::Session::start_external("kept".into(), journal.clone(), |_| {}).unwrap();
+    let mut doc = Document::new("Two blocks", kernel.clone());
+    let file = ImportStepFeature::new("two-blocks.step", source.to_vec());
+    let solids = doc.kernel().source_solids(file.format, &file.source).unwrap();
+    let bodies =
+        solids.into_iter().map(|solid| ImportStepFeature { source_solid: Some(solid), ..file.clone() }).collect();
+    doc.execute(Command::ImportBodies(bodies)).unwrap();
+    assert!(shared(&doc));
+    let recorded = String::from_utf8(journal.0.lock().unwrap().clone()).unwrap();
+    session.close();
+    let command = recorded.lines().find(|line| line.contains("import_bodies")).expect("the import is recorded");
+    assert!(once(command));
+    let command: serde_json::Value = serde_json::from_str(command).unwrap();
+    let mut replayed = Document::new("Two blocks", kernel.clone());
+    replayed.run_journal_command(command["command"].clone()).unwrap();
+    assert!(shared(&replayed));
+    assert_eq!(replayed.geometry_hash(), doc.geometry_hash());
+
+    let text = doc.part_json();
+    assert!(once(&text));
+    assert!(!doc.truth().to_string().contains(&hex), "what is hashed names the file and leaves it out");
+    let bytes = doc.to_bytes().unwrap();
+    let back = Document::from_bytes(&bytes, kernel.clone()).unwrap();
+    assert!(shared(&back));
+    assert_eq!((back.part_json(), back.semantic_hash()), (text, doc.semantic_hash()));
+    assert_eq!(back.to_bytes().unwrap(), bytes, "saving an opened file reproduces it");
+
+    // With the command undone the file is in the history only, once, and comes back shared.
+    doc.undo().unwrap();
+    let state = doc.journal_state();
+    assert!(once(&state.to_string()));
+    let mut restored = Document::from_journal_state(&state, kernel).unwrap();
+    restored.redo().unwrap();
+    assert!(shared(&restored));
+}
+
 #[test]
 fn a_file_whose_source_bytes_were_altered_is_refused_on_open() {
     let kernel = Importer::new(1);

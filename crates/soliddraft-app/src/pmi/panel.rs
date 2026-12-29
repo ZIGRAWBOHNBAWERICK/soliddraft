@@ -1521,7 +1521,7 @@ fn form(ui: &mut egui::Ui, state: &mut AppState) {
                 }
                 crate::look::fold("More").id_salt("pmi_more").show(ui, |ui| {
                     if matches!(form.kind, Kind::Diameter | Kind::Radius | Kind::Distance) {
-                        typed(ui, "Design size", "Design size", &mut form.design, "mm, compared with the model");
+                        typed(ui, "Design size", "Design size", &mut form.design, "mm, the nominal; else as measured");
                     }
                     if form.kind == Kind::Hole {
                         if !form.through {
@@ -1644,6 +1644,9 @@ fn list(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
                 });
             });
         });
+        if let Some(measured) = row.measured_apart() {
+            ui.label(egui::RichText::new(format!("Measured: {measured} mm")).color(theme::muted()));
+        }
         if edit {
             state.pmi.load(row);
         }
@@ -1655,8 +1658,11 @@ fn list(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
                 .located
                 .iter()
                 .map(|one| {
-                    let value = soliddraft_kernel_api::pmi::length_text(one.value);
-                    format!("{value} from {}", one.datum)
+                    let length_text = soliddraft_kernel_api::pmi::length_text;
+                    let value = length_text(one.value);
+                    let measured = one.measured.map(length_text).filter(|measured| *measured != value);
+                    let measured = measured.map(|m| format!(" (measured {m})")).unwrap_or_default();
+                    format!("{value} from {}{measured}", one.datum)
                 })
                 .collect();
             ui.label(egui::RichText::new(format!("Located: {}", located.join(", "))).color(theme::muted()));

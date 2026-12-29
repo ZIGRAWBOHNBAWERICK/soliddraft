@@ -1,4 +1,5 @@
-//! Design requirements for inspection. CAD measurements supply nominals, never as-built results.
+//! Design requirements for inspection. The design sizes the part states supply nominals, or else
+//! CAD measurements do, never as-built results.
 //!
 //! IDs are part-local. A stored item's ID, its one-based feature order, and the check's role
 //! identify a characteristic. A located basic dimension also names its datum. A generated thread
@@ -285,8 +286,10 @@ impl InspectionRow {
         if let Some((nominal, (upper, lower))) = self.nominal.zip(tolerance.deviations())
             && tolerance.problem().is_none()
         {
-            self.lower_limit = Some(nominal + lower).filter(|value| value.is_finite());
-            self.upper_limit = Some(nominal + upper).filter(|value| value.is_finite());
+            // As people add them: 7.95 and 0.1 are 8.05.
+            let limit = |deviation: f64| Decimal::from_f64(nominal + deviation).map(|limit| limit.value());
+            self.lower_limit = limit(lower);
+            self.upper_limit = limit(upper);
         }
     }
 }
@@ -340,7 +343,8 @@ impl InspectionGroup {
 
     fn from_pmi(source: PmiRow) -> Self {
         let callout = source.callout();
-        let PmiRow { item, measured, hole, located, problem, feature, placements, .. } = source;
+        let nominal = source.nominal().to_vec();
+        let PmiRow { item, hole, located, problem, feature, placements, .. } = source;
         let id = match (feature, placements.first()) {
             (Some(feature), Some(first)) => format!("thread/{}/group/{}", feature.0, first + 1),
             _ => format!("pmi/{}", item.id),
@@ -366,7 +370,7 @@ impl InspectionGroup {
                     let row = group.add(kind, Some(member), index..index + 1, None);
                     // The CAD cylinder's diameter is not the thread's inspection requirement.
                     if kind != InspectionKind::Thread {
-                        row.dimension(measured.first().copied(), tolerance);
+                        row.dimension(nominal.first().copied(), tolerance);
                     }
                 }
             }
@@ -374,7 +378,7 @@ impl InspectionGroup {
                 group.face_groups.push(pilot);
                 group
                     .add(InspectionKind::Diameter, Some(1), 0..1, None)
-                    .dimension(hole.map(|nominal| nominal.pilot_diameter_mm), tolerance);
+                    .dimension(nominal.first().copied().or(hole.map(|hole| hole.pilot_diameter_mm)), tolerance);
                 if !through {
                     group.add(InspectionKind::DrillDepth, Some(1), 0..1, None).dimension(
                         drill_depth
@@ -434,7 +438,7 @@ impl InspectionGroup {
             }
             PmiKind::Location { from, to, tolerance, .. } => {
                 group.face_groups = vec![from.feature, to.feature];
-                group.add(InspectionKind::Distance, None, 0..2, None).dimension(measured.first().copied(), tolerance);
+                group.add(InspectionKind::Distance, None, 0..2, None).dimension(nominal.first().copied(), tolerance);
             }
             PmiKind::Slot { flats: [a, b], ends: [c, d], tolerance } => {
                 group.face_groups = vec![a, b, c, d];
@@ -446,33 +450,33 @@ impl InspectionGroup {
                 .into_iter()
                 .enumerate()
                 {
-                    group.add(kind, None, faces, None).dimension(measured.get(index).copied(), tolerance);
+                    group.add(kind, None, faces, None).dimension(nominal.get(index).copied(), tolerance);
                 }
             }
             PmiKind::Width { flats: [a, b], tolerance } => {
                 group.face_groups = vec![a, b];
-                group.add(InspectionKind::Width, None, 0..2, None).dimension(measured.first().copied(), tolerance);
+                group.add(InspectionKind::Width, None, 0..2, None).dimension(nominal.first().copied(), tolerance);
             }
             PmiKind::Chamfer { bevel, sides: [a, b] } => {
                 group.face_groups = vec![bevel, a, b];
                 group
                     .add(InspectionKind::ChamferSetback, None, 0..3, None)
-                    .dimension(measured.first().copied(), Tolerance::None);
+                    .dimension(nominal.first().copied(), Tolerance::None);
                 let angle = group.add(InspectionKind::ChamferAngle, None, 0..3, None);
-                angle.dimension(measured.get(1).copied(), Tolerance::None);
+                angle.dimension(nominal.get(1).copied(), Tolerance::None);
                 angle.unit = Some(InspectionUnit::Degree);
             }
             PmiKind::EdgeBreak { bevel, sides: [a, b], min_mm, max_mm } => {
                 group.face_groups = vec![bevel, a, b];
                 let row = group.add(InspectionKind::EdgeBreak, None, 0..3, None);
-                row.dimension(measured.first().copied(), Tolerance::None);
+                row.dimension(nominal.first().copied(), Tolerance::None);
                 row.lower_limit = Some(min_mm.value());
                 row.upper_limit = Some(max_mm.value());
             }
             PmiKind::BasicAngle { planes: [a, b] } => {
                 group.face_groups = vec![a, b];
                 let angle = group.add(InspectionKind::BasicAngle, None, 0..2, None);
-                angle.dimension(measured.first().copied(), Tolerance::Basic);
+                angle.dimension(nominal.first().copied(), Tolerance::Basic);
                 angle.unit = Some(InspectionUnit::Degree);
             }
             PmiKind::DatumTarget(target) => {

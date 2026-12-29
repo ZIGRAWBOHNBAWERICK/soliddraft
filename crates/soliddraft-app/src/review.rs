@@ -50,7 +50,8 @@ impl From<&FaceRef> for FaceOrigin {
 #[derive(Debug)]
 pub struct ItemState {
     pub item: PmiItem<FaceOrigin>,
-    /// Diameter, radius or distance; for a slot, length, width and end radius.
+    /// Diameter, radius or distance, as stated or else measured; for a slot, length, width and end
+    /// radius.
     /// `None` means this is not a dimension or its measurement is unavailable.
     pub nominal_mm: Option<Vec<f64>>,
     /// Why the native PMI could not be resolved or measured in this revision.
@@ -67,8 +68,8 @@ impl ItemState {
         };
         let nominal_mm = if count == 0 || problem.is_some() {
             None
-        } else if row.measured.len() == count && row.measured.iter().all(|value| value.is_finite()) {
-            Some(row.measured)
+        } else if row.nominal().len() == count && row.nominal().iter().all(|value| value.is_finite()) {
+            Some(row.nominal().to_vec())
         } else {
             problem = Some("The dimension did not return all of its measurements.".into());
             None

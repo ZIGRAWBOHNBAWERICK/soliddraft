@@ -8,6 +8,9 @@
 //! A file states some values the part only measures: a hole's head sizes and its drill
 //! depth. Those come from the caller, measured on the body ([`PmiForStep::holes`]). A
 //! value read from a file is what the file states, never a measurement of the part.
+//!
+//! The writer measures every dimension's nominal on the body. Where the part states another one
+//! ([`PmiForStep::stated`]), [`state_nominals`] puts it in the written file.
 
 use std::collections::BTreeMap;
 
@@ -732,6 +735,96 @@ fn held(
     to_catallax(&named, holes)
 }
 
+/// The nominals the part states, by the name of the dimension that has each in a file.
+fn stated_nominals(pmi: &PmiForStep) -> BTreeMap<String, f64> {
+    let named = |(id, values): (&String, &Vec<f64>)| {
+        let slot = pmi.pmi.items.iter().any(|item| item.id == *id && matches!(item.kind, PmiKind::Slot { .. }));
+        let names = if slot {
+            [SLOT_LENGTH, SLOT_WIDTH, SLOT_RADIUS].iter().map(|part| part_name(id, part)).collect()
+        } else {
+            vec![id.clone()]
+        };
+        names.into_iter().zip(values.clone()).collect::<Vec<_>>()
+    };
+    pmi.stated.iter().flat_map(named).collect()
+}
+
+/// Puts the nominals the part states in the file `text`, which the writer just wrote with the
+/// ones it measured: in each dimension's own value record, and in the string that says the
+/// dimension in words. Read back, the file has to state them.
+pub(super) fn state_nominals(text: String, pmi: &PmiForStep) -> KernelResult<String> {
+    let stated = stated_nominals(pmi);
+    if stated.is_empty() {
+        return Ok(text);
+    }
+    let read = |text: &str| {
+        catallax_import::read_step_pmi(text.as_bytes())
+            .map_err(|e| KernelError::InvalidInput(format!("The written STEP file could not be read: {e:?}")))
+    };
+    let sources = read(&text)?.sources;
+    let mut lines: Vec<String> = text.split_inclusive('\n').map(str::to_owned).collect();
+    for (name, value) in &stated {
+        let lost = || invalid(name, "its design size could not be written to the STEP file");
+        let value = Decimal::from_f64(*value).ok_or_else(lost)?;
+        restate(&mut lines, sources.get(name).ok_or_else(lost)?, &value).ok_or_else(lost)?;
+    }
+    let text = lines.concat();
+    let written = read(&text)?.pmi;
+    for (name, value) in &stated {
+        let item = written.items.iter().find(|item| item.id == *name);
+        let nominal = item.and_then(|item| match &item.kind {
+            cx::ItemKind::Size(size) => size.nominal.as_ref(),
+            cx::ItemKind::Location(location) => location.nominal.as_ref(),
+            cx::ItemKind::Width { nominal, .. } => nominal.as_ref(),
+            _ => None,
+        });
+        if nominal != Some(&rational(name, *value)?) {
+            return Err(invalid(name, "its design size could not be written to the STEP file"));
+        }
+    }
+    Ok(text)
+}
+
+/// Gives the dimension record `dimension`, such as `#412`, the nominal `value`. The writer puts
+/// each record on a line of its own and gives each dimension its own value.
+fn restate(lines: &mut [String], dimension: &str, value: &Decimal) -> Option<()> {
+    // The one record of the type `kind` that starts or ends its fields with the reference `with`.
+    let find = |lines: &[String], kind: &str, with: &str| {
+        let holds = |line: &String| {
+            let fields = line.split_once('=').and_then(|(_, record)| record.strip_prefix(kind)?.strip_prefix('('));
+            fields.is_some_and(|fields| {
+                fields.starts_with(&format!("{with},")) || fields.trim_end().ends_with(&format!(",{with});"))
+            })
+        };
+        lines.iter().position(holds)
+    };
+    let record = |lines: &[String], id: &str| lines.iter().position(|line| line.starts_with(&format!("{id}=")));
+    // The first record a list in `line` names, and the reference its last field is.
+    let listed = |line: &str| Some(line.split_once("(#")?.1.split([',', ')']).next().map(|id| format!("#{id}"))?);
+    let second = |line: &str| Some(line.split_once(',')?.1.split(')').next()?.to_owned());
+
+    let characteristic = find(lines, "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION", dimension)?;
+    let representation = record(lines, &second(&lines[characteristic])?)?;
+    let measure = record(lines, &listed(&lines[representation])?)?;
+    const VALUE: &str = "POSITIVE_LENGTH_MEASURE(";
+    let (before, rest) = lines[measure].split_once(VALUE)?;
+    let (old, after) = rest.split_once(')')?;
+    let point = if value.as_str().contains('.') { "" } else { "." };
+    let said = old.trim_end_matches('.').to_owned();
+    lines[measure] = format!("{before}{VALUE}{value}{point}){after}");
+
+    // A distance also has a string that says it, such as `DIM\w15±0.1` or `DIM\w[25]`.
+    if let Some(property) = find(lines, "PROPERTY_DEFINITION", dimension) {
+        let id = lines[property].split('=').next()?.to_owned();
+        let link = find(lines, "PROPERTY_DEFINITION_REPRESENTATION", &id)?;
+        let representation = record(lines, &second(&lines[link])?)?;
+        let words = record(lines, &listed(&lines[representation])?)?;
+        let at = lines[words].find("DIM").and_then(|at| Some(at + lines[words][at..].find(&said)?))?;
+        lines[words].replace_range(at..at + said.len(), value.as_str());
+    }
+    Some(())
+}
+
 /// A view's camera as a file states it. A file states `up` square to `direction`
 /// exactly, so what rounding left of `up` along `direction` is taken off in exact
 /// arithmetic.
@@ -756,19 +849,22 @@ fn camera(view: &str, camera: &StepCamera) -> KernelResult<cx::Camera> {
 
 /// The app's information for a file, on the faces of this solid's model, with its saved
 /// views, and what each view draws. A file draws the callout of a datum, a position
-/// tolerance, a surface finish and a diameter with a fit; a view's other items are
-/// named as not drawn and stay in the file as requirements on their faces.
+/// tolerance, a surface finish and a diameter with a fit and no design size of its own; a
+/// view's other items are named as not drawn and stay in the file as requirements on their faces.
 pub(super) fn on_model(
     solid: &Solid,
     body: BodyId,
     pmi: &PmiForStep,
 ) -> KernelResult<(cx::Pmi<catallax_topology::FaceId>, Vec<StepViewWritten>)> {
     let (mut held, _) = held(solid, body, &pmi.pmi, Some(&pmi.holes))?;
+    // The writer draws a size's callout with what it measured, so one that states another nominal
+    // is not drawn.
+    let apart = |item: &cx::Item<_>| matches!(item.kind, cx::ItemKind::Size(_)) && pmi.stated.contains_key(&item.id);
     let mut written = Vec::with_capacity(pmi.views.len());
     for view in &pmi.views {
         let (mut drawn, mut not_drawn) = (Vec::new(), Vec::new());
         for id in &view.items {
-            let has_callout = held.items.iter().any(|item| item.id == *id && item.kind.has_callout());
+            let has_callout = held.items.iter().any(|item| item.id == *id && item.kind.has_callout() && !apart(item));
             let list = if has_callout { &mut drawn } else { &mut not_drawn };
             if !list.contains(id) {
                 list.push(id.clone());

@@ -464,7 +464,9 @@ fn a_freeform_part_is_written_as_meshes() {
     let stl = written(Format::Stl);
     let number = |bytes: &[u8]| f64::from(f32::from_le_bytes(bytes.try_into().unwrap()));
     let enclosed: f64 = stl[84..]
-        .chunks_exact(50)
+        .as_chunks::<50>()
+        .0
+        .iter()
         .map(|triangle| {
             let corner = |k: usize| [0, 1, 2].map(|a| number(&triangle[12 + 12 * k + 4 * a..][..4]));
             let [p, q, r] = [corner(0), corner(1), corner(2)];

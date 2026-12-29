@@ -298,8 +298,14 @@ impl Approximate {
         history: &mut Vec<HistoryRecord>,
         next: &mut u64,
     ) -> Self {
-        let catallax_import::tolerant::opened::BodyView::Numerical(body) = solid.body() else {
-            unreachable!("a completed direct edit is numerical")
+        let edited = solid.history().last().expect("a completed edit has a record");
+        let body = match (solid.stated(), solid.body()) {
+            (Some(stated), _) => {
+                let (modified, stated) = (&edited.modified_faces, Arc::clone(stated));
+                return Self::moved(&stated, modified, previous, previous_origins, tag, seq, history, next);
+            }
+            (None, catallax_import::tolerant::opened::BodyView::Numerical(body)) => body,
+            _ => unreachable!("a completed direct edit is numerical or states its tolerance"),
         };
         let mut id = || {
             *next += 1;
@@ -311,7 +317,6 @@ impl Approximate {
         let vertices = entity_ids(definition.vertices.iter().map(|v| &v.key), None, || VertexId::from_raw(id()));
         let face_origins =
             faces.values().map(|face| (*face, previous_origins.get(face).cloned().unwrap_or_default())).collect();
-        let edited = solid.history().last().expect("a completed edit has a record");
         let mut face_changes = changes(&faces, std::iter::empty(), Some(previous));
         face_changes.modified = edited.modified_faces.iter().filter_map(|key| faces.get(key).copied()).collect();
         history.push(HistoryRecord {

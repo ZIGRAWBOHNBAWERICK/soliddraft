@@ -16,16 +16,16 @@ A list holds each file's id, SHA-256 and address. The files belong to their auth
 
 A file has one point for each item. An item that does not apply is not counted: a hole on a part with no flat face. A file with no body, such as an assembly that only names other files, is not scored. An item the run never reached is lost.
 
-Some of it only OpenCASCADE can tell. Where it does not read a file whole, or stops, the item is not judged: no point is lost, but the file has no full marks either, and the results list it apart.
+Some of it only OpenCASCADE can tell. Where it does not read a file whole, or stops, the item is not judged: no point is lost, but the file has no full marks either, and the results list it apart. The same holds for a volume it cannot give. Where faces in a file do not meet, its integral changes with the point it is summed about. If our volume and its differ by less than it moves when that point moves by the size of the solid, shape is not judged.
 
 | Item | What earns the point |
 | --- | --- |
 | opens | Every body the file declares opens: each solid as a solid, and each loose surface too. The count comes from the file's text. A loose surface in a set of curves is counted by OpenCASCADE. |
 | shape | OpenCASCADE finds the same solids in the file and in the STEP file SolidDraft writes back: as many, all valid, with volume within 0.1%. The volume and area SolidDraft shows agree with the source too. Each body is also where the file has it, in what SolidDraft shows and in what it writes: its centre within 0.1% of its size, its box within 0.5%, and its inertia within 0.5%, which tells of a bore that moved while every size stayed. An assembly's placed volume and places must agree as a whole. |
 | draws | The mesh the window draws is closed, so no face is missing, no face is folded where it could be seen (over a 100,000th of the area), it is where the body is, and it encloses the body's volume within 5%, which is what a coarse mesh of a curved part may lose. |
-| tolerance | Every body is exact, or gives the widest gap between its faces with every edge measured. |
+| tolerance | Every body is exact, or gives the widest gap between its faces with every edge measured. A body with no edge, a ball in one face, has no gap to give. |
 | reopens | A fresh session opens the saved part and finds the same bodies, faces, edges, size, place and stated gap, and draws them. |
-| hole | One blind hole in the roomiest flat face of each part. It may take no more than the drill itself, and what OpenCASCADE takes when it drills the same hole. The result must be valid there, draw closed and survive a save. The written file must have the hole: of 400 points in and round the drill at most 2% may be wrong, however small the hole is beside the part. |
+| hole | One blind hole in the roomiest flat face of each part. It may take no more than the drill itself, and what OpenCASCADE takes when it drills the same hole. No solid that was valid there before the hole may be invalid after it, and the result must draw closed and survive a save. Where OpenCASCADE reads another number of solids than the file declares, only what SolidDraft itself shows is judged, and the hole has no point to lose or win on its word. The written file must have the hole: of 400 points in and round the drill at most 2% may be wrong, however small the hole is beside the part. |
 
 For an assembly every part must earn the item, and the shape and reopens items also look at the assembly as a whole.
 

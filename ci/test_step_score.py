@@ -149,6 +149,48 @@ class Judgement(unittest.TestCase):
         self.assertIsNone(points['shape'])
         self.assertIn('unjudged', why)
 
+    def test_a_volume_that_moves_with_the_point_it_is_summed_about_is_no_witness(self):
+        def judged(volume, spread):
+            facts = good()
+            facts['occ']['source']['solids'][0].update(volume=volume, spread=spread)
+            # The written files have the same faces.
+            for name, less in (('part', 0.0), ('hole', 10.0)):
+                facts['occ']['parts']['0'][name]['solids'][0].update(volume=volume - less)
+            points, why = score.judge(facts)
+            return points['shape'], why
+        self.assertEqual(judged(1005.0, 6.0), (None, {'unjudged': score.NO_VOLUME}))
+        # A difference larger than it moves is still a fault, and so is one of the area.
+        self.assertEqual(judged(1005.0, 4.0)[1], {'shape': 'volume differs from OpenCASCADE'})
+        facts = good()
+        facts['occ']['source']['solids'][0].update(volume=1005.0, spread=6.0, area=700.0)
+        self.assertEqual(score.judge(facts)[1]['shape'], 'area differs from OpenCASCADE')
+
+    def test_a_body_with_no_edge_has_no_gap_to_state(self):
+        facts = good()
+        stage(facts, 'measured')['bodies'][0]['tolerance'] = {'exact': False, 'edges': 0, 'unmeasured': 0, 'widest_mm': None}
+        stage(facts, 'reopened')['bodies'][0]['tolerance'] = stage(facts, 'measured')['bodies'][0]['tolerance']
+        self.assertNotIn('tolerance', score.judge(facts)[1])
+
+    def test_a_solid_rejected_before_the_hole_is_not_the_holes_fault(self):
+        def judged(before, after):
+            facts = good()
+            part = facts['occ']['parts']['0']
+            part['part']['solids'].append(SOLID | {'valid': before})
+            part['hole']['solids'].append(SOLID | {'valid': after})
+            return score.judge(facts)[1].get('hole')
+        self.assertIsNone(judged(False, False))
+        self.assertEqual(judged(True, False), 'after the hole the solid is not valid in OpenCASCADE')
+
+    def test_a_reader_that_finds_other_solids_is_no_witness_of_the_hole(self):
+        facts = good()
+        facts['occ']['source']['solids'] *= 2
+        facts['occ']['parts']['0']['hole']['solids'][0]['valid'] = False
+        points, why = score.judge(facts)
+        self.assertEqual((points['hole'], why), (None, {'unjudged': score.NOT_WHOLE}))
+        # What SolidDraft says of the hole itself still counts.
+        stage(facts, 'hole')['answer'] = {'refused': 'no'}
+        self.assertEqual(score.judge(facts)[1]['hole'], 'no')
+
     def test_what_opencascade_never_said_is_no_fault_and_no_full_mark(self):
         def judged(change):
             facts = good()
@@ -180,7 +222,8 @@ class Judgement(unittest.TestCase):
     def test_an_answer_that_stops_keeps_what_was_said(self):
         said = score.heard([['reading', 'a.step'], ['source', {'solids': []}], ['whole', None], ['part', '0', {'solids': [1]}],
                             ['meshed', 0, 1], ['meshed', 0, 2]])
-        self.assertEqual(said, {'source': {'solids': []}, 'whole': None, 'parts': {'0': {'part': {'solids': [1]}}}, 'meshed': {0: 2}})
+        self.assertEqual(said, {'source': {'solids': []}, 'whole': None, 'parts': {'0': {'part': {'solids': [1]}}},
+                                'meshed': {0: 2}, 'spread': {}})
 
     def test_an_assembly_has_its_parts_where_the_file_has_them(self):
         facts = good()

@@ -434,6 +434,32 @@ fn a_drawing_of_an_opened_assembly_is_out_of_date_only_after_a_change() {
     assert!(told(&app).is_none_or(|head| !head.contains("out of date")), "{:?}", told(&app));
 }
 
+/// The drawing's forms are among its properties, in a sheet that starts closed: the commands that
+/// open one, or that place what is typed in one, open the sheet with it.
+#[test]
+fn a_drawing_command_brings_its_form_into_view() {
+    let case = ribbon::case("drawing-forms");
+    let mut app = ribbon::app(ribbon::plate());
+    call(&mut app, "make_drawing", json!({ "template": "iso-a3" }));
+    app.run_steps(4);
+    let forms = [
+        ("drawing_revision_table", "Add revision"),
+        ("drawing_title_block", "Approved by width"),
+        ("drawing_gdt", "Characteristic"),
+        ("drawing_datum", "Letter"),
+        ("drawing_surface_finish", "Material removed"),
+        ("drawing_revision_symbol", "Revision field"),
+        ("drawing_broken_out", "Broken-out depth"),
+    ];
+    for (command, field) in forms {
+        app.state_mut().state.options_details = false;
+        app.run_steps(2);
+        ribbon::run_command(&mut app, command);
+        assert!(says(&app, field), "{command}: {field}");
+    }
+    case.frame(&mut app, "broken-out");
+}
+
 /// Mass props shows the volume, the area, the centre and how far off they may be, with its pane
 /// closed before: of the part when nothing is selected, of its body, and of a feature. The
 /// assistant and a script read the same numbers and words.
@@ -443,7 +469,9 @@ fn mass_props_shows_what_it_measured_of_the_part_its_body_or_a_feature() {
     use soliddraft_app::panels::Pane;
     let case = ribbon::case("mass-props");
     let shown = |app: &mut ribbon::App, what: &str| {
-        assert!(!app.state().state.pane_shown(Pane::Props), "{what}: the pane starts closed");
+        app.state_mut().state.close_pane(Pane::Props);
+        app.run_steps(2);
+        assert!(!app.state().state.properties_shown(), "{what}");
         ribbon::run_command(app, "mass_properties");
         ribbon::until(app, "the mass properties", |app| says(app, " mm³"));
         app.run_steps(2);
@@ -533,10 +561,10 @@ fn an_assembly_command_brings_its_panel_into_view() {
     ribbon::run_command(&mut app, "assembly_timeline");
     app.run_steps(4);
     case.frame(&mut app, "motion");
-    let play = app.get_all_by_label("Play").next().expect("Play").rect();
+    let motion = egui::PanelState::load(&app.ctx, "motion_panel".into()).expect("the Motion panel").outer_rect;
     let sheet = app.get_by_label("Close options").rect();
     let area = app.ctx.memory(|m| m.area_rect(egui::Id::new("document_options_details"))).expect("the sheet");
-    assert!(area.contains(sheet.center()) && !area.intersects(play), "{area:?} over {play:?}");
+    assert!(area.contains(sheet.center()) && !area.intersects(motion.shrink(1.0)), "{area:?} over {motion:?}");
     // With no part chosen it says what to do.
     let s = app.state_mut().state.assembly.session.as_mut().unwrap();
     (s.selected, s.chosen) = (None, Vec::new());

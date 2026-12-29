@@ -2294,9 +2294,7 @@ pub(crate) fn render(
                 actions.push(AppAction::StartSketchOn(SketchPlane::Feature { feature: id, offset: 0.0 }));
             }
         }
-        (EditorParams::PickSketch(_), Key::SketchPrompt) => {
-            instruction(ui, "Pick a sketch, or a plane or face to draw one on")
-        }
+        (EditorParams::PickSketch(_), Key::SketchPrompt) => instruction(ui, "Pick a sketch, plane or flat face"),
         (EditorParams::PickSketch(feature), Key::NewSketch) => {
             if ui.button("New sketch").on_hover_text("Draw the profile on a plane or flat face").clicked() {
                 actions.push(AppAction::NewSketchFor(*feature));

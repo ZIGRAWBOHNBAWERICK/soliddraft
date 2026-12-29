@@ -357,7 +357,7 @@ fn a_part_inside_a_subassembly_has_one_answer() {
     assert_eq!(text(&app, Shown::Assembly), inside);
     act(&mut app, AssemblyAction::Update);
     let note = app.state().state.note.as_ref().map(|n| n.text.clone()).unwrap_or_default();
-    assert!(note.starts_with("block has changed. ") && note.contains("It is in sub: "), "{note}");
+    assert!(note.starts_with("block has changed. ") && note.contains("open sub, update it there"), "{note}");
     picture(&mut app, &case.path("rig.png"));
     assert_eq!(text(&app, Shown::Assembly), format!("{inside} The file rig.png does too."));
 }

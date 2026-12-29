@@ -47,14 +47,20 @@ pub(crate) fn mirror_params() -> Vec<(&'static str, Value)> {
     let part = object(&[
         ("path", string("A component in paths, or a part inside an opposite-hand sub-assembly")),
         ("as", one_of(&["same", "opposite"], "The same file turned, or a new opposite-hand file")),
-        ("flip", optional(one_of(&["x", "y", "z"], "For same: the part's own axis to flip"))),
+        (
+            "flip",
+            optional(one_of(
+                &["x", "y", "z"],
+                "For same: the part's own axis to flip. Left out: one that gives the mirror image, if any",
+            )),
+        ),
         ("file", optional(string("For opposite: the new file"))),
     ]);
     vec![
         ("paths", non_empty_array(string("A component's path"), "The components to mirror")),
         ("plane", optional(one_of(&["right", "front", "top"], "The assembly plane to mirror across"))),
         ("face", optional(face)),
-        ("as", optional(one_of(&["same", "opposite"], "What each copy is; same when left out"))),
+        ("as", optional(one_of(&["same", "opposite"], "What each copy is. Left out: whichever is the mirror image"))),
         ("parts", optional(array(part, "Choices for single components or parts inside them"))),
     ]
 }
@@ -232,10 +238,9 @@ struct FaceInput {
     face: String,
 }
 
-#[derive(Clone, Copy, Default, Deserialize, PartialEq)]
+#[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 enum As {
-    #[default]
     Same,
     Opposite,
 }
@@ -345,10 +350,10 @@ fn mirror_request(state: &mut AppState, input: &Value) -> Result<MirrorRequest, 
     for part in input.parts.into_iter().flatten() {
         parts.insert(path(&part.path)?, choice(part.kind, part.flip, part.file));
     }
-    let all = input.kind.unwrap_or_default();
+    let all = input.kind.map_or(MirrorChoice::Automatic, |kind| choice(kind, None, None));
     let items = components(&input.paths)?
         .into_iter()
-        .map(|c| (c, parts.remove(&c.into()).unwrap_or_else(|| choice(all, None, None))))
+        .map(|c| (c, parts.remove(&c.into()).unwrap_or_else(|| all.clone())))
         .collect();
     Ok((plane, items, parts))
 }
@@ -496,7 +501,7 @@ fn execute(state: &mut AppState, name: &str, input: &Value) -> Result<Value, Str
         "assembly_mirror" => {
             let (plane, items, inner) = mirror_request(state, input)?;
             let done = super::mirror(state, &plane, &items, &inner)?;
-            json!({ "added": done.components, "files": done.files, "notes": done.notes })
+            json!({ "added": done.components, "files": done.files, "mirror_image": done.exact, "notes": done.notes })
         }
         _ => {
             let Asked { id, seeds, rule, skipped } = pattern_request(state, input)?;
@@ -579,6 +584,7 @@ fn pattern_rows(state: &AppState, seeds: &[ComponentId], rule: &PatternRule, ski
 /// What a mirrored copy is, in words.
 fn mirrored_as(choice: &MirrorChoice) -> String {
     match choice {
+        MirrorChoice::Automatic => "whichever is the mirror image".into(),
         MirrorChoice::Same { flip: None } => "the same file, turned".into(),
         MirrorChoice::Same { flip: Some(axis) } => format!("the same file, turned, its {axis:?} axis flipped"),
         MirrorChoice::Opposite { file: None } => "opposite hand".into(),
@@ -670,7 +676,7 @@ fn card(state: &mut AppState, name: &str, input: &Value) -> Result<Card, String>
             let planned = s.doc.mirror_plan(&plane, &items, &inner).map_err(refusal_words)?;
             let mut rows = vec![("Across".to_owned(), across)];
             rows.extend(planned.iter().map(|copy| {
-                let what = crate::assembly::with_notes(mirrored_as(&copy.choice), copy.note.as_slice());
+                let what = crate::assembly::with_notes(mirrored_as(&copy.choice), &copy.notes);
                 (labels(state, &[copy.source]), what)
             }));
             rows.extend(inner.iter().map(|(part, choice)| (label_of(state, part), mirrored_as(choice))));

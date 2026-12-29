@@ -1106,12 +1106,18 @@ later edit or Update.
 ### Mirror
 
 Components are mirrored across the Right, Front or Top plane, or a flat face. A placement
-cannot reflect, so each component, and each part inside a mirrored sub-assembly, is one of:
+cannot reflect, so each component, and each part inside a mirrored sub-assembly, is one of
+two things. Unless one is chosen, a component is whichever is its mirror image: the same
+part when it is symmetric, and an opposite hand when it has a left and a right hand. A part
+inside an opposite-hand sub-assembly is an opposite hand unless chosen, and a mesh is always
+the same one turned.
 
-- **The same part**, turned: its own axis facing the plane (or the one chosen) is flipped
-  about the middle of the exact box round all its bodies, then the whole is reflected. The result is the exact
-  mirror image when the part is symmetric about that plane. A flexible sub-assembly stays
-  flexible and keeps its pose.
+- **The same part**, turned: one of its own axes is flipped about the plane it is symmetric
+  in, then the whole is reflected. The axis is the one facing the mirror plane when the part
+  is symmetric along it, or else another it is symmetric along. A flexible sub-assembly stays
+  flexible and keeps its pose. Chosen for a part with a hand, the copy is flipped about the
+  middle of its box and is not the mirror image. The panel says so before it is made, and
+  the result, the assistant's card and `soliddraft asm mirror --same` say so too.
 - **An opposite hand**: a new file, "<name> (mirrored)" beside the source unless named.
   A part's holds the source's features and a final Mirror of each body across its Right
   plane, in every configuration that has the body, and records the source and its revision
@@ -1120,6 +1126,13 @@ cannot reflect, so each component, and each part inside a mirrored sub-assembly,
   in the pose they show, and no mates. Colours the assembly or the sub-assembly gives are
   kept. One file serves every copy of a part, or of a sub-assembly in the same pose with
   the same choices; another pose gets a file of its own.
+
+Whether a part is symmetric is read from its shape (`part_ops/hand.rs`), not its features.
+Its edges and faces are reflected in the plane square to each of its axes, and all of them
+must land on the part again. Lines, circles, planes, cylinders and spheres are compared to
+1e-6 mm and other shapes on samples within 0.001 mm. A part known only within a tolerance is
+compared within that. A part symmetric only in a slanted plane, or whose shape cannot be read
+that closely, gets an opposite hand, which is always the mirror image.
 
 Update makes an opposite hand again when its source has changed, keeping its identity, so
 mates on it stay, and the pose and choices it was mirrored with. The source is found as a

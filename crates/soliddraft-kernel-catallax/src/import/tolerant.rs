@@ -18,10 +18,15 @@ const WIDEST_GAP_MM: &str = "0.1";
 
 /// Whether a body of a read is as its file states it, known exactly.
 fn exact(opened: &OpenedStep, index: usize) -> bool {
+    matches!(opened.body(index), Some(BodyView::Certified { .. }))
+        && (!opened.bodies()[index].approximate() || as_written(opened, index))
+}
+
+/// Whether opening a body left it where its file has it. Faces a file writes on the same edge
+/// twice are joined there, and nothing moves.
+fn as_written(opened: &OpenedStep, index: usize) -> bool {
     let body = &opened.bodies()[index];
-    // Faces a file writes on the same edge twice are joined there, and nothing moves.
-    let as_written = || body.moved().is_empty() && body.changes().iter().all(moved_nothing);
-    matches!(opened.body(index), Some(BodyView::Certified { .. })) && (!body.approximate() || as_written())
+    body.moved().is_empty() && body.changes().iter().all(moved_nothing)
 }
 
 /// Whether the body is wanted exact, whatever that takes.
@@ -373,7 +378,7 @@ impl CatallaxKernel {
                 name: name.to_owned(),
                 result: OpResult { body, record: history },
                 tolerance_mm: Some(crate::approximate::imported_tolerance(&opened, index)),
-                proof_left: opened.bodies()[index].proof_left() && opened.bodies()[index].changes().is_empty(),
+                proof_left: opened.bodies()[index].proof_left() && as_written(&opened, index),
                 earlier_faces: earlier_faces(request, &opened, index),
             }],
             record,

@@ -8,7 +8,7 @@ We support free markets and reject intellectual property. Copying a program does
 
 ## What works today
 
-SolidDraft is alpha software. Keep backups of your documents. In SolidDraft 0.8.0, on Catallax 0.5.0, these features work:
+SolidDraft is alpha software. Keep backups of your documents. These features work:
 
 - The Edit Suite frame, with the feature tree, Values and the workspaces in an icon strip at the left edge, tools beside it, an options bar, a 3D viewport and a command line.
 - Sketches with relations and dimensions. Extrude, cut, revolve, combine several bodies, drill holes, pattern and mirror. Edit features later, undo and redo, save and reopen parts. Supported sweeps, shells and drafts also work. See [modelling](docs/modelling.md).
@@ -34,7 +34,7 @@ Start with a sketch on a plane or planar face, add dimensions with `D`, then ext
 
 ## Build from source
 
-Install Rust 1.98 or later and a C compiler, then run these commands from the repository root. There is no C++ kernel, submodule or separate kernel build; the C compiler builds the script engine.
+Install rustup and a C compiler (rustup fetches the Rust version in `rust-toolchain.toml`), then run these commands from the repository root. There is no C++ kernel, submodule or separate kernel build; the C compiler builds the script engine.
 
 ```sh
 cargo build --release --locked

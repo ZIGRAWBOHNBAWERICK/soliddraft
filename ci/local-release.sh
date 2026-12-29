@@ -9,7 +9,7 @@ if [[ ${1:-} == --worker ]]; then
     echo 'Install the file package in the Linux build environment; AppImage packaging requires it.' >&2
     exit 1
   fi
-  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0 RUSTUP_TOOLCHAIN="${4:-stable}"
+  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0 RUSTUP_TOOLCHAIN="$4"
   : "${CARGO_TARGET_DIR:?Run through sd-offload}"
   results=$CARGO_TARGET_DIR/release-assets
   tools=$CARGO_TARGET_DIR/release-tools
@@ -102,6 +102,11 @@ usage() {
 }
 want=${1:-}
 [[ $# == 3 && ( $want == --dry-run || $want == --publish ) && $2 =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || usage
+# The build hosts are private, so the script has no default names for them.
+linux=${SOLIDDRAFT_LINUX_HOST:?Set SOLIDDRAFT_LINUX_HOST to the SSH host that builds Linux}
+mac=${SOLIDDRAFT_MAC_HOST:?Set SOLIDDRAFT_MAC_HOST to the SSH host that builds macOS}
+linux_guard=${SOLIDDRAFT_LINUX_GUARD:-}
+[[ -z $linux_guard || $linux_guard =~ ^[a-zA-Z0-9_./-]+$ ]] || { echo 'SOLIDDRAFT_LINUX_GUARD must be one command name or path' >&2; exit 2; }
 root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 script="$root/ci/local-release.sh"
 repo=ZIGRAWBOHNBAWERICK/soliddraft
@@ -162,25 +167,26 @@ fi
 
 lane=${SOLIDDRAFT_OFFLOAD_LANE:-soliddraft-release-$version-$$}
 [[ $lane =~ ^[a-zA-Z0-9_-]+$ ]] || usage
-linux=${SOLIDDRAFT_LINUX_HOST:-bm-dsk-037-wsl}
-mac=${SOLIDDRAFT_MAC_HOST:-mac-air}
 # Keep the same pins as today's workflow, even when an old tag's rolling
 # upstream asset has since disappeared. The application source stays on the tag.
 tool_manifest=$(base64 -w0 "$root/ci/tools")
-# An OCI alias uses the guarded runner. An SSH host uses bin/sd-offload directly.
+rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$root/rust-toolchain.toml")
+# With SOLIDDRAFT_LINUX_GUARD the Linux build goes through that command's `ssh` and `run`
+# subcommands. Otherwise an SSH host runs bin/sd-offload directly.
 build() {
-  local platform=$1 host=$2 toolchain=stable wrapper=
+  local platform=$1 host=$2 toolchain=$rust wrapper='' guard=''
   if [[ $platform == linux ]]; then
-    toolchain=${SOLIDDRAFT_LINUX_TOOLCHAIN:-stable}
+    toolchain=${SOLIDDRAFT_LINUX_TOOLCHAIN:-$rust}
     wrapper=${SOLIDDRAFT_LINUX_WRAPPER:-}
+    guard=$linux_guard
   fi
   [[ $toolchain =~ ^[a-zA-Z0-9_.-]+$ && ( -z $wrapper || $wrapper =~ ^/[a-zA-Z0-9_./-]+$ ) ]] || return 2
   local -a remote=(ssh "$host")
-  if [[ $platform == linux && $host == oci-build-worker-* ]]; then
-    remote=(oci-build ssh "$host")
-    GIT_SSH_COMMAND='oci-build ssh' git -C "$root" push "$host:offload-sd/soliddraft.git" "+$commit:refs/heads/$lane"
+  if [[ -n $guard ]]; then
+    remote=("$guard" ssh "$host")
+    GIT_SSH_COMMAND="$guard ssh" git -C "$root" push "$host:offload-sd/soliddraft.git" "+$commit:refs/heads/$lane"
     # The guard does not need to forward the coordinator's stdin.
-    oci-build run "$host" sd "$lane" "$commit" -- bash -c \
+    "$guard" run "$host" sd "$lane" "$commit" -- bash -c \
       'run=(); if [[ -n $5 ]]; then run=("$5"); fi; printf %s "$1" | base64 -d | "${run[@]}" bash -s -- --worker "$2" "$3" "$4"' \
       _ "$(base64 -w0 "$script")" "$platform" "$tool_manifest" "$toolchain" "$wrapper"
   else

@@ -341,6 +341,14 @@ impl Approximate {
         Self { file_mm: before.and_then(|before| before.file_mm), ..self }
     }
 
+    /// The opened file the body is held as, and the places of its bodies there.
+    pub(crate) fn opened_file(&self) -> Option<(&Arc<catallax_import::tolerant::opened::OpenedStep>, &[usize])> {
+        match &self.geometry {
+            Geometry::Opened(opened) => Some((&opened.file, &opened.bodies)),
+            _ => None,
+        }
+    }
+
     /// Whether a feature built this body, so that its recipe builds it again.
     pub(crate) fn numerical(&self) -> bool {
         matches!(self.geometry, Geometry::Numerical(_))

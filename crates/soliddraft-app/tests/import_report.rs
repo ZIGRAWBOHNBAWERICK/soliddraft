@@ -32,7 +32,7 @@ fn each_import_says_what_it_opened_as() {
             "block-seam-4um.step",
             ImportFormat::Step,
             include_bytes!("../../../ci/fixtures/import/block-seam-4um.step"),
-            Tier::Repaired,
+            Tier::Tolerant,
         ),
         (
             "native-tolerant.step",

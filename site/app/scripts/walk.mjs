@@ -6,7 +6,8 @@
 import { mkdirSync } from "node:fs";
 import { createRequire } from "node:module";
 
-const require = createRequire("/home/bohn/.local/share/mise/installs/npm-playwright/latest/node_modules/");
+// Set PLAYWRIGHT_MODULES to a node_modules folder that holds playwright, if this one has none.
+const require = createRequire(process.env.PLAYWRIGHT_MODULES ? `${process.env.PLAYWRIGHT_MODULES}/` : import.meta.url);
 const { chromium } = require("playwright");
 
 const [url, outdir, ...rest] = process.argv.slice(2);

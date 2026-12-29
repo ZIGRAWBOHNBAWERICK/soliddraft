@@ -252,11 +252,12 @@ Not through `ci/fetch.py`, because a tool of its own pins and checks them: crate
 (apt's signed indexes) and the job container image (pinned by digest). The browser tests
 use the runner's Chrome.
 
-`ci/install-rust-toolchain.py` reuses an installed `stable` only when it is at least the highest
-`rust-version` the workspace declares, and updates it otherwise. A test compares that number with
-every package in `Cargo.lock`, so a dependency that needs a newer Rust fails it until the workspace
-crate using it declares the same. A numbered channel, such as the minimum-version job's `1.88`, is
-used as asked.
+`rust-toolchain.toml` names the one Rust version for every workflow, a local release and a checkout,
+so a lint gives the same answer on every machine. `ci/install-rust-toolchain.py` installs it where it
+is missing. To move to a newer Rust, change it there and fix what the new clippy finds in the same
+pull request. The minimum-version job alone names another version, `1.88`. A test compares the pin and
+the highest `rust-version` the workspace declares with every package in `Cargo.lock`, so a dependency
+that needs a newer Rust fails it until the workspace crate using it declares the same.
 
 ## Hosted manufacturing information checks
 

@@ -1,18 +1,29 @@
 //! STEP files: every body is read once, and is exact where that takes little or was asked for.
 
-use std::collections::BTreeSet;
-
-use catallax_import::geometry_source::ModelDeclarationKind;
+use catallax_import::tolerant::ToleranceOptions;
 use catallax_import::tolerant::admission::NativeStage;
+use catallax_import::tolerant::healing::HealingChange;
 use catallax_import::tolerant::opened::{self, BodyView, OpenedStep};
 
 use super::*;
 
 const FORMAT: &str = "soliddraft-tolerant-import/1";
 
+/// The widest gap between faces that a read closes where its usual limit leaves a solid open, in
+/// millimetres: the most that Catallax takes.
+const WIDEST_GAP_MM: &str = "0.1";
+
 /// Whether a body of a read is as its file states it, known exactly.
 fn exact(opened: &OpenedStep, index: usize) -> bool {
-    matches!(opened.body(index), Some(BodyView::Certified { .. })) && !opened.bodies()[index].approximate()
+    matches!(opened.body(index), Some(BodyView::Certified { .. }))
+        && (!opened.bodies()[index].approximate() || as_written(opened, index))
+}
+
+/// Whether opening a body left it where its file has it. Faces a file writes on the same edge
+/// twice are joined there, and nothing moves.
+fn as_written(opened: &OpenedStep, index: usize) -> bool {
+    let body = &opened.bodies()[index];
+    body.moved().is_empty() && body.changes().iter().all(moved_nothing)
 }
 
 /// Whether the body is wanted exact, whatever that takes.
@@ -81,6 +92,33 @@ fn body_refusal(opened: &OpenedStep, index: usize) -> KernelError {
     KernelError::InvalidInput(message.into())
 }
 
+/// Whether what opening a file changed in a body left every point of it where the file has it.
+fn moved_nothing(change: &HealingChange) -> bool {
+    let still = |mm: &String| Rational::parse(mm).is_ok_and(|mm| mm.is_zero());
+    match change {
+        HealingChange::EdgesSewn { endpoint_distance_upper_mm, .. } => endpoint_distance_upper_mm.iter().all(still),
+        HealingChange::VerticesJoined { distance_upper_mm, .. }
+        | HealingChange::CornerPlaced { distance_upper_mm, .. } => still(distance_upper_mm),
+        HealingChange::WireReordered { .. }
+        | HealingChange::BoundaryReversed { .. }
+        | HealingChange::FaceReversed { .. }
+        | HealingChange::ShellsSewn { .. }
+        | HealingChange::ShellsSeparated { .. } => true,
+        _ => false,
+    }
+}
+
+/// How many solids of the file stayed open because their faces are further apart than the read
+/// closes.
+fn left_open(opened: &OpenedStep) -> usize {
+    let apart = |index: &usize| {
+        let blocker = opened.bodies()[*index].first_blocker();
+        !held(opened, *index)
+            && matches!(blocker, Some(NativeStage::Sewing | NativeStage::WireConnection | NativeStage::ShellIncidence))
+    };
+    shapes(opened).iter().filter(|index| apart(index)).count()
+}
+
 /// Whether the read has geometry for a body: a solid, or surfaces that close nothing. Of the
 /// others it only keeps what the file says.
 fn held(opened: &OpenedStep, index: usize) -> bool {
@@ -90,13 +128,13 @@ fn held(opened: &OpenedStep, index: usize) -> bool {
 /// The solids and surfaces of a file, by their place in its read. The curves drawn for its notes,
 /// and any other loose set of curves or points, are no bodies.
 pub(super) fn shapes(opened: &OpenedStep) -> Vec<usize> {
-    let declared = opened.parsed_source().and_then(|source| source.model_declarations(&mut Decider::default()).ok());
-    let loose: BTreeSet<String> = (declared.iter().flatten())
-        .filter(|body| body.kind == ModelDeclarationKind::Geometry)
-        .map(|body| format!("#{}", body.entity))
-        .collect();
+    let loose = |name: &str| {
+        let id = name.strip_prefix('#').and_then(|id| id.parse().ok());
+        let kinds = opened.parsed_source().zip(id).and_then(|(source, id)| source.entity_types(id).ok());
+        kinds.is_some_and(|kinds| kinds.iter().any(|kind| matches!(*kind, "GEOMETRIC_SET" | "GEOMETRIC_CURVE_SET")))
+    };
     let bodies = opened.source().bodies().iter().enumerate();
-    bodies.filter(|(_, body)| !loose.contains(body.name())).map(|(index, _)| index).collect()
+    bodies.filter(|(_, body)| !loose(body.name())).map(|(index, _)| index).collect()
 }
 
 /// The body of a file that has one.
@@ -173,13 +211,28 @@ impl CatallaxKernel {
         {
             return Ok(opened.clone());
         }
-        let (opened, share) = crate::request::within_share(READ_WORK, || {
-            let step = catallax_recipe::StepId::new("import_source").expect("constant step id");
-            opened::open_step_placed(source, &sha256, &step, Default::default(), &pose, &mut Decider::default())
-        });
+        let read = |options| {
+            crate::request::within_share(READ_WORK, || {
+                let step = catallax_recipe::StepId::new("import_source").expect("constant step id");
+                opened::open_step_placed(source, &sha256, &step, options, &pose, &mut Decider::default())
+            })
+        };
+        let (opened, share) = read(ToleranceOptions::default());
         // Out of work before every body had its solid, or stopped by the user.
         let opened = opened.ok_or_else(|| KernelError::InvalidInput(TOO_COMPLEX.into()))?;
-        let opened = Arc::new(opened.map_err(admission_error)?);
+        let mut opened = opened.map_err(admission_error)?;
+        let open = left_open(&opened);
+        if open > 0 {
+            // Its gaps are told with the body, however wide.
+            let maximum_mm = Rational::parse(WIDEST_GAP_MM).expect("constant");
+            let (wide, _) = read(ToleranceOptions { maximum_mm, ..Default::default() });
+            if let Some(Ok(wide)) = wide
+                && left_open(&wide) < open
+            {
+                opened = wide;
+            }
+        }
+        let opened = Arc::new(opened);
         let answers = if all_exact(&opened) { u64::MAX } else { share };
         self.state()?.tolerant_imports.insert(key, (opened.clone(), answers));
         Ok(opened)
@@ -219,6 +272,15 @@ impl CatallaxKernel {
             let mut proven = opened.clone();
             if !exact(opened, index) {
                 if !wanted {
+                    let body = &opened.bodies()[index];
+                    eprintln!(
+                        "ZZ {} left {} {:?} changes {:?} why {:?}",
+                        request.name,
+                        body.proof_left(),
+                        body.tier(),
+                        body.changes(),
+                        body.checked_refusal()
+                    );
                     return Ok(None);
                 }
                 let mut own = OpenedStep::clone(opened);
@@ -234,7 +296,8 @@ impl CatallaxKernel {
             // The build reads the file again, and need not prove again what the opening did.
             let _known = proven.known();
             let name = opened.source().bodies()[index].name();
-            let record = self.read_record(request, None, opened)?;
+            // What the read measured says nothing of an exact body.
+            let record = RepairRecord { tolerant: None, ..self.read_record(request, None, opened)? };
             let mut built = self.build_imported_body(OpKind::ImportStep, tag, request, record, name)?;
             for body in &mut built.bodies {
                 body.earlier_faces = earlier_faces(request, opened, index);
@@ -326,7 +389,7 @@ impl CatallaxKernel {
                 name: name.to_owned(),
                 result: OpResult { body, record: history },
                 tolerance_mm: Some(crate::approximate::imported_tolerance(&opened, index)),
-                proof_left: opened.bodies()[index].proof_left() && opened.bodies()[index].changes().is_empty(),
+                proof_left: opened.bodies()[index].proof_left() && as_written(&opened, index),
                 earlier_faces: earlier_faces(request, &opened, index),
             }],
             record,
@@ -359,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn healed_checked_storage_beside_a_tolerant_body_stays_tolerant() {
+    fn a_healed_body_beside_a_tolerant_one_is_exact_where_nothing_moved() {
         let source: &[u8] = include_bytes!("../../../../ci/fixtures/import/healed-and-tolerant.step");
         let kernel = CatallaxKernel::new();
         let opened = kernel.opened_step(source).unwrap();
@@ -382,14 +445,13 @@ mod tests {
         };
         let imported = kernel.import_step(&OpTag::new("healed"), &request).unwrap();
         let body = imported.bodies[0].result.body;
-        assert_eq!(kernel.body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
-        assert!(imported.record.derivative.is_none());
+        assert_eq!(kernel.body_accuracy(body).unwrap(), BodyAccuracy::Exact);
+        assert!(imported.record.derivative.is_none() && imported.record.tolerant.is_none());
         assert_eq!(kernel.topology(body).unwrap().faces.len(), 6);
         assert!(!kernel.tessellate(body, &Default::default()).unwrap().indices.is_empty());
         assert!((kernel.mass_properties(body).unwrap().volume - 10004.0).abs() < 0.001);
         let exported = kernel.export_step(body, &StepOptions::default()).unwrap();
-        assert!(exported.report.tolerant);
-        assert!(!exported.report.within_tolerance);
+        assert!(!exported.report.tolerant && exported.report.within_tolerance);
         let replay = kernel
             .import_step(&OpTag::new("healed_replay"), &ImportStepRequest { was_exact: Some(false), ..request })
             .unwrap();

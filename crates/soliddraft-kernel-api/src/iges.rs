@@ -48,6 +48,9 @@ pub struct IgesReport {
     pub added_edges: usize,
     /// Export-only ring vertices.
     pub added_vertices: usize,
+    /// True for a part that is not exact. No deviation is proven then: the bounds say so,
+    /// `max_deviation_mm` is zero and `within_tolerance` is false.
+    pub approximate: bool,
 }
 
 /// An IGES 5.3 file and its report.

@@ -35,7 +35,7 @@ Generated notes compare document formats with the highest published version belo
 Verify a download with `sha256sum -c SHA256SUMS` after downloading the complete set, or check its individual entry. Verify provenance with:
 
 ```sh
-gh attestation verify soliddraft-0.1.0-linux-x86_64.AppImage --repo BohnBawerick/soliddraft
+gh attestation verify soliddraft-0.1.0-linux-x86_64.AppImage --repo ZIGRAWBOHNBAWERICK/soliddraft
 ```
 
 ## Dry run, without publishing
@@ -65,30 +65,30 @@ Before release, also download the AppImage and browser zip from the successful r
 Use an existing tag and an empty output location. On a Linux coordinator with `gh`, `jq`, Python 3.12 and the tag history:
 
 ```sh
-bash ci/local-release.sh --dry-run v0.9.1 /tmp/soliddraft-v0.9.1
+bash ci/local-release.sh --dry-run v0.12.0 /tmp/soliddraft-v0.12.0
 ```
 
-The script builds the tagged source, not your current branch. It uses `sd-offload` on `bm-dsk-037-wsl` (Linux desktop and browser) and `mac-air` (universal DMG). Both hosts need Rust, the workflow's native packaging prerequisites, and Python 3.11 or newer available as `python3` or discoverable by `uv` without downloading it. Install the `file` package inside the Linux build environment (inside the chroot if using one); AppImage packaging requires it. The script installs the tool versions pinned by the current workflow checkout, including when rebuilding an older tag. Set `SOLIDDRAFT_LINUX_HOST` to a prepared Linux SSH host or an admitted `oci-build target` alias to override the work PC. Set `SOLIDDRAFT_MAC_HOST` to override the Mac. `GH_CLI=gh-axi` selects the alternate forge CLI.
+The script builds the tagged source, not your current branch. It builds on two hosts reached over SSH, one for Linux (desktop and browser) and one Mac (universal DMG). Name them in `SOLIDDRAFT_LINUX_HOST` and `SOLIDDRAFT_MAC_HOST`; the script has no defaults and stops without them. Each host needs a bare repository at `offload-sd/soliddraft.git` and a `bin/sd-offload` runner that checks out the pushed branch and sets `CARGO_TARGET_DIR` under `offload-sd/target/<lane>`. Both hosts need Rust, the workflow's native packaging prerequisites, and Python 3.11 or newer available as `python3` or discoverable by `uv` without downloading it. Install the `file` package inside the Linux build environment (inside the chroot if using one); AppImage packaging requires it. The script installs the tool versions pinned by the current workflow checkout, including when rebuilding an older tag. If the Linux host takes work only through a guard command, set `SOLIDDRAFT_LINUX_GUARD` to it; the script then calls `GUARD ssh HOST ...` and `GUARD run HOST sd LANE COMMIT -- COMMAND`. `GH_CLI=gh-axi` selects the alternate forge CLI.
 
-Linux must match the workflow's Ubuntu 22.04 ABI. On a newer host, set `SOLIDDRAFT_LINUX_WRAPPER` to the absolute path of a host-side launcher for a prepared compatible environment. It must preserve the offload checkout, `CARGO_TARGET_DIR`, arguments and stdin. `SOLIDDRAFT_LINUX_TOOLCHAIN` selects an installed stable version when the host uses versioned Rust toolchains.
+Linux must match the workflow's Ubuntu 22.04 ABI. On a newer host, set `SOLIDDRAFT_LINUX_WRAPPER` to the absolute path of a host-side launcher for a prepared compatible environment. It must preserve the offload checkout, `CARGO_TARGET_DIR`, arguments and stdin. Both hosts build with the version in `rust-toolchain.toml`, which must be installed there (`rustup toolchain install`). `SOLIDDRAFT_LINUX_TOOLCHAIN` names another one on the Linux host.
 
 After the same release acceptance and explicit approval, use `--publish` instead of `--dry-run` and a fresh output location to create or update the release for a tag already pushed from its versioned release branch. The manual path provides no GitHub Actions attestations or repository signing secrets. Packaging is not source acceptance.
 
 With Bun 1.4.3, Node, and Wrangler authentication for the Cloudflare account:
 
 ```sh
-bash ci/deploy-pages.sh v0.9.1
+bash ci/deploy-pages.sh v0.12.0
 ```
 
-Set `CLOUDFLARE_ACCOUNT_ID` and use a scoped Pages token from the credential store or Wrangler OAuth. The script deploys to the existing `soliddraft` Pages project for `soliddraft.zigrawbohnbawerick.org`. It uses the published tag's browser zip and has no AI assistant. The browser decompresses WASM files that exceed Pages' 25 MiB asset limit back to the original module bytes. A module still over the limit after gzip is served as 24 MiB parts, which the loader joins before decompressing. Custom-domain and DNS setup are separate, one-time operations. This does not deploy to GitHub Pages or the private `sd` host.
+Set `CLOUDFLARE_ACCOUNT_ID` and use a scoped Pages token from the credential store or Wrangler OAuth. The script deploys to the existing `soliddraft` Pages project for `soliddraft.zigrawbohnbawerick.org`. It uses the published tag's browser zip and has no AI assistant. The browser decompresses WASM files that exceed Pages' 25 MiB asset limit back to the original module bytes. A module still over the limit after gzip is served as 24 MiB parts, which the loader joins before decompressing. Custom-domain and DNS setup are separate, one-time operations. This does not deploy to GitHub Pages or to any private host.
 
 ## Release checklist
 
 1. Confirm the first-release gate above and record the landed/parked scope and frozen base commits. Create the versioned release branches without holding development on `main`.
 2. Confirm the candidate release commit is green in Hosted CI, including application scenarios and survival checks. Hosted CI reports click budgets as warnings; the strict release verdict below confirms them. Packaging success does not replace these checks. The tag workflow requires a successful Hosted CI push run on `release/<version>` at the tagged commit.
-3. Test the supported desktop part and drawing flows. Open older supported `.dwprt` and `.dwdrw` documents, save and reopen them, and check document identities and references.
+3. Test the supported desktop part and drawing flows. Save and reopen parts and drawings with the release build, and check document identities and references. Files of earlier versions are not a release requirement.
    Separately, run the `.dwasm` assembly-format and schema checks. Desktop assemblies are created, saved and reopened from inside the application. Installers do not register an assembly file association, so double-clicking a `.dwasm` file does not open it. Keep the format and extension unchanged.
-4. Commit the final kernel pin, workspace version and generated lockfile on the release branch. Run the full release dry run at that exact commit. Inspect all seven packages, the SBOM, SHA256SUMS, generated notes and both smoke screenshots. After installation, double-click a `.dwprt` part and a `.dwdrw` drawing and confirm that each opens in the application.
+4. Commit the final kernel pin, workspace version and generated lockfile on the release branch, as in [Version lines](#version-lines). Run the full release dry run at that exact commit. Inspect all seven packages, the SBOM, SHA256SUMS, generated notes and both smoke screenshots. After installation, double-click a `.dwprt` part and a `.dwdrw` drawing and confirm that each opens in the application.
 5. Review the generated source revisions and document-format lines. Notes record the exact SolidDraft commit and Catallax pin, and generation rejects disagreement between the adapter dependencies, backend identity and locked kernel sources. These identities do not substitute for acceptance of that source pair. The generator reads `DocKind::format` at the release commit and the nearest reachable previous released tag. It reports each current format and explicitly names a changed previous version. The first release prints all current format versions. Migration details belong in the merged change's pull request and `docs/documents.md`, not a hand-edited changelog.
 6. Review signing status. Until credentials exist, macOS and Windows builds are unsigned. Warn users about Gatekeeper and SmartScreen; do not claim that an attestation is an operating-system signing certificate.
 7. Only after approval, push the version tag from that green release commit. For example, `git tag v0.1.0 <commit>` followed by `git push origin v0.1.0`. The tag must match the workspace version exactly and its commit must be reachable from the matching `release/0.1.0` branch, not merely `main`.
@@ -96,13 +96,28 @@ Set `CLOUDFLARE_ACCOUNT_ID` and use a scoped Pages token from the credential sto
 
 Release notes are generated from merged GitHub pull requests whose merge commits fall between the nearest previous released tag and the current commit. The generator lists titles, authors and links, then adds the document-format versions and alpha/file-backup warning. It uses read-only GitHub APIs and includes prereleases when finding the previous release. Do not maintain a hand-edited CHANGELOG.
 
+### Version lines
+
+The release branch sets these, and only it does. For 0.12.0 on Catallax 0.9.0:
+
+| Where | What |
+| --- | --- |
+| `Cargo.toml`, `[workspace.package].version` | `0.12.0` |
+| `Cargo.lock` | the version of the workspace packages, and the source of every `catallax-*` package |
+| `crates/soliddraft-kernel-catallax/Cargo.toml` | the `rev` of every `catallax-*` line: the commit of the Catallax `v0.9.0` tag, not a commit of its `main` |
+| `crates/soliddraft-kernel-catallax/src/lib.rs` | `CATALLAX_REVISION`, the same commit |
+| `docs/needs-catallax.md` | the same commit, and the gaps it closes |
+| `docs/evidence/release-0.12.0.md` | every `TODO(0.12.0)` |
+
+Replace the pin as text and check it with `cargo metadata --locked`; `cargo update` moves unrelated packages.
+
 ### Joint application and kernel cut
 
 Qualify kernel changes before updating the application's shared dependency pins and lockfile. Keep one integration owner for these files. Record the exact qualified kernel commit, the application commit containing that pin, both green source-check runs and both package dry runs in the release review. A later source change invalidates affected evidence; do not reuse a screenshot or replay as proof of an untested source pair.
 
 For the ordinary-parts alpha, require the SolidDraft application bracket, edited collar, safe provisional-edit and failure recovery, checked output settings and requested drill-point measurement paths. Resolve the rounded-boss correctness assessment for every affected shipped path before tagging. Full canonical P1 is a separate stretch gate; the application bracket cannot stand in for it. Use the existing application scenario runner's strict release verdict, not a known-over-budget exemption or a kernel-only result.
 
-Reserve an actual desktop interaction session on the validation machine. Download the candidate AppImage and browser zip from the recorded successful package run. Open an accepted part, select and edit it, export it, then reopen its saved drawing. Also reopen older supported part and drawing files. Retain the exact recipe/settings, source pair, screenshots, command logs, timing/proof verdicts and output hashes outside the source tree. Test the downloaded browser build locally with the same paths it advertises. Do not enable public Pages for validation.
+Reserve an actual desktop interaction session on the validation machine. Download the candidate AppImage and browser zip from the recorded successful package run. Open an accepted part, select and edit it, export it, then reopen its saved drawing. Retain the exact recipe/settings, source pair, screenshots, command logs, timing/proof verdicts and output hashes outside the source tree. Test the downloaded browser build locally with the same paths it advertises. Do not enable public Pages for validation.
 
 The release review must distinguish package generation, downloaded-build interaction and source acceptance. Missing evidence keeps the tag on hold, even when the preparation pull requests or packaging jobs are green. This checklist does not waive the first-release gate, the kernel's release policy or either repository's exact-commit evidence requirements.
 

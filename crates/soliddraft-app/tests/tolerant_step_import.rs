@@ -1,7 +1,5 @@
 //! Default STEP admission keeps sampled imports distinct from certified solids.
 
-use std::sync::Arc;
-
 use egui_kittest::{Harness, kittest::Queryable};
 use serde_json::{Value, json};
 use soliddraft_app::{
@@ -45,9 +43,9 @@ fn holds_the_evidence_once(doc: &Document) {
     let recorded: Vec<_> = doc
         .features
         .iter()
-        .map(|f| doc.model().import_record(soliddraft_model::FeatureId(f.id as u32)).unwrap().tolerant.clone().unwrap())
+        .map(|f| doc.model().import_record(soliddraft_model::FeatureId(f.id as u32)).unwrap().tolerant.is_some())
         .collect();
-    assert!(Arc::ptr_eq(&recorded[0].0, &recorded[1].0));
+    assert_eq!(recorded, [true, false], "an exact body has no record of a reading");
     let saved = doc.model().part_json();
     assert!(saved.contains("soliddraft-part/17"));
     assert!(!saved.contains("\"native\"") && !saved.contains("import_evidence"), "the part keeps no evidence");
@@ -210,7 +208,7 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
     let healed = include_str!("../../../ci/fixtures/import/healed-and-tolerant.step").to_owned();
     for (name, source, tier, body_count) in [
         ("certified", certified, Tier::Exact, 1),
-        ("certified-repaired", tolerant, Tier::Repaired, 1),
+        ("open-seam", tolerant, Tier::Tolerant, 1),
         ("native-tolerant", native, Tier::Tolerant, 1),
         ("healed-checked", healed, Tier::Tolerant, 2),
     ] {
@@ -246,9 +244,13 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
         let topology = doc.kernel().topology(body).unwrap();
         assert_eq!((topology.faces.len(), topology.edges.len(), topology.vertices.len()), (6, 12, 8));
         assert_eq!(doc.features.len(), body_count);
+        // Nothing of the second healed body moved, so it is exact beside one that is not.
+        let tiers = [tier, Tier::Exact][..body_count].to_vec();
+        let accuracy_of =
+            |key: u32| if tiers[key as usize] == Tier::Exact { BodyAccuracy::Exact } else { BodyAccuracy::Tolerant };
         let rows = report::rows(doc, &[]);
         assert_eq!(rows.len(), body_count);
-        assert!(rows.iter().all(|row| row.tier == tier));
+        assert_eq!(rows.iter().map(|row| row.tier).collect::<Vec<_>>(), tiers);
         assert_eq!(doc.meshes.len(), body_count);
         assert!(doc.meshes.values().all(|mesh| mesh.triangle_count() > 0));
         let imported_volumes: std::collections::BTreeMap<_, _> = doc
@@ -260,8 +262,8 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
         if tier == Tier::Tolerant {
             assert_eq!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
             for (key, body) in doc.model().live_bodies() {
-                assert_eq!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
-                assert!(doc.body_name(key).starts_with("Tolerant"));
+                assert_eq!(doc.kernel().body_accuracy(body).unwrap(), accuracy_of(key));
+                assert_eq!(doc.body_name(key).starts_with("Tolerant"), tiers[key as usize] == Tier::Tolerant);
                 assert!(doc.body_tolerance(key).is_none(), "local fits are not a whole-body deviation bound");
             }
             let feature = doc.describe(Selection::Feature(doc.features[0].id)).unwrap();
@@ -273,13 +275,9 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
             assert!(
                 details.details.iter().any(|(key, value)| key == "Accuracy" && value.starts_with("Close, not exact"))
             );
-            assert!(
-                doc.model()
-                    .proof_report()
-                    .features
-                    .iter()
-                    .all(|feature| feature.answer_kind != soliddraft_exchange::proof::AnswerKind::Proved)
-            );
+            assert!(doc.model().proof_report().features.iter().zip(&tiers).all(|(feature, tier)| {
+                *tier == Tier::Exact || feature.answer_kind != soliddraft_exchange::proof::AnswerKind::Proved
+            }));
             if body_count == 1 {
                 let export = doc.model().export_at(soliddraft_exchange::Format::Step, None).unwrap();
                 let soliddraft_exchange::Report::Step(report) = &export.report else { panic!("STEP report") };
@@ -287,9 +285,10 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
                 assert_eq!((report.faces, report.edges, report.vertices), (6, 12, 8));
                 assert!(export.report.summary().contains("distance from the part is unknown"));
             } else {
-                for (_, body) in doc.model().live_bodies() {
+                for (key, body) in doc.model().live_bodies() {
                     let export = doc.kernel().export_step(body, &StepOptions::default()).unwrap();
-                    assert!(export.report.tolerant && !export.report.within_tolerance);
+                    let tolerant = tiers[key as usize] == Tier::Tolerant;
+                    assert_eq!((export.report.tolerant, export.report.within_tolerance), (tolerant, !tolerant));
                     assert!(export.report.approximate.is_none());
                     assert_eq!((export.report.faces, export.report.edges, export.report.vertices), (6, 12, 8));
                 }
@@ -313,7 +312,7 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
         let reopened = soliddraft_app::file::open(&part, soliddraft_app::startup::kernel(), None).unwrap();
         let rows = report::rows(&reopened, &[]);
         assert_eq!(rows.len(), body_count);
-        assert!(rows.iter().all(|row| row.tier == tier));
+        assert_eq!(rows.iter().map(|row| row.tier).collect::<Vec<_>>(), tiers);
         let soliddraft_app::document::FeatureKind::ImportStep(import) = &reopened.features[0].kind else {
             panic!("import feature")
         };
@@ -327,8 +326,7 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
         for (key, body) in bodies {
             let topology = reopened.kernel().topology(body).unwrap();
             assert_eq!((topology.faces.len(), topology.edges.len(), topology.vertices.len()), (6, 12, 8));
-            let accuracy = if tier == Tier::Tolerant { BodyAccuracy::Tolerant } else { BodyAccuracy::Exact };
-            assert_eq!(reopened.kernel().body_accuracy(body).unwrap(), accuracy);
+            assert_eq!(reopened.kernel().body_accuracy(body).unwrap(), accuracy_of(key));
             let before = imported_volumes[&key];
             let after = reopened.kernel().mass_properties(body).unwrap().volume.without_mark();
             assert!((after - before).abs() < 1e-6, "{name} body {key}: {before} -> {after}");
@@ -581,7 +579,7 @@ fn a_straight_spline_edge_of_an_import_has_a_direction() {
     let (kernel, body) = (doc.kernel(), doc.display_body().unwrap());
     let edges = kernel.topology(body).unwrap().edges;
     let along = |x: f64| edges.iter().find(|e| e.midpoint.distance(Vec3::new(x, 0.0, 0.0)) < 1e-3).unwrap();
-    assert_ne!(along(-10.0).curve, soliddraft_kernel_api::CurveKind::Line);
+    assert_eq!(along(-10.0).curve, soliddraft_kernel_api::CurveKind::Line);
     let pair = [along(-10.0).id, along(10.0).id].map(PairEndpoint::Edge);
     let read = |quantity| kernel.measure_pair(body, pair[0], pair[1], quantity).unwrap();
     assert!(read(PairQuantity::DirectionAngle).value < 1e-9);
@@ -633,13 +631,4 @@ fn a_hole_keeps_the_tolerance_of_a_face_edited_import() {
     assert_eq!(accuracy(&doc), stated);
     drill(&mut doc);
     assert_eq!(accuracy(&doc), stated);
-}
-
-#[test]
-fn a_tool_refusal_says_which_format_to_use() {
-    let mut state = soliddraft_app::state::AppState::new(bored_block(include_str!("data/bored-block.step")));
-    let path = std::env::temp_dir().join(format!("soliddraft-tolerant-{}.igs", std::process::id()));
-    let mut tools = soliddraft_app::app_tools::AppTools { state: &mut state };
-    let out = tools.call("export_iges", json!({ "path": path }), &Caller::Mcp { client: "iges".into() });
-    assert!(out.is_error && out.content.contains("export it as STEP"), "{}", out.content);
 }

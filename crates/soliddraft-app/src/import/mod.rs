@@ -741,7 +741,11 @@ fn prepare(doc: &Document, preview: &Preview) -> Result<Prepared, String> {
             } else {
                 doc.kernel().source_solids(feature.format, &feature.source).map_err(plain)?
             };
-            if solids.len() > 1 {
+            // An imported body comes first in its own body of the part, so one more needs a new one.
+            let begun = doc.model().live_bodies().iter().any(|(key, _)| *key == doc.active_body);
+            if solids.len() < 2 && begun {
+                Command::ImportBodies(vec![feature])
+            } else if solids.len() > 1 {
                 Command::ImportBodies(
                     solids
                         .into_iter()

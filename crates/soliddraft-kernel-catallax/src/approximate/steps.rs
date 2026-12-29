@@ -33,6 +33,8 @@ pub(super) struct Opened {
     pub bodies: Vec<usize>,
     /// The file as the step wrote it.
     pub written: Option<Arc<Vec<u8>>>,
+    /// The faces the file has and the body does not, as they could not be read, with why.
+    pub left_out: Vec<(FaceId, String)>,
 }
 
 impl Opened {
@@ -42,6 +44,15 @@ impl Opened {
             ([_], Some(BodyView::Certified { model, body })) => Some((model, body)),
             _ => None,
         }
+    }
+
+    /// Whether the body is surfaces that close nothing.
+    pub fn is_sheet(&self) -> bool {
+        self.bodies.iter().all(|index| match self.file.body(*index) {
+            Some(BodyView::Certified { model, body }) => model.body(body).kind == catallax_topology::BodyKind::Surface,
+            Some(BodyView::Numerical(body)) => body.kind() == catallax_topology::BodyKind::Surface,
+            _ => false,
+        })
     }
 
     /// The numerical definition of a body that has one.
@@ -741,7 +752,7 @@ impl Approximate {
         let file_mm = step.before.iter().filter_map(|before| before.file_mm).max_by(f64::total_cmp);
         let written = evaluation.step_bytes().map(|bytes| Arc::new(bytes.to_vec()));
         let made = Approximate {
-            geometry: Geometry::Opened(Opened { file, bodies, written }),
+            geometry: Geometry::Opened(Opened { file, bodies, written, left_out: Vec::new() }),
             stated: Some(stated),
             fitted: None,
             faces,

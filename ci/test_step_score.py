@@ -41,7 +41,7 @@ def good():
     return json.loads(json.dumps({
         'declared': {'solids': 1, 'surfaces': 0, 'uncertainty': 1e-5}, 'stopped': None, 'stages': stages,
         'occ': {'stopped': None, 'source': {'solids': [SOLID], 'loose_faces': 0}, 'whole': None, 'parts': {'0': {
-            'part': {'solids': [SOLID]}, 'hole': {'solids': [SOLID | {'volume': 990.0, 'faces': 9}]},
+            'part': {'solids': [SOLID], 'loose_faces': 0}, 'hole': {'solids': [SOLID | {'volume': 990.0, 'faces': 9}]},
             'drilled': [{'volume': 1000.0, 'cut': 10.0, 'shared': 10.0, 'front': 25.0}],
             'stray': 0.0}}}}))
 
@@ -73,6 +73,14 @@ class Judgement(unittest.TestCase):
 
         def stopped(count):
             return lambda f: f.update(stages=f['stages'][:count], stopped='drawing takes over 300 s')
+        def surface(f, faces):
+            sheet = {'body': 1, 'solid': False, 'faces': faces, 'edges': 4, 'unmeasured': 'no volume', 'tolerance': {'exact': True}}
+            f['declared'].update(surfaces=1)
+            f['stages'][0].update(surfaces=1)
+            f['occ']['source'].update(loose_faces=faces)
+            f['occ']['parts']['0']['part'].update(loose_faces=faces)
+            for name in ('measured', 'reopened'):
+                stage(f, name)['bodies'].append(dict(sheet))
         moved = {'centre': [5.0, 5.0, 5.1]}
         cases = {
             'a body that lies elsewhere': (lambda f: stage(f, 'measured')['bodies'][0].update(moved)
@@ -85,6 +93,8 @@ class Judgement(unittest.TestCase):
             'a drawing that lies elsewhere': (mesh(box=[[0.0, 0.0, 1.0], [10.0, 10.0, 11.0]]), {'draws'}),
             'a loose surface left out': (lambda f: f['declared'].update(surfaces=1), {'opens'}),
             'a loose surface only OpenCASCADE tells of': (lambda f: f['occ']['source'].update(loose_faces=1), {'opens'}),
+            'a face of a loose surface left out': (lambda f: surface(f, 1) or f['occ']['source'].update(loose_faces=2), {'opens'}),
+            'a loose surface not written': (lambda f: surface(f, 1) or f['occ']['parts']['0']['part'].update(loose_faces=0), {'shape'}),
             # The volumes agree within what they scatter: only the points tell.
             'a written file without its hole': (lambda f: f['occ']['parts']['0'].update(stray=0.4), {'hole'}),
             'a stop after opening': (stopped(1), set(score.ITEMS) - {'opens'}),

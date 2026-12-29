@@ -154,7 +154,9 @@ fn crossed(a: &Solid, b: &Solid, margin: f64) -> Met {
             b.within(&Bounds::of(&[p, q]), &mut |t| {
                 let triangle = b.triangle(t);
                 match certified::crossing(p, q, &triangle) {
-                    certified::Crossing::In | certified::Crossing::Out => hits.push(on_plane(p, q, &triangle)),
+                    certified::Crossing::In | certified::Crossing::Out => {
+                        hits.push((on_plane(p, q, &triangle), triangle));
+                    }
                     certified::Crossing::Grazes => grazed = true,
                     certified::Crossing::Miss => {}
                 }
@@ -183,19 +185,60 @@ fn crossed(a: &Solid, b: &Solid, margin: f64) -> Met {
             super::geometry::boundary(&all)
         });
         let inland = |p: DVec3| rim.iter().all(|[s, e]| certified::point_segment(p, *s, *e, b.tight()).lo > margin);
-        if far && hits.len() % 2 == 1 && hits.iter().all(|p| inland(*p)) {
-            return Met::Through(hits[0]);
+        // An edge that lies along `b` meets it by its last digit, and is never the margin off it on
+        // either side.
+        let deep = |(at, t): &(DVec3, [DVec3; 3])| {
+            let along = (q - p).normalize_or_zero();
+            let steep = along.dot((t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero()).abs();
+            let step = margin / steep;
+            let over = |p: DVec3| b.surface_distance(p, 2.0 * margin) < 1.5 * margin;
+            step < at.distance(p).min(at.distance(q)) && over(*at + along * step) && over(*at - along * step)
+        };
+        let through = far && hits.len() % 2 == 1 && hits.iter().all(|(p, _)| inland(*p));
+        if let Some((at, _)) = hits.iter().find(|hit| through && deep(hit)) {
+            return Met::Through(*at);
         }
         met = Met::Open;
     }
     met
 }
 
+/// Whether two surfaces that meet no longer do when one is moved by a hair, far less than the
+/// margin. Then it only rests on the other, and its corners are into it by their last digit.
+fn parted(a: &Solid, b: &Solid, margin: f64) -> bool {
+    // Into each eighth of space, so one of them leads away from a face whichever way it looks.
+    let hair = DVec3::new(0.61, 0.34, 0.71) * margin * 0.01;
+    let ways = [-1.0, 1.0].into_iter().flat_map(|x| [-1.0, 1.0].map(|y| DVec3::new(x, y, 1.0) * hair));
+    ways.flat_map(|by| [by, -by]).any(|by| misses(a, b, by, margin) && misses(b, a, -by, margin))
+}
+
+/// Whether no edge of `a`, moved by `by`, meets a triangle of `b`.
+fn misses(a: &Solid, b: &Solid, by: DVec3, margin: f64) -> bool {
+    let (mut met, mut looked) = (false, 0);
+    a.within(&b.bounds.grown(margin), &mut |t| {
+        looked += 1;
+        met = looked % 256 == 0 && crate::timeline::interrupted();
+        let [p, q, r] = a.triangle(t).map(|p| p + by);
+        for [p, q] in [[p, q], [q, r], [r, p]] {
+            if !met {
+                b.within(&Bounds::of(&[p, q]), &mut |t| {
+                    met = certified::crossing(p, q, &b.triangle(t)) != certified::Crossing::Miss;
+                    !met
+                });
+            }
+        }
+        !met
+    });
+    !met
+}
+
 /// Where the line through `p` and `q`, which crosses the triangle, meets its plane.
 fn on_plane(p: DVec3, q: DVec3, t: &[DVec3; 3]) -> DVec3 {
     let normal = (t[1] - t[0]).cross(t[2] - t[0]);
     let (from, to) = ((p - t[0]).dot(normal), (q - t[0]).dot(normal));
-    p + (q - p) * (from / (from - to)).clamp(0.0, 1.0)
+    let share = from / (from - to);
+    // Both ends in the plane as far as these digits tell: one place on it is as good as another.
+    p + (q - p) * if share.is_finite() { share.clamp(0.0, 1.0) } else { 0.5 }
 }
 
 /// What two meshes are to each other that come within the margin.
@@ -215,13 +258,21 @@ fn meet(a: &Solid, b: &Solid, margin: f64) -> Met {
                 met => met,
             }
         }
-        (one, other) => match crossed(a, b, margin) {
-            Met::Through(at) => Met::Through(at),
-            first => match crossed(b, a, margin) {
-                Met::Touch if first == Met::Open || one == Unknown || other == Unknown => Met::Open,
+        (one, other) => {
+            let met = match crossed(a, b, margin) {
+                Met::Through(at) => return Met::Through(at),
+                first => match crossed(b, a, margin) {
+                    Met::Touch => first,
+                    met => met,
+                },
+            };
+            match met {
+                Met::Through(at) => Met::Through(at),
+                _ if one == Unknown || other == Unknown => Met::Open,
+                Met::Open if parted(a, b, margin) => Met::Touch,
                 met => met,
-            },
-        },
+            }
+        }
     }
 }
 
@@ -425,6 +476,45 @@ mod tests {
         assert_eq!(outcome(&sheet([7.0, 3.0, 0.0], 60.0, flat), &floor), Outcome::Touching);
         // Less far through it than can be told.
         assert_eq!(outcome(&sheet([7.0, 3.0, 29.99], 60.0, upright), &floor), Outcome::TouchingOrUndecided);
+    }
+
+    /// Turned any way, the corners are off by the last digit: a surface that rests on another is
+    /// then a hair into it as often as above it.
+    #[test]
+    fn surfaces_that_rest_on_surfaces_touch_whichever_way_both_are_turned() {
+        let upright = glam::DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2);
+        let mut wrong = Vec::new();
+        for n in 0..60 {
+            let n = f64::from(n);
+            let turn = glam::DQuat::from_euler(glam::EulerRot::XYZ, 0.37 * n, 1.13 * n, 2.71 * n);
+            let placed = |at: [f64; 3], side: f64, own: glam::DQuat| {
+                sheet((turn * DVec3::from_array(at)).to_array(), side, turn * own)
+            };
+            let flat = glam::DQuat::IDENTITY;
+            let floor = placed([0.0; 3], 100.0, flat);
+            for (at, own, expected) in [
+                ([7.0, 3.0, 30.0], upright, Outcome::Touching),
+                ([7.0, 3.0, 0.0], flat, Outcome::Touching),
+                ([7.0, 3.0, 29.99], upright, Outcome::TouchingOrUndecided),
+                ([7.0, 3.0, 20.0], upright, Outcome::Interferes),
+            ] {
+                let found = outcome(&placed(at, 60.0, own), &floor);
+                if found != expected {
+                    wrong.push(format!("{at:?} turned {n}: {found:?}, not {expected:?}"));
+                }
+            }
+            // Folded square and laid into the fold of another: no one move is clear of both sides.
+            let folded = |side: f64| {
+                let half = 0.5 * side;
+                let sides = [placed([0.0, half, 0.0], side, flat), placed([0.0, 0.0, half], side, upright)];
+                let tris: Vec<_> = sides.iter().flat_map(|s| [s.triangle(0), s.triangle(1)]).collect();
+                Solid::new(tris, vec![0; 4], CHORD).with_inside(Inside::Nothing)
+            };
+            if outcome(&folded(60.0), &folded(100.0)) == Outcome::Interferes {
+                wrong.push(format!("folded, turned {n}"));
+            }
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]

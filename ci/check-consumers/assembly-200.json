@@ -1,7 +1,0 @@
-{
-  "files": {
-    "ci/assembly-200.py": [
-      "lint"
-    ]
-  }
-}

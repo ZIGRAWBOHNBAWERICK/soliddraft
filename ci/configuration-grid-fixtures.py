@@ -1,3 +1,4 @@
+"""Writes the CSV and workbook files that the configuration table scenarios open."""
 from pathlib import Path
 import csv, io, json, zipfile
 from xml.etree import ElementTree as E

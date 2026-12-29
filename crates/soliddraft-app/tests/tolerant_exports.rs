@@ -17,6 +17,27 @@ const WHOLE: f64 = 20.0 * 16.0 * 6.0 - 54.0 * PI;
 
 type Triangles = Vec<[Vec3; 3]>;
 
+/// The STEP text with the corner at `at` written 0.003 mm higher and its faces as they were,
+/// which makes a part that is exact only within a tolerance.
+fn off_corner(step: &str, at: [f64; 3]) -> String {
+    let point = |line: &str| -> Option<(String, [f64; 3])> {
+        let (name, rest) = line.split_once("=CARTESIAN_POINT('',(")?;
+        let mut numbers = rest.split_once("))")?.0.split(',').map(|n| n.trim().parse::<f64>().unwrap());
+        Some((name.to_owned(), [numbers.next()?, numbers.next()?, numbers.next()?]))
+    };
+    let corner = step.lines().find_map(|line| {
+        let (name, found) = point(line)?;
+        let used = format!("VERTEX_POINT('',{name})");
+        (found == at && step.contains(&used)).then_some(used)
+    });
+    let corner = corner.unwrap_or_else(|| panic!("no corner at {at:?}"));
+    let [x, y, z] = [at[0], at[1], at[2] + 0.003];
+    let moved = format!("#999999=CARTESIAN_POINT('',({x:?},{y:?},{z:?}));\nENDSEC;");
+    let data = step.rfind("ENDSEC;").expect("a data section");
+    let step = format!("{}{moved}{}", &step[..data], &step[data + "ENDSEC;".len()..]);
+    step.replacen(&corner, "VERTEX_POINT('',#999999)", 1)
+}
+
 struct Part {
     state: AppState,
     dir: PathBuf,
@@ -86,9 +107,9 @@ impl Part {
         (std::fs::read(&path).unwrap(), report)
     }
 
-    fn step(&self) -> Vec<u8> {
+    fn step(&self) -> String {
         let body = self.state.doc.display_body().unwrap();
-        self.state.doc.kernel().export_step(body, &StepOptions::default()).unwrap().text.into_bytes()
+        self.state.doc.kernel().export_step(body, &StepOptions::default()).unwrap().text
     }
 
     /// The part's IGES, read back into a new part, holds `volume`.
@@ -179,8 +200,9 @@ fn a_hollow_opened_part_goes_into_iges_stl_and_3d_pdf() {
         part.meshes_hold(volume);
         part.iges_holds(volume);
         let mut opened = Part::new(&format!("{name}-file"));
-        opened.import("step", &part.step());
+        opened.import("step", off_corner(&part.step(), [10.0, 8.0, 0.0]).as_bytes());
         opened.tolerant();
+        assert!((opened.volume() - volume).abs() < 2e-3, "{name} opened: {} of {volume}", opened.volume());
         opened.meshes_hold(volume);
         opened.iges_holds(volume);
     }
@@ -191,12 +213,8 @@ fn a_hollow_opened_part_goes_into_iges_stl_and_3d_pdf() {
 #[test]
 fn two_bodies_go_into_one_iges() {
     // Two 20 x 25 x 10 mm blocks, one corner of each written 0.003 mm high.
-    let mut source = include_str!("../../../ci/fixtures/import/two-blocks-5um.step").to_owned();
-    for corner in ["(0.,0.,10.)", "(20.005,0.,10.)"] {
-        let high = corner.replace("10.)", "10.003)");
-        assert!(source.contains(corner));
-        source = source.replace(corner, &high);
-    }
+    let source = include_str!("../../../ci/fixtures/import/two-blocks-5um.step");
+    let source = off_corner(&off_corner(source, [0.0, 0.0, 10.0]), [20.005, 0.0, 10.0]);
     let mut part = Part::new("two");
     part.import("step", source.as_bytes());
     part.tolerant();
@@ -250,7 +268,7 @@ fn the_feature_finder_reads_a_hollow_opened_part() {
         assert_eq!(found(&mut walls), expected, "hollowed here, open: {open}");
         // The hollow part as a file, opened.
         let mut opened = Part::new(if open { "read-cup" } else { "read-sealed" });
-        opened.import("step", &walls.step());
+        opened.import("step", off_corner(&walls.step(), [10.0, 8.0, 0.0]).as_bytes());
         opened.tolerant();
         assert_eq!(found(&mut opened), expected, "opened hollow, open: {open}");
     }

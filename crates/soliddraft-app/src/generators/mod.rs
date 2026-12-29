@@ -256,5 +256,14 @@ pub(crate) fn keep(state: &mut AppState, assembly: DocumentId, part: &Document) 
 /// Saves the part beside the assembly and places it there.
 fn insert(state: &mut AppState, assembly: DocumentId, part: &Document) -> Result<(), String> {
     let (document, bytes) = keep(state, assembly, part)?;
-    crate::assembly::place_there(state, document, &bytes)
+    crate::assembly::place_there(state, document, &bytes)?;
+    // It was built a moment ago, so checks, mates and measuring need not build it again.
+    if let Some(session) = state.assembly.session.as_mut()
+        && let Some(&placed) = session.components().last()
+    {
+        let definition = session.doc.table().definition(placed);
+        let built = std::sync::Arc::new(std::sync::Mutex::new(part.model().fork()));
+        session.doc.keep_exact(definition, built, &soliddraft_assembly::KernelSource::new(part.kernel().clone()));
+    }
+    Ok(())
 }

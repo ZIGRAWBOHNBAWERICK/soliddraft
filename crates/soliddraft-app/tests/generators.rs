@@ -1048,6 +1048,10 @@ fn the_same_standard_part_placed_twice_is_one_part_of_quantity_two() {
     }
     let list = [row("Plain washer M8", "Plain washer.dwprt", 2), row("Plain washer M12", "Plain washer (2).dwprt", 1)];
     assert_eq!(parts_list(&mut state), list);
+    // A check reads the parts as they were made, and builds none again.
+    let doc = &mut state.assembly.session.as_mut().unwrap().doc;
+    assert_eq!(doc.check_interference(&Default::default()).unwrap().pairs, 3);
+    assert_eq!(doc.parts_rebuilt_for_proofs(), 0);
     std::fs::remove_dir_all(&folder).unwrap();
 }
 

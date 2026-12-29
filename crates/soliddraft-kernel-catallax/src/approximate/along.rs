@@ -5,10 +5,10 @@
 //! found. What the display draws is never asked. It draws a line from corner to corner, wherever
 //! the file has the line itself.
 
-use catallax_import::tolerant::native::{DisplayCurve, NativeCurve, NativeLocation};
+use catallax_import::tolerant::native::{NativeCurve, NativeLocation};
 use catallax_numbers::{Decider, Rational, Refusal};
 
-use super::cover::{Known, ON_FACE, Surface, ran_out};
+use super::cover::{Surface, ran_out};
 use super::*;
 
 /// The steps between the stations.
@@ -34,7 +34,7 @@ pub(super) struct Path<'a> {
 enum Shape<'a> {
     /// A curve of a file, in the file's own parameters.
     Native {
-        curve: Box<DisplayCurve>,
+        curve: &'a NativeCurve,
         range: [f64; 2],
     },
     /// The line of an edge a file gives no curve for.
@@ -52,15 +52,19 @@ enum Shape<'a> {
 }
 
 impl<'a> Path<'a> {
-    pub fn native(curve: &NativeCurve, range: [f64; 2], dec: &mut Decider) -> Result<Self, Refusal> {
-        let ends: Vec<f64> = (0..curve.chart_count())
-            .flat_map(|chart| curve.domain(chart)[0].iter().flatten().map(Rational::to_f64_nearest))
-            .collect();
-        // An edge over the start of a curve that closes goes on past its limit.
-        let [low, high] = ends.iter().fold([f64::MAX, f64::MIN], |[low, high], at| [low.min(*at), high.max(*at)]);
-        let ends = ends.iter().flat_map(|at| [at - (high - low), *at, at + (high - low)]);
-        let joints = joints(ends, range);
-        let curve = Box::new(curve.for_display(dec).map_err(imported::error)?);
+    pub fn native(curve: &'a NativeCurve, range: [f64; 2]) -> Result<Self, Refusal> {
+        let [from, to] = range;
+        let span = |share: f64| {
+            let at = curve.location(from + (to - from) * share).map_err(imported::error)?;
+            Ok((share, at.chart))
+        };
+        let mut joints = Vec::new();
+        let mut before = span(0.0)?;
+        for station in 1..=STEPS {
+            let next = span(station as f64 / STEPS as f64)?;
+            changes(&span, before, next, &mut joints)?;
+            before = next;
+        }
         Ok(Self { shape: Shape::Native { curve, range }, joints })
     }
 
@@ -104,6 +108,26 @@ impl<'a> Path<'a> {
             Shape::Point(at) => Ok(Some(*at)),
         }
     }
+}
+
+/// The shares of the way at which one piece of a curve ends and the next begins, between two places
+/// in the pieces named with them.
+fn changes(
+    span: &impl Fn(f64) -> Result<(f64, usize), Refusal>,
+    from: (f64, usize),
+    to: (f64, usize),
+    joints: &mut Vec<f64>,
+) -> Result<(), Refusal> {
+    if from.1 == to.1 {
+        return Ok(());
+    }
+    if to.0 - from.0 < 1e-9 {
+        joints.push(to.0);
+        return Ok(());
+    }
+    let middle = span(0.5 * (from.0 + to.0))?;
+    changes(span, from, middle, joints)?;
+    changes(span, middle, to, joints)
 }
 
 /// The shares of the way at which these parameters lie inside the range, in order.
@@ -153,15 +177,12 @@ impl Spot {
 pub(super) struct Follow<'a, 's> {
     pub path: &'a Path<'a>,
     pub surface: &'a Surface<'s>,
-    /// Places known to be on the face.
-    pub known: &'a mut Known,
 }
 
 impl Follow<'_, '_> {
     /// The places looked at. `seeds` are where the file says each station lies on the surface,
-    /// where it says so. Each search starts from there or from the place beside it, and only one
-    /// that ends much farther off than that place did goes over the whole surface.
-    pub fn spots(&mut self, seeds: &[NativeLocation], dec: &mut Decider) -> Result<Vec<Spot>, Refusal> {
+    /// where it says so. Each search starts from there or from the place beside it.
+    pub fn spots(&self, seeds: &[NativeLocation], dec: &mut Decider) -> Result<Vec<Spot>, Refusal> {
         let seeds = Some(seeds).filter(|seeds| seeds.len() == STEPS + 1);
         let mut spots: Vec<Spot> = Vec::with_capacity(STEPS + 1);
         for station in 0..=STEPS {
@@ -190,7 +211,7 @@ impl Follow<'_, '_> {
     }
 
     /// The highest places between those already looked at.
-    fn climb(&mut self, spots: &[Spot], dec: &mut Decider) -> Result<Vec<Spot>, Refusal> {
+    fn climb(&self, spots: &[Spot], dec: &mut Decider) -> Result<Vec<Spot>, Refusal> {
         let gap = |place: usize| spots[place].gap;
         let widest = spots.iter().map(|spot| spot.gap).fold(0.0, f64::max);
         if widest <= LEVEL || widest.is_infinite() {
@@ -227,7 +248,7 @@ impl Follow<'_, '_> {
     }
 
     fn look(
-        &mut self,
+        &self,
         share: f64,
         seed: Option<NativeLocation>,
         beside: Option<Spot>,
@@ -238,35 +259,14 @@ impl Follow<'_, '_> {
         };
         let beside = beside.filter(|spot| spot.gap.is_finite());
         let seed = seed.or(beside.and_then(|spot| spot.foot));
-        let (gap, foot) = self.nearest(point, seed, beside.map_or(0.0, |spot| spot.gap), dec)?;
-        Ok(Spot { share, point, gap, foot })
+        let foot = self.surface.foot(point, seed, dec)?;
+        let gap = foot.map_or(f64::INFINITY, |foot| foot.point.distance(point));
+        Ok(Spot { share, point, gap, foot: foot.map(|foot| foot.at) })
     }
 
     /// How far a corner at the end of the edge is from the surface. `end` is the place there.
-    pub fn off(&mut self, corner: Vec3, end: &Spot, dec: &mut Decider) -> Result<f64, Refusal> {
-        Ok(self.nearest(corner, end.foot, end.gap, dec)?.0)
-    }
-
-    fn nearest(
-        &mut self,
-        point: Vec3,
-        seed: Option<NativeLocation>,
-        beside: f64,
-        dec: &mut Decider,
-    ) -> Result<(f64, Option<NativeLocation>), Refusal> {
-        let reach = ON_FACE.max(2.0 * beside);
-        let mut best = (f64::INFINITY, None);
-        if seed.is_some()
-            && let Some(foot) = self.surface.foot(point, seed, reach, dec)?
-        {
-            best = (foot.point.distance(point), Some(foot.at));
-        }
-        if best.0 > reach {
-            let (gap, foot) = self.known.find(self.surface, point, dec)?;
-            if gap < best.0 {
-                best = (gap, foot.map(|foot| foot.at));
-            }
-        }
-        Ok(best)
+    pub fn off(&self, corner: Vec3, end: &Spot, dec: &mut Decider) -> Result<f64, Refusal> {
+        let foot = self.surface.foot(corner, end.foot, dec)?;
+        Ok(foot.map_or(f64::INFINITY, |foot| foot.point.distance(corner)))
     }
 }

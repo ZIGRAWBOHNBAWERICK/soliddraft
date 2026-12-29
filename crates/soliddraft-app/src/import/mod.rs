@@ -148,7 +148,7 @@ const NO_HAND_REPAIR: &str = "This gap cannot be closed here, so export the file
 
 /// Repairs the kernel can certify after an explicit tolerance approval.
 fn approvable(proposal: &Proposal) -> bool {
-    matches!(proposal.kind.as_str(), "seam_close" | "planar_incidence")
+    proposal.kind == "seam_close"
 }
 
 fn gap_name(proposal: &Proposal) -> String {
@@ -159,7 +159,6 @@ fn gap_name(proposal: &Proposal) -> String {
 fn kind_name(kind: &str) -> &'static str {
     match kind {
         "seam_close" => "seam",
-        "planar_incidence" => "source mismatch",
         "body_gap" => "gap between bodies",
         _ => "opening",
     }
@@ -979,21 +978,7 @@ pub fn record_rows(record: &RepairRecord) -> Vec<(String, String)> {
     for face in &record.face_tolerances {
         rows.push((format!("Face {} from source", face.face), format!("up to {} mm", face.deviation_upper_mm)));
     }
-    for face in &record.source_incidence {
-        rows.push((
-            format!("Face {} source discrepancy", face.face),
-            format!("up to {} mm", face.source_discrepancy_upper_mm),
-        ));
-        rows.push((
-            format!("Face {} shape deviation", face.face),
-            format!("up to {} mm", face.geometric_deviation_upper_mm),
-        ));
-        rows.push((
-            format!("Face {} source to result", face.face),
-            format!("up to {} mm", face.source_to_result_upper_mm),
-        ));
-    }
-    if !record.changes.is_empty() || !record.source_incidence.is_empty() || !record.face_tolerances.is_empty() {
+    if !record.changes.is_empty() || !record.face_tolerances.is_empty() {
         rows.push(("Repair figures".into(), "Cover the import only. Each export reports its own error.".into()));
     }
     rows

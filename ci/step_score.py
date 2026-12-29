@@ -157,8 +157,10 @@ def unpack(files, folder):
     got = None if ours else subprocess.run(['curl', '--fail', '--silent', '--show-error', '--location', '--retry', '3',
                           # A server that is down can ask to come back in a day.
                           '--retry-max-time', '300', '--max-time', '3000', '-o', archive, address], capture_output=True, text=True)
-    if got and got.returncode:
-        return {row['id']: 'its archive: ' + got.stderr.strip().splitlines()[-1] for row in files}
+    # A server that asks to come back later than that can leave curl with no file and no error.
+    if got and (got.returncode or not archive.exists()):
+        said = got.stderr.strip().splitlines() or ['its server gave no file']
+        return {row['id']: 'its archive: ' + said[-1] for row in files}
     with archive.open('rb') as data:
         if hashlib.file_digest(data, 'sha256').hexdigest() != digest:
             return {row['id']: 'its archive has changed' for row in files}

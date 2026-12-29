@@ -322,7 +322,43 @@ mod tests {
     use soliddraft_assembly::interference::{DistanceBounds, Outcome, PairResult};
     use soliddraft_kernel_api::{BodyQueryRefusal, Certainty, Measurement};
 
-    use super::overlap;
+    use glam::DVec3;
+
+    use super::{links, overlap};
+    use crate::export::tests::robot;
+    use crate::export::{Inertial, JointMotion};
+
+    #[test]
+    fn impossible_inertia_and_unit_slips_are_named() {
+        // An aluminium cube of 10 mm: 2.7 g, and m (a² + a²) / 12 = 0.045 kg·mm² about each axis.
+        let said = |side: f64, mass: f64, moments: [f64; 3]| {
+            let mut a = robot(&[("part", JointMotion::Fixed, 0)]);
+            a.meshes[0].positions = (0..8)
+                .map(|i| DVec3::from_array([i & 1, i >> 1 & 1, i >> 2].map(|b| (f64::from(b) - 0.5) * side)))
+                .collect();
+            let mut inertia = [[0.0; 3]; 3];
+            (0..3).for_each(|i| inertia[i][i] = moments[i]);
+            a.links[1].inertial = Some(Inertial {
+                mass_kg: mass.into(),
+                volume_mm3: side.powi(3).into(),
+                centre_mm: [0.0; 3],
+                inertia_kg_mm2: inertia,
+            });
+            let mut out = Vec::new();
+            links(&a, &mut out);
+            out.iter().map(|f| f.text.clone()).collect::<Vec<_>>().join("; ")
+        };
+        assert_eq!(said(10.0, 0.0027, [0.045; 3]), "");
+        // One moment above the other two together.
+        assert!(said(10.0, 0.0027, [0.09, 0.04, 0.04]).contains("impossible inertia"));
+        assert!(said(10.0, 0.0, [0.045; 3]).contains("has a mass of 0 kg"));
+        // Grams taken for kilograms, and square millimetres for square metres.
+        assert!(said(10.0, 2.7, [45.0; 3]).contains("density"));
+        assert!(said(10.0, 0.0027, [45.0; 3]).contains("more inertia than its size allows"));
+        // Metres taken for millimetres, and the other way round.
+        assert!(said(30_000.0, 7.3e4, [1.0e13; 3]).contains("m across: check the units"));
+        assert!(said(0.01, 2.7e-12, [4.5e-17; 3]).contains("mm across: check the units"));
+    }
 
     #[test]
     fn an_overlap_that_cannot_be_decided_is_said() {

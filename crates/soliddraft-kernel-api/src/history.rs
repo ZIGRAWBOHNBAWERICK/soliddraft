@@ -135,6 +135,8 @@ impl OpKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HolePart {
+    /// The flat the tool starts with, where a wall beside the mouth leaves some of it.
+    Start,
     /// The cylinder above the placement point, where material lies above it.
     Entry,
     /// The wall of a counterbore.
@@ -155,6 +157,7 @@ impl HolePart {
     /// The part's name for people.
     pub fn label(self) -> &'static str {
         match self {
+            HolePart::Start => "Start",
             HolePart::Entry => "Entry",
             HolePart::CounterboreWall => "Counterbore wall",
             HolePart::CounterboreFloor => "Counterbore floor",

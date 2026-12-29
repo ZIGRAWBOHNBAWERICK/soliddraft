@@ -644,7 +644,7 @@ fn a_part_hidden_or_suppressed_only_by_another_revision_is_not_left_out_quietly(
 }
 
 #[test]
-fn a_pin_crossing_a_cone_in_a_thin_sliver_is_unresolved() {
+fn a_pin_crossing_a_cone_in_a_thin_sliver_is_an_overlap() {
     let dir = folder("cone-sliver");
     let (wall, pin, root) = (dir.join("wall.dwprt"), dir.join("pin.dwprt"), dir.join("sliver.dwasm"));
     let mut part = Document::new("Cone", kernel());
@@ -693,13 +693,8 @@ fn a_pin_crossing_a_cone_in_a_thin_sliver_is_unresolved() {
     let report = doc.check_interference(&CheckRequest { clearance: Some(0.5), ..CheckRequest::default() }).unwrap();
     assert_eq!(report.clear, 0, "{report:#?}");
     let pair = &report.results[0];
-    assert_eq!(pair.outcome, Outcome::TouchingOrUndecided, "{pair:#?}");
-    // The certified meshes come within 0.02 mm of each other, which proves the pair
-    // below a 0.5 mm clearance whatever the exact solids leave open.
+    // The rim of the pin goes 0.0006 mm into the cone, by the distance of its points from it.
+    assert_eq!(pair.outcome, Outcome::Interferes, "{pair:#?}");
     assert_eq!(pair.clearance, Some(ClearanceOutcome::Below), "{pair:#?}");
-    assert!(
-        pair.exact_refused.iter().any(|r| r.query == "Overlap volume" && r.code == "intersect.trace-native-window"),
-        "{pair:#?}"
-    );
     std::fs::remove_dir_all(dir).unwrap();
 }

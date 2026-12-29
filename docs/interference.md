@@ -230,10 +230,6 @@ cannot tell, the pair stays `touching_or_undecided`. That a mate holds two faces
 pair, since the parts may overlap elsewhere. A pair that touches only by the tolerance has
 `by_tolerance` in its result, and the panel says so under it.
 
-The pinned Catallax does not take the tolerance yet and decides a contact exactly. Until it does, a pair
-that is off its seat by rounding still reads as an overlap or a gap of that size. The cases wait as
-ignored tests in `crates/soliddraft-assembly/tests/touching.rs`.
-
 The mates name the faces. When a root Coincident mate, or a Distance mate that measures zero, holds two
 opposed faces on one plane, and the mate's proof on the accepted placements reads exactly `0`, the
 pair's result lists the contact with the mate, both faces and a point they share. The proof holds only
@@ -261,7 +257,7 @@ Motion panel's clashes and Hole alignment follow the same rule
 |---|---|
 | `mesh_reference` | A mesh reference body has no exact solid |
 | `unsupported_body` | The kernel will not give the body a mesh, such as a lattice |
-| `unsupported_configuration` | The part is in a configuration other than the default |
+| `unsupported_configuration` | The part is in a configuration it lacks or cannot be built in |
 | `proof_unavailable` | The pinned revision's bytes, a kernel or a body are not available, or a sub-assembly's structure cannot be read |
 
 A sub-assembly whose structure cannot be read at its pinned revision is listed in `skipped`
@@ -337,18 +333,19 @@ distance already found is not asked. The shared volume is known when one pair ma
 several do it is given as a range, since a part's own bodies may share space. When the shared faces
 of some bodies are found and those of others refused, the result has both the faces and the refusal.
 
-Catallax's `queries::body_relation` answers the pair. A clash has a proved positive overlap
+Catallax's `queries::body_relation_within` answers the pair, with the contact tolerance. A clash has a proved positive overlap
 volume. If the overlap Boolean refuses, Catallax can still prove a clash by finding a
 point inside both solids. The volume of a ball inside both gives the lower bound, and
 the overlap of their boxes gives the upper bound. The pair shows as interfering even
 if the interval misses the requested accuracy. For separation, Catallax proves a positive
 gap with a pruned minimum-distance search. It searches only after proving empty overlap,
 so containment is never mistaken for a gap. A proved zero gap after an empty overlap is
-touching. Before any Boolean, Catallax looks at the places where the two boundaries meet and can
-show there that the solids share nothing, so parts whose rounds no Boolean cuts are settled too.
-Where a fitted face is among those that meet, the contact holds to within that face's bound: the
-pair is `touching` with `by_tolerance` when the bound is within the contact tolerance, and stays
-unresolved otherwise. A refusal leaves the pair unresolved when no proof settles whether the bodies
+touching. Before any Boolean, Catallax measures how deep either boundary lies in the other solid at
+most and how far apart the two are at least, for any faces in any position. The pair is `touching`
+where neither is more than the tolerance, so parts whose rounds no Boolean cuts are settled too. It
+has `by_tolerance` when it took the tolerance. The tolerance grows by what rounding leaves of the
+coordinates there, and where a fitted or imported face is among those that meet by that face's own
+bound, since the part is known no closer than that. A refusal leaves the pair unresolved when no proof settles whether the bodies
 are separate. When separation is already proved, the pair stays clear and a refused
 clearance comparison is reported as undecided. Contact faces retain their source names
 in two lists because clipped patches do not necessarily pair one to one. Edge and point

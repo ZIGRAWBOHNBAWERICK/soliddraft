@@ -221,7 +221,6 @@ impl CatallaxKernel {
             derivative: Some(RepairDerivative { sha256: sha256.clone() }),
             changes: Vec::new(),
             face_tolerances: Vec::new(),
-            source_incidence: Vec::new(),
             tolerant: Some(self.evidence(request.sha256.to_owned(), opened)?),
         };
         let mut state = self.state()?;
@@ -320,7 +319,6 @@ impl CatallaxKernel {
             derivative: None,
             changes: Vec::new(),
             face_tolerances: Vec::new(),
-            source_incidence: Vec::new(),
             tolerant: Some(self.evidence(reading_key(request.sha256, pose), &opened)?),
         };
         let facts = self.facts(&reading_key(request.sha256, pose), &opened, request.source)?;
@@ -428,6 +426,9 @@ mod tests {
         assert_eq!(kernel.topology(body).unwrap().faces.len(), 6);
         assert!(!kernel.tessellate(body, &Default::default()).unwrap().indices.is_empty());
         assert!((kernel.mass_properties(body).unwrap().volume - 10004.0).abs() < 0.001);
+        // Its proof may not be narrow enough to show. Then it is measured on its faces.
+        let on_faces = kernel.approximate(body).unwrap().unwrap().walk_faces().unwrap().mass;
+        assert!((on_faces.volume - 10004.0).abs() < 0.001, "{on_faces:?}");
         let exported = kernel.export_step(body, &StepOptions::default()).unwrap();
         assert!(exported.report.tolerant);
         assert!(!exported.report.within_tolerance);
@@ -659,6 +660,42 @@ mod tests {
         }
     }
 
+    /// A rebuild shares one allowance. An exact construction that would take all of it leaves
+    /// enough to drill the body of a file as it stands.
+    #[test]
+    fn an_exact_construction_without_end_leaves_work_for_the_body_as_it_stands() {
+        let kernel = CatallaxKernel::new();
+        let body = read_at(&kernel, CLOSED.as_bytes(), None);
+        assert_eq!(kernel.body_accuracy(body).unwrap(), BodyAccuracy::Exact);
+        let face = kernel.topology(body).unwrap().faces.swap_remove(0);
+        let hole = Hole {
+            placements: vec![HolePlacement { point: face.centroid, direction: -face.normal.unwrap(), on_face: None }],
+            diameter: 1.0,
+            depth: HoleDepth::Blind { depth: 1.0 },
+            tip: HoleTip::Flat,
+            head: None,
+        };
+        let solid = kernel.solid(body).unwrap();
+        let step = kernel.state().unwrap().step(body).unwrap();
+        let drilled = crate::native::Drilled::Exact(&solid);
+        let native = crate::native::hole(step, drilled, &BTreeMap::new(), body, &hole).unwrap();
+        let mut made = None;
+        let work = kernel.measure_work(&mut || {
+            made = Some(kernel.either_way(&[body], false, |way| {
+                if way == crate::Way::Recipe {
+                    while catallax_numbers::OperationAllowance::reserve(1_000_000).is_ok() {}
+                    return Err(KernelError::Unavailable("no work left".into()));
+                }
+                let (tag, state) = (OpTag::new("hole"), kernel.state()?);
+                kernel.native(state, &tag, OpKind::Hole, body, &[body], native.clone(), None, &[], way)
+            }));
+        });
+        let volume = |body| kernel.mass_properties(body).unwrap().volume.without_mark();
+        let taken = volume(body) - volume(made.unwrap().unwrap().body);
+        assert!((taken - std::f64::consts::PI / 4.0).abs() < 0.001, "{taken}");
+        assert!(work.unwrap().unwrap() < crate::EDIT_STOPGAP_WORK / 2);
+    }
+
     /// A corner written off its planes moves none of them, so the weight is the box's own and
     /// what is stated for it stays far below the most that is ever stated.
     #[test]
@@ -714,7 +751,7 @@ mod tests {
         imported_at(kernel, source, None)
     }
 
-    fn imported_at(kernel: &CatallaxKernel, source: &[u8], pose: Option<&ImportPose>) -> BodyId {
+    fn read_at(kernel: &CatallaxKernel, source: &[u8], pose: Option<&ImportPose>) -> BodyId {
         let options = Default::default();
         let sha256 = catallax_import::sha256_hex(source);
         let request = ImportStepRequest {
@@ -729,7 +766,11 @@ mod tests {
             numbering: None,
             pose,
         };
-        let body = kernel.import_step(&OpTag::new("box"), &request).unwrap().bodies[0].result.body;
+        kernel.import_step(&OpTag::new("box"), &request).unwrap().bodies[0].result.body
+    }
+
+    fn imported_at(kernel: &CatallaxKernel, source: &[u8], pose: Option<&ImportPose>) -> BodyId {
+        let body = read_at(kernel, source, pose);
         assert_eq!(kernel.body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
         body
     }
@@ -888,10 +929,10 @@ mod tests {
         assert!((volume - (3840.0 - 24.0)).abs() < 20.0, "{volume}");
     }
 
-    /// A face 1.5 um wide between two edges is too thin to draw. The part opens, closes and
-    /// weighs what it should, and the face is named instead of stopping it.
+    /// Two edges 1.5 um apart end at the same corners, so the face between them closes to nothing. The
+    /// part draws whole, with no face called missing, and weighs what it should.
     #[test]
-    fn a_face_that_cannot_be_drawn_is_named_and_the_part_opens() {
+    fn a_face_hardly_wider_than_a_micrometre_leaves_nothing_undrawn() {
         let mut text = Text::default();
         let shell = text.shell([0.; 3], [20., 16., 12.], 0.0, true);
         let solid = text.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
@@ -899,11 +940,10 @@ mod tests {
         let body = imported(&kernel, &text.file(solid));
         let topology = kernel.topology(body).unwrap();
         assert_eq!(topology.faces.len(), 7);
-        let undrawn = kernel.undrawn_faces(body).unwrap();
-        let [missing] = undrawn.as_slice() else { panic!("one face: {undrawn:?}") };
-        assert!(!missing.empty, "it is 1.5 um wide");
-        let face = topology.face(missing.face).unwrap();
-        assert!(face.area == 0.0 && face.centroid.distance(soliddraft_kernel_api::Vec3::new(10., 0., 0.)) < 0.01);
+        assert_eq!(kernel.undrawn_faces(body).unwrap(), []);
+        let closed: Vec<_> = topology.faces.iter().filter(|face| face.area == 0.0).collect();
+        let [thin] = closed[..] else { panic!("one face: {closed:?}") };
+        assert!(thin.centroid.distance(soliddraft_kernel_api::Vec3::new(10., 0., 0.)) < 0.01, "{thin:?}");
         assert!((kernel.mass_properties(body).unwrap().volume - 3840.0).abs() < 1.0);
     }
 }

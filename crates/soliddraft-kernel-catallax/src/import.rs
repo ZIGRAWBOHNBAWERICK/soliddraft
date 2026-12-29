@@ -73,7 +73,7 @@ fn step_refusal(error: catallax_import::ImportRefusal) -> KernelError {
                 "This STEP file needs a repair that SolidDraft cannot make, so export it again from the program that made it.".into(),
             );
         }
-        ValidationFailed { .. } | IncidenceGap { .. } | PlanarRepairNotVerified { .. } => {
+        ValidationFailed { .. } | IncidenceGap { .. } => {
             "This STEP file could not be imported without a repair SolidDraft cannot make.".into()
         }
         SelfIntersecting { faces, .. } => {
@@ -229,7 +229,7 @@ pub(super) fn propose(
         }
         Err(error) => return Err(refusal(format, error)),
     };
-    if !matches!(proposals.format.as_str(), PROPOSALS_FORMAT | catallax_import::INCIDENCE_PROPOSALS_FORMAT) {
+    if proposals.format != PROPOSALS_FORMAT {
         return Err(match format {
             ImportFormat::Mesh => unreachable!(),
             ImportFormat::Step => KernelError::cannot(
@@ -256,7 +256,7 @@ pub(super) fn propose(
 
 fn require_repair_format(source: ImportFormat, format: &str) -> KernelResult<()> {
     match format {
-        REPAIR_FORMAT | catallax_import::INCIDENCE_REPAIR_FORMAT => Ok(()),
+        REPAIR_FORMAT => Ok(()),
         _ if source == ImportFormat::Iges => Err(KernelError::InvalidInput(
             "This IGES file needs a repair that cannot be repeated, so export it as a STEP solid.".into(),
         )),
@@ -762,7 +762,6 @@ impl CatallaxKernel {
             derivative: None,
             changes: Vec::new(),
             face_tolerances: Vec::new(),
-            source_incidence: Vec::new(),
             tolerant: None,
         };
         let built = self.build_imported_body(OpKind::ImportMesh, tag, request, record, request.name, None);
@@ -988,7 +987,6 @@ mod tests {
                     derivative: None,
                     changes: Vec::new(),
                     face_tolerances: Vec::new(),
-                    source_incidence: Vec::new(),
                     tolerant: None,
                 },
             })

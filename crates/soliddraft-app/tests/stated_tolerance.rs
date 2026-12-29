@@ -8,7 +8,8 @@ use soliddraft_app::document::{Document, Selection};
 use soliddraft_assistant::{Caller, tools::call_checked};
 
 /// A 20 x 16 x 6 mm block with a 6 mm bore down its middle, one corner written 0.003 mm high. The
-/// file says its points are within 0.000001 mm.
+/// file says its points are within 0.000001 mm. Only flats meet in that corner, and three flats say
+/// where they meet.
 const BLOCK: &str = include_str!("data/bored-block.step");
 
 struct Part {
@@ -78,20 +79,30 @@ impl Part {
         let said = self.ok("model_summary", json!({}))["body"]["accuracy"].clone();
         assert_eq!((&said["exact"], &said["largest_gap_mm"]), (&json!(false), &json!(gap)), "{said}");
     }
+
+    /// Says the same of a gap that opening the file closed.
+    fn had(&mut self, gap: f64) {
+        let [largest, _] = self.rows();
+        assert_eq!(largest, Some(format!("About {gap} mm in the file, closed when it was opened")));
+        let said = self.ok("model_summary", json!({}))["body"]["accuracy"].clone();
+        assert_eq!((&said["exact"], &said["largest_gap_mm"]), (&json!(false), &json!(gap)), "{said}");
+    }
 }
 
 #[test]
 fn a_part_says_how_far_its_faces_are_apart_and_goes_on_saying_it() {
-    let mut part = Part::opened("block", BLOCK);
+    // The corner of the bore's upper rim, which no flats place.
+    let rim = block(&[("#79=CARTESIAN_POINT('',(3.,0.,6.));", "#79=CARTESIAN_POINT('',(3.003,0.,6.));")]);
+    let mut part = Part::opened("rim", &rim);
     part.has(0.003);
     let [_, why] = part.rows();
     let why = why.expect("it is more than the file says");
-    assert!(why.starts_with("0.000001 mm, which is less. The gap is at the end of the edge between "), "{why}");
+    assert!(why.starts_with("0.000001 mm, which is less. The gap is at the end of "), "{why}");
     assert!(why.ends_with("the corner there is not where its faces meet"), "{why}");
     let said = part.ok("model_summary", json!({}))["body"]["accuracy"].clone();
     assert_eq!((&said["file_states_mm"], &said["larger_than_file_states"]), (&json!(1e-6), &json!(true)), "{said}");
     let at: Vec<f64> = serde_json::from_value(said["at"].clone()).unwrap();
-    assert!((at[0].abs() - 10.0).abs() < 0.01 && (at[1].abs() - 8.0).abs() < 0.01, "at a corner of the block: {said}");
+    assert!((at[0] - 3.0).abs() < 0.01 && at[1].abs() < 0.01, "at the corner of the rim: {said}");
     let feature = part.doc.features[0].name.clone();
     assert_eq!(part.ok("feature", json!({ "name": feature }))["accuracy"], said);
     assert_eq!(part.ok("mass_properties", json!({ "name": feature }))["accuracy"], said);
@@ -113,6 +124,27 @@ fn a_part_says_how_far_its_faces_are_apart_and_goes_on_saying_it() {
     Part::opened("claimed", &claimed).has(0.003);
 }
 
+/// Three flats meet in one point, so a corner written off them is put there. The part has no gap
+/// then, and says what the file had. What is made of the part and written of it has none.
+#[test]
+fn a_corner_put_where_its_flats_meet_is_told_and_leaves_no_gap() {
+    let mut part = Part::opened("block", BLOCK);
+    part.had(0.003);
+    let why = "0.000001 mm, which is less. The file leaves its faces that far apart";
+    assert_eq!(part.rows()[1].as_deref(), Some(why));
+    let mut again = part.reopened();
+    again.had(0.003);
+    assert_eq!(again.rows(), part.rows());
+
+    part.drill();
+    let step = part.step();
+    for mut part in [part, Part::opened("written", &step)] {
+        let said = part.ok("model_summary", json!({}))["body"]["accuracy"].clone();
+        // An exact part says nothing of gaps.
+        assert!(said.is_null() || said["largest_gap_mm"].as_f64().is_some_and(|gap| gap < 1e-6), "{said}");
+    }
+}
+
 #[test]
 fn an_edge_that_is_off_one_face_names_it() {
     // The wall of the bore is 0.02 mm wider than the circles it ends at.
@@ -132,7 +164,7 @@ fn a_gap_within_what_the_file_states_is_only_shown_and_an_exact_part_shows_none(
     let loose = BLOCK.replacen("LENGTH_MEASURE(1.E-6)", "LENGTH_MEASURE(0.01)", 1);
     assert_ne!(loose, BLOCK);
     let mut part = Part::opened("loose", &loose);
-    part.has(0.003);
+    part.had(0.003);
     assert_eq!(part.rows()[1], None);
 
     let mut made = Part::new(Document::new("made", soliddraft_app::startup::kernel()));

@@ -162,7 +162,7 @@ export      Writes the assembly as STEP AP242 (.step, .stp): each distinct part
             numbers and colours. It names anything it could not write.
             Or writes it for robotics and simulation tools: URDF, MuJoCo's MJCF
             (.xml), SDFormat or OpenUSD text (.usda) for the SimReady
-            Robot-Body-Neutral profile, with meshes in a folder beside it. Parts the
+            Robot-Body profile, with meshes in a folder beside it. Parts the
             mates hold rigid are one link; joints come from the mates, with their
             limits; a joint that closes a loop is written in MJCF, SDF and OpenUSD
             and named where URDF leaves it out. Mass and inertia are the assembly's

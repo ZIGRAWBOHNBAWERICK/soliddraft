@@ -130,8 +130,12 @@ fn an_edge_edit_goes_on_from_a_numerical_body_and_stays_approximate() {
     for face in &topology.faces {
         assert_eq!(after.face(face.id).map(|now| &now.origins), Some(&face.origins));
     }
+    let hollow = k.shell(&OpTag::new("shell"), body, &[], 1.0).unwrap().body;
+    let volume = k.mass_properties(hollow).unwrap().volume;
+    assert!((volume - (480.0 - 8.0 * 6.0 * 4.0)).abs() < 1e-3, "{volume}");
     // A step that has no way on from such a body still says so.
-    let error = k.shell(&OpTag::new("shell"), body, &[topology.faces[0].id], 1.0).unwrap_err().to_string();
+    let thicken = Thicken { faces: vec![topology.faces[0].id], thickness: 1.0, side: ThickenSide::Front };
+    let error = k.thicken(&OpTag::new("thicken"), body, &thicken).unwrap_err().to_string();
     assert!(error.contains(AFTER_APPROXIMATE_BODY), "{error}");
     // Nothing here was imported, and a command that only reads the body adds no feature.
     let error = k.face_carriers(body).unwrap_err().to_string();

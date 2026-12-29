@@ -220,7 +220,8 @@ impl Document {
     /// rebuild trims them to the budget, once it has taken those it uses: a body larger than the
     /// budget would otherwise be let go here and built again.
     pub fn reuse_builds_from(&mut self, source: &Document) {
-        if self.id == source.id && Arc::ptr_eq(&self.kernel, &source.kernel) {
+        // Exact input keys decide, whichever part the build was made in.
+        if Arc::ptr_eq(&self.kernel, &source.kernel) {
             self.cache.import(&source.cache);
         }
     }

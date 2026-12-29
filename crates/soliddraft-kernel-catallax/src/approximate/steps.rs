@@ -20,9 +20,6 @@ use super::*;
 /// Corners this close are one corner, in a body and in what a step left of it.
 const SAME_CORNER: f64 = 1e-6;
 
-/// A corner this close to a surface is on it.
-const ON_SURFACE: f64 = 1e-5;
-
 /// Why a result that touches itself is refused, by the reason a part made here is refused for.
 const TOUCHES: &str = "boolean.self-touching-shell: the result touches itself, with no thickness between";
 
@@ -190,6 +187,17 @@ impl Input {
         Ok(Input { file: written.opened, only: None, faces })
     }
 
+    /// The names of a picked face for a step that goes on from the body as it stands, which the
+    /// recipe has as `step`. The file can hold one face in several pieces.
+    pub fn face(&self, step: &StepId, face: FaceId) -> Vec<catallax_recipe::FaceRef> {
+        let own = self.faces.iter().filter(|(_, own)| **own == face);
+        own.map(|(key, _)| {
+            let named = Named { step: step.clone(), role: Role::Imported { key: key.clone() } };
+            catallax_recipe::FaceRef { face: Some(crate::native::pattern(&named)), touching: vec![], near: None }
+        })
+        .collect()
+    }
+
     /// The name of a picked edge for a step that goes on from the body as it stands, which the
     /// recipe has as `step`: the two `faces` it joins, in the order two setbacks go by, and a
     /// place on it.
@@ -216,8 +224,6 @@ pub(crate) struct Before {
     /// The body's faces by their names in the file, and by the names they have here.
     faces: BTreeMap<String, FaceId>,
     face_origins: BTreeMap<FaceId, Vec<Origin>>,
-    /// Which piece of the body each face is of.
-    pieces: BTreeMap<FaceId, usize>,
     topology: Arc<Topology>,
     accuracy: BodyAccuracy,
     /// How far off the file the body came from says its points may be, in millimetres.
@@ -233,7 +239,6 @@ impl Before {
             only: input.only.clone(),
             faces: input.faces.clone(),
             face_origins: body.face_origins.clone(),
-            pieces: body.pieces(),
             topology: body.topology()?,
             accuracy: body.accuracy(),
             file_mm: body.file_mm,
@@ -249,101 +254,11 @@ impl Before {
             only: None,
             faces: input.faces.clone(),
             face_origins: solid.ids.face_origins.clone(),
-            pieces: joined_faces(&topology),
             topology,
             accuracy: BodyAccuracy::Tolerant,
             file_mm: None,
         })
     }
-
-    /// How far each point is from the surface of the face asked for with it. Nothing where that
-    /// cannot be read.
-    fn away(&self, asked: &[(FaceId, Vec3)]) -> KernelResult<Vec<f64>> {
-        let mut away = vec![0.0; asked.len()];
-        let mut curved = Vec::new();
-        for (place, (face, point)) in asked.iter().enumerate() {
-            match self.topology.face(*face).and_then(|info| Some((info.normal?, info.centroid))) {
-                Some((normal, on)) => away[place] = (*point - on).dot(normal).abs(),
-                None => curved.push(place),
-            }
-        }
-        if curved.is_empty() {
-            return Ok(away);
-        }
-        let bodies = (0..self.file.bodies().len())
-            .filter(|index| self.only.as_ref().is_none_or(|only| self.file.source().bodies()[*index].name() == only));
-        on_request_allowance(RequestPolicy::Edit, "read_surfaces", |dec| {
-            let mut surfaces = cover::Surfaces::new();
-            for index in bodies {
-                surfaces.extend(imported::surfaces_of(&self.file, index, dec)?);
-            }
-            for place in curved {
-                let (face, point) = asked[place];
-                let key = self.faces.iter().find(|(key, own)| **own == face && surfaces.contains_key(*key));
-                if let Some((key, _)) = key
-                    && let Some(foot) = surfaces[key].foot(point, None, f64::INFINITY, dec)?
-                {
-                    away[place] = foot.point.distance(point);
-                }
-            }
-            Ok(away)
-        })
-        .map_err(|refusal| crate::query_error("read_surfaces", refusal))
-    }
-
-    /// The faces that meet `face` along a boundary that has none of these corners: round a hole in
-    /// it, where the corners are on its outside.
-    fn across_holes(&self, face: FaceId, corners: &BTreeSet<VertexId>) -> BTreeSet<FaceId> {
-        let mut rest: Vec<&EdgeInfo> = self.topology.edges.iter().filter(|edge| edge.faces.contains(&face)).collect();
-        let mut reached = corners.clone();
-        loop {
-            let (near, far): (Vec<_>, Vec<_>) =
-                rest.into_iter().partition(|edge| edge.vertices.iter().any(|vertex| reached.contains(vertex)));
-            rest = far;
-            if near.is_empty() {
-                return rest.into_iter().flat_map(|edge| edge.faces.iter().copied()).collect();
-            }
-            reached.extend(near.into_iter().flat_map(|edge| edge.vertices.iter().copied()));
-        }
-    }
-
-    /// How far its own statements may be from where they mean, in millimetres.
-    fn slack(&self) -> f64 {
-        /// A file can state a tolerance as large as the part, which tells no place from another.
-        const MOST: f64 = 0.02;
-        let stated = (0..self.file.bodies().len()).map(|index| imported_tolerance(&self.file, index));
-        ON_SURFACE + stated.fold(0.0, f64::max).min(MOST)
-    }
-}
-
-/// How far a point is from a straight edge. None for any other edge.
-fn from_line(topology: &Topology, edge: &EdgeInfo, at: Vec3) -> Option<f64> {
-    let [a, b] = edge.vertices[..] else { return None };
-    if edge.curve != CurveKind::Line {
-        return None;
-    }
-    Some(from_segment(at, topology.vertex(a)?.position, topology.vertex(b)?.position))
-}
-
-/// Which faces hang together by their edges, as the pieces of an exact body do.
-fn joined_faces(topology: &Topology) -> BTreeMap<FaceId, usize> {
-    let mut pieces = BTreeMap::new();
-    let mut beside: HashMap<FaceId, Vec<FaceId>> = HashMap::new();
-    for edge in &topology.edges {
-        for face in &edge.faces {
-            beside.entry(*face).or_default().extend(edge.faces.iter().filter(|other| *other != face));
-        }
-    }
-    for (piece, face) in topology.faces.iter().enumerate() {
-        let mut next = vec![face.id];
-        while let Some(face) = next.pop() {
-            if let std::collections::btree_map::Entry::Vacant(entry) = pieces.entry(face) {
-                entry.insert(piece);
-                next.extend(beside.get(&face).into_iter().flatten());
-            }
-        }
-    }
-    pieces
 }
 
 /// The number in a face's name, such as 17 in `#17/2`, and its piece, so that names sort as
@@ -466,16 +381,6 @@ impl Names<'_> {
         Some((place, *self.before[place].faces.get(key)?))
     }
 
-    /// The face of a body before the step that a face with this origin was or is a copy of, and
-    /// which copy.
-    fn followed(&self, origin: &Named) -> Option<(Option<u32>, usize, FaceId)> {
-        if let Role::Copy { instance, of } = &origin.role {
-            let (place, face) = self.standing(of)?;
-            return Some((Some(*instance), place, face));
-        }
-        self.standing(origin).map(|(place, face)| (None, place, face))
-    }
-
     /// The one face before the step that a face with this origin was, if one is.
     fn was(&self, origin: &Named) -> Option<FaceId> {
         match self.standing(origin) {
@@ -493,22 +398,47 @@ impl Names<'_> {
             return self.origins(place, face).to_vec();
         }
         let own = |role| self.tags.get(origin.step.as_str()).map(|tag| Origin { tag: tag.clone(), role });
-        match &origin.role {
+        // A face made from another has one name for each that one has.
+        let from = |of: &Named, role: &dyn Fn(FaceId, u32) -> FaceRole| -> Option<Vec<Origin>> {
+            let (place, face) = self.standing(of)?;
+            let names = self.origins(place, face).len().max(1) as u32;
+            Some((0..names).filter_map(|origin| own(role(face, origin))).collect())
+        };
+        let made = match &origin.role {
             Role::Copy { instance, of } => {
-                if let Some((place, face)) = self.standing(of) {
-                    let names = self.origins(place, face).len().max(1) as u32;
-                    let copy = |origin| own(FaceRole::Copy { instance: *instance, face, origin });
-                    return (0..names).filter_map(copy).collect();
-                }
+                from(of, &|face, origin| FaceRole::Copy { instance: *instance, face, origin })
             }
+            Role::Inner { of } | Role::Offset { of } => from(of, &|face, origin| FaceRole::Offset { face, origin }),
             Role::Blend { edge } | Role::Bevel { edge } => {
-                if let Some(edge) = self.edge(edge) {
-                    return own(FaceRole::Blend { edge }).into_iter().collect();
-                }
+                self.edge(edge).map(|edge| own(FaceRole::Blend { edge }).into_iter().collect())
             }
-            _ => {}
+            Role::Round { edge } => {
+                self.edge(edge).map(|edge| own(FaceRole::ShellRound { edge }).into_iter().collect())
+            }
+            Role::RoundCorner { vertex } => {
+                self.corner(vertex).map(|vertex| own(FaceRole::ShellCorner { vertex }).into_iter().collect())
+            }
+            _ => None,
+        };
+        if let Some(made) = made {
+            return made;
         }
         convert::named_origin_for_edges(origin, self.exact, self.tags, self.selected).into_iter().collect()
+    }
+
+    /// The one corner where just these faces meet.
+    fn corner(&self, name: &catallax_recipe::VertexName) -> Option<VertexId> {
+        let met: Vec<_> = name.faces().iter().map(|face| self.standing(face)).collect::<Option<_>>()?;
+        let place = met.first()?.0;
+        let faces: BTreeSet<FaceId> = met.into_iter().map(|(_, face)| face).collect();
+        let mut beside: BTreeMap<VertexId, BTreeSet<FaceId>> = BTreeMap::new();
+        for edge in &self.before[place].topology.edges {
+            for vertex in &edge.vertices {
+                beside.entry(*vertex).or_default().extend(&edge.faces);
+            }
+        }
+        let mut found = beside.into_iter().filter(|(_, own)| *own == faces).map(|(vertex, _)| vertex);
+        found.next().filter(|_| found.next().is_none())
     }
 
     /// The edge a round or a bevel was made on: the picked one between these faces.
@@ -802,211 +732,23 @@ impl Approximate {
         found.len()
     }
 
-    /// Whether a strip of a round or a bevel lies past where it may. A strip takes the place of an
-    /// edge, so all round it lies on what was there: a face beside its edge, or a face at an end of
-    /// it, which can grow by what the strip took away before it. It may also end on another strip,
-    /// cross a hole in a face beside the edge, and a round may roll on over a smooth joint, such as
-    /// onto an older round above a low wall. A strip that reaches anything else has run past the far
-    /// side of a face, whether or not some of that face is left. A round that takes up a face to its
-    /// last bit still ends on it. A bevel has its size on the face itself, so it needs some of it
-    /// left, as on a part made here.
-    fn runs_off(&self, evaluation: &TolerantEvaluation, step: &Step<'_>, topology: &Topology) -> KernelResult<bool> {
-        let names = step.names();
-        // The faces the step made, those of them that are strips, and what each other face was.
-        let mut made: BTreeSet<FaceId> = BTreeSet::new();
-        let mut strips: Vec<(FaceId, &EdgeName)> = Vec::new();
-        let mut were: BTreeMap<FaceId, BTreeSet<FaceId>> = BTreeMap::new();
-        for (key, face) in &self.faces {
-            for origin in evaluation.face_origins().get(key).into_iter().flatten() {
-                if step.tags.get(origin.step.as_str()) == Some(step.tag) {
-                    made.insert(*face);
-                    if let Role::Blend { edge } | Role::Bevel { edge } = &origin.role {
-                        strips.push((*face, edge));
-                    }
-                } else if let Some(old) = names.was(origin) {
-                    were.entry(*face).or_default().insert(old);
-                }
-            }
-        }
-        for (strip, name) in strips {
-            let [a, b] = name.between();
-            let (Some((place, a)), Some((_, b))) = (names.standing(a), names.standing(b)) else { continue };
-            let before = &step.before[place];
-            let beside = BTreeSet::from([a, b]);
-            let between = || before.topology.edges.iter().filter(|edge| beside.iter().all(|f| edge.faces.contains(f)));
-            let mut taken: Vec<&EdgeInfo> = between().filter(|edge| step.selected.contains(&edge.id)).collect();
-            if taken.is_empty() {
-                taken = between().collect();
-            }
-            let ends: BTreeSet<VertexId> = taken.iter().flat_map(|edge| edge.vertices.iter().copied()).collect();
-            let at_ends: BTreeSet<FaceId> = before
-                .topology
-                .edges
-                .iter()
-                .filter(|edge| edge.vertices.iter().any(|vertex| ends.contains(vertex)))
-                .flat_map(|edge| edge.faces.iter().copied())
-                .collect();
-            // The walls of the holes in the faces beside the edge.
-            let holed: BTreeSet<FaceId> = beside
-                .iter()
-                .flat_map(|face| before.across_holes(*face, &ends))
-                .filter(|face| !beside.contains(face) && !at_ends.contains(face))
-                .collect();
-            let sides = topology.face(strip).into_iter().flat_map(|face| &face.edges);
-            for side in sides.filter_map(|side| topology.edge(*side)) {
-                let Some(other) = side.faces.iter().find(|face| **face != strip && !made.contains(face)) else {
-                    continue;
-                };
-                let was = |faces: &BTreeSet<FaceId>| were.get(other).is_some_and(|old| !old.is_disjoint(faces));
-                if was(&beside) || was(&holed) {
-                    continue;
-                }
-                if step.op == OpKind::Fillet {
-                    let corners = side.vertices.iter().filter_map(|vertex| topology.vertex(*vertex));
-                    let along: Vec<Vec3> = corners.map(|corner| corner.position).chain([side.midpoint]).collect();
-                    let mut on_the_last_bit = false;
-                    for face in &beside {
-                        let away = before.away(&along.iter().map(|at| (*face, *at)).collect::<Vec<_>>())?;
-                        on_the_last_bit |= away.iter().all(|away| *away <= before.slack());
-                    }
-                    if on_the_last_bit || self.smooth_at(side)? {
-                        continue;
-                    }
-                }
-                if !was(&at_ends) {
-                    return Ok(true);
-                }
-            }
-        }
-        Ok(false)
-    }
-
-    /// Whether the body touches itself along an edge where it did not before. Catallax lists a
-    /// contact between two sheets of a boundary, but not one along an edge that was there before,
-    /// such as the seam of a bore. There two edges of one piece lie in one place. Where the step
-    /// changed neither of their sheets, and they lay so already, as a seam that a file writes
-    /// twice does, there is nothing new. Two pieces may touch, as those of a part made here may.
-    fn meets_itself(
-        &self,
-        evaluation: &TolerantEvaluation,
-        step: &Step<'_>,
-        topology: &Topology,
-        pieces: &BTreeMap<FaceId, usize>,
-    ) -> bool {
-        let names = step.names();
-        let old: Vec<(usize, BTreeSet<FaceId>)> = step
-            .before
-            .iter()
-            .enumerate()
-            .flat_map(|(place, before)| {
-                let met = meetings(&before.topology, &before.pieces);
-                met.into_iter().map(move |edges| (place, sheets(edges)))
-            })
-            .collect();
-        // What a face followed, for each copy there is of it.
-        let followed = |face: &FaceId| -> BTreeSet<(Option<u32>, usize, FaceId)> {
-            let keys = self.faces.iter().filter(|(_, own)| *own == face);
-            let origins = keys.filter_map(|(key, _)| evaluation.face_origins().get(key)).flatten();
-            origins.filter_map(|origin| names.followed(origin)).collect()
-        };
-        meetings(topology, pieces).into_iter().any(|edges| {
-            let now: Vec<_> = sheets(edges).iter().map(followed).collect();
-            let copies: BTreeSet<Option<u32>> = now.iter().flatten().map(|(copy, ..)| *copy).collect();
-            let kept = |copy: &Option<u32>, place: usize, was: &BTreeSet<FaceId>| {
-                now.iter().all(|face| face.iter().any(|(c, p, face)| c == copy && *p == place && was.contains(face)))
-            };
-            !copies.iter().any(|copy| old.iter().any(|(place, was)| kept(copy, *place, was)))
-        })
-    }
-
-    /// Whether the two faces at this edge join smoothly there.
-    fn smooth_at(&self, edge: &EdgeInfo) -> KernelResult<bool> {
-        /// The cosine of 2.5 degrees, for a middle read off a display.
-        const SMOOTH: f64 = 0.999;
-        on_request_allowance(RequestPolicy::Edit, "read_surfaces", |dec| {
-            let surfaces = self.surfaces(dec)?;
-            let mut ways = Vec::new();
-            for (key, _) in self.faces.iter().filter(|(_, face)| edge.faces.contains(face)) {
-                if let Some(surface) = surfaces.get(key)
-                    && let Some(foot) = surface.foot(edge.midpoint, None, f64::INFINITY, dec)?
-                {
-                    ways.extend(surface.outward(foot.at, dec));
-                }
-            }
-            Ok(matches!(ways[..], [a, b] if a.dot(b) >= SMOOTH))
-        })
-        .map_err(|refusal| crate::query_error("read_surfaces", refusal))
-    }
-
-    /// Refuses what a step made where the same step on a part made here is refused: a result that
-    /// touches itself, so that a wall or a gap has no thickness there, and a round or a bevel that
-    /// goes past the far side of a face beside its edge.
+    /// Refuses a result that touches itself, so that a wall or a gap has no thickness there. The
+    /// same step on a part made here is refused for it. Two pieces may touch, as those of such a
+    /// part may.
     pub(crate) fn judged(&self, evaluation: &TolerantEvaluation, step: &Step<'_>) -> KernelResult<()> {
-        let refused = |why: &str| Err(KernelError::Failed { op: step.op, code: 0, message: why.into() });
-        let topology = match self.topology() {
-            Ok(topology) => topology,
+        if evaluation.touches().is_empty() {
+            return Ok(());
+        }
+        let refused = || Err(KernelError::Failed { op: step.op, code: 0, message: TOUCHES.into() });
+        let sample = match self.sample(&catallax_mesh::MeshOptions::default()) {
+            Ok(sample) => sample,
             Err(why) if stopped() => return Err(why),
-            Err(_) if !evaluation.touches().is_empty() => return refused(TOUCHES),
-            // It has no display to read, which is said where it is shown.
-            Err(_) => return Ok(()),
+            Err(_) => return refused(),
         };
         let pieces = self.pieces();
-        if self.meets_itself(evaluation, step, &topology, &pieces) {
-            return refused(TOUCHES);
-        }
-        // Two pieces may touch, as those of a part made here may. One piece may not touch itself.
-        if !evaluation.touches().is_empty() {
-            let sample = self.sample(&catallax_mesh::MeshOptions::default())?;
-            let two = |at: &[f64; 3]| self.pieces_at(&sample, &pieces, Vec3::from(*at)) > 1;
-            if !evaluation.touches().iter().all(two) {
-                return refused(TOUCHES);
-            }
-        }
-        if matches!(step.op, OpKind::Fillet | OpKind::Chamfer) && self.runs_off(evaluation, step, &topology)? {
-            return refused(match step.op {
-                OpKind::Fillet => "fillet.radius-too-large: the round runs past the far side of a face beside its edge",
-                _ => "chamfer.unsupported-overflow: the bevel runs past the far side of a face beside its edge",
-            });
-        }
-        Ok(())
+        let two = |at: &[f64; 3]| self.pieces_at(&sample, &pieces, Vec3::from(*at)) > 1;
+        if evaluation.touches().iter().all(two) { Ok(()) } else { refused() }
     }
-}
-
-/// The faces at two edges.
-fn sheets(edges: [&EdgeInfo; 2]) -> BTreeSet<FaceId> {
-    edges.into_iter().flat_map(|edge| edge.faces.iter().copied()).collect()
-}
-
-/// The edges of a body that lie on each other, along all of the first one: a piece of it touches
-/// itself there. Edges of one boundary meet nowhere but at their ends.
-fn meetings<'a>(topology: &'a Topology, pieces: &BTreeMap<FaceId, usize>) -> Vec<[&'a EdgeInfo; 2]> {
-    let of = |edge: &EdgeInfo| edge.faces.first().and_then(|face| pieces.get(face));
-    let mut edges: Vec<&EdgeInfo> = topology.edges.iter().filter(|edge| edge.length > SAME_CORNER).collect();
-    edges.sort_by(|a, b| a.midpoint.x.total_cmp(&b.midpoint.x));
-    let mut met = Vec::new();
-    for other in &edges {
-        let (min, max) = (other.bbox.min, other.bbox.max);
-        let first = edges.partition_point(|edge| edge.midpoint.x < min.x - SAME_CORNER);
-        let near = edges[first..].iter().take_while(|edge| edge.midpoint.x <= max.x + SAME_CORNER);
-        met.extend(
-            near.filter(|edge| {
-                let (at, long) = (edge.midpoint, edge.length);
-                let inside = |at: f64, min: f64, max: f64| at >= min - SAME_CORNER && at <= max + SAME_CORNER;
-                edge.id != other.id
-                    && inside(at.y, min.y, max.y)
-                    && inside(at.z, min.z, max.z)
-                    && of(edge) == of(other)
-                    && match from_line(topology, other, at) {
-                        Some(away) => away <= SAME_CORNER && edge.curve == CurveKind::Line,
-                        None => {
-                            at.distance(other.midpoint) <= SAME_CORNER && (long - other.length).abs() <= SAME_CORNER
-                        }
-                    }
-            })
-            .map(|edge| [*edge, *other]),
-        );
-    }
-    met
 }
 
 /// How far a point is from the line between two others.

@@ -222,7 +222,7 @@ mod tests {
             std::fs::remove_file(path).unwrap();
         };
         import(&mut doc, "allowed", &BLOCK.replacen("LENGTH_MEASURE(1.E-6)", "LENGTH_MEASURE(0.01)", 1));
-        let first = "Close, not exact. Largest gap: About 0.003 mm between its faces.";
+        let first = "Close, not exact. Largest gap: About 0.003 mm in the file, closed when it was opened.";
         assert_eq!(line(&doc).unwrap(), first);
 
         let mut beside = String::new();
@@ -242,7 +242,8 @@ mod tests {
         let both = line(&doc).unwrap();
         let (own, other) = both.split_at(first.len());
         assert_eq!(own, first);
-        let said = ": Largest gap: About 0.002 mm between its faces. File states: 0.000001 mm, which is less. ";
+        let said = ": Largest gap: About 0.002 mm in the file, closed when it was opened. \
+                    File states: 0.000001 mm, which is less. ";
         assert!(other.contains(said), "{both}");
     }
 }

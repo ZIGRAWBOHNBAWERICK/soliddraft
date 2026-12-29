@@ -527,8 +527,9 @@ mod tests {
                 let ([a, b, c], [x, y, z]) = (normal, across);
                 let on = [b * z - c * y, c * x - a * z, a * y - b * x];
                 let rows = [-100.0, 100.0].map(|u| {
-                    let row = [-100.0, 100.0]
-                        .map(|v| self.triple("CARTESIAN_POINT", std::array::from_fn(|k| at[k] + u * across[k] + v * on[k])));
+                    let row = [-100.0, 100.0].map(|v| {
+                        self.triple("CARTESIAN_POINT", std::array::from_fn(|k| at[k] + u * across[k] + v * on[k]))
+                    });
                     format!("({})", Self::list(&row))
                 });
                 return self.add(format!(

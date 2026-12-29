@@ -645,8 +645,8 @@ impl Approximate {
                 edges.push(self.edges[&definition.edges[trim.edge].key]);
                 adjacency.entry(trim.edge).or_default().push(id);
             }
-            let (_, normal) =
-                convert::outward_plane(&face.surface, face.sense, tolerance).map_err(|e| crate::query_error("face_plane", e))?;
+            let (_, normal) = convert::outward_plane(&face.surface, face.sense, tolerance)
+                .map_err(|e| crate::query_error("face_plane", e))?;
             faces.push(FaceInfo {
                 id,
                 surface: convert::surface_kind(&face.surface, tolerance),

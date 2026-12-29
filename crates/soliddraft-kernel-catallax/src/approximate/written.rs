@@ -56,7 +56,9 @@ fn read(source: &ParsedStep, entity: EntityId, within: f64, dec: &mut Decider) -
             return turned(source, curve, (on, along), dec);
         }
         // A trimmed surface is the surface it trims.
-        Surface::RectangularTrim(basis, ..) | Surface::CurveBounded(basis, ..) => return read(source, basis, within, dec),
+        Surface::RectangularTrim(basis, ..) | Surface::CurveBounded(basis, ..) => {
+            return read(source, basis, within, dec);
+        }
         Surface::Cylinder(..) => SurfaceKind::Cylinder,
         Surface::Cone(..) => SurfaceKind::Cone,
         Surface::Sphere(..) => SurfaceKind::Sphere,

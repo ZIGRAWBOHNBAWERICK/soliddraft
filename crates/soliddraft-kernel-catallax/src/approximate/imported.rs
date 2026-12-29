@@ -726,8 +726,8 @@ fn checked_topology(
             }
         }
         let surface = model.geom().surface(face.surface);
-        let (origin, normal) =
-            convert::outward_plane(surface, face.sense, 0.0).map_err(|error| crate::query_error("face_plane", error))?;
+        let (origin, normal) = convert::outward_plane(surface, face.sense, 0.0)
+            .map_err(|error| crate::query_error("face_plane", error))?;
         let centroid = match (origin, normal) {
             (Some(origin), Some(normal)) => centroid + normal * (origin.dot(normal) - centroid.dot(normal)),
             _ => centroid,

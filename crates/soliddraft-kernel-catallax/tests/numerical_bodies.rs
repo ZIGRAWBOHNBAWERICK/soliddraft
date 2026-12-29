@@ -164,6 +164,11 @@ fn a_numerical_body_is_written_as_a_mesh_and_has_no_feature_reading() {
     let gaps = k.edge_gaps(body).unwrap();
     assert!(gaps.len() == 12 && gaps.iter().all(|g| g.gap_mm.is_some_and(|mm| mm < 1e-6)), "{gaps:?}");
     assert!(k.recognise(body).is_err());
+    // A mate reads a flat face as the body states it, not as an exact one.
+    let top = topology.faces.iter().find(|f| f.normal == Some(Vec3::Z)).unwrap().id;
+    assert!(k.entity_support(body, SupportEntity::Face(top)).is_err());
+    let stated = k.entity_support_enclosed(body, SupportEntity::Face(top));
+    assert!(matches!(stated, Ok(EnclosedSupport::Plane { .. })), "{stated:?}");
     // The middle of an edge is as uncertain as the body, and so is what is measured from it.
     let middle = k.edge_midpoint(body, topology.edges[0].id).unwrap();
     for c in middle.coordinates {

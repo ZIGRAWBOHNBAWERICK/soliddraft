@@ -1362,8 +1362,8 @@ impl CatallaxKernel {
         Ok(self.state()?.get(body)?.approximate.clone())
     }
 
-    /// The same for a body held as an opened file, whose features and faces are read as the
-    /// file's where one Catallax built by a construction of its own is not.
+    /// The same for a body held as an opened file, whose features are read as the file's
+    /// where one Catallax built by a construction of its own is not.
     fn opened_approximate(&self, body: BodyId) -> KernelResult<Option<Arc<approximate::Approximate>>> {
         Ok(self.approximate(body)?.filter(|approximate| approximate.opened_solid()))
     }
@@ -3931,8 +3931,9 @@ impl Kernel for CatallaxKernel {
 
     fn entity_support(&self, body: BodyId, entity: SupportEntity) -> KernelResult<ExactSupport> {
         self.observe("entity_support", || {
-            // What a file states to its last digit is read as such, not as exact.
-            if let (Some(_), SupportEntity::Face(_)) = (self.opened_approximate(body)?, entity) {
+            // What a body within a tolerance states of a face, to its last digit, is read as
+            // such, not as exact.
+            if let (Some(_), SupportEntity::Face(_)) = (self.approximate(body)?, entity) {
                 return Err(KernelError::Unsupported("exact support of a body known within a tolerance".into()));
             }
             assembly_measure::entity_support(self, body, entity)
@@ -3941,8 +3942,8 @@ impl Kernel for CatallaxKernel {
 
     fn entity_support_enclosed(&self, body: BodyId, entity: SupportEntity) -> KernelResult<EnclosedSupport> {
         self.observe("entity_support_enclosed", || {
-            let stated = match (self.opened_approximate(body)?, entity) {
-                (Some(opened), SupportEntity::Face(face)) => opened.face_support(body, face),
+            let stated = match (self.approximate(body)?, entity) {
+                (Some(approximate), SupportEntity::Face(face)) => approximate.face_support(body, face),
                 _ => assembly_measure::enclosed_support(self, body, entity),
             };
             match (stated, entity) {

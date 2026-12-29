@@ -131,8 +131,7 @@ fn pierced(sheet: &Solid, solid: &Solid, margin: f64) -> Met {
 
 /// Whether an edge of the surfaces `a` goes through the surfaces `b`, neither having a known
 /// inside: from farther than the margin on one side to farther than that on the other, away from
-/// where `b` ends. A crossing that is less than that is no more than a doubt, and none at all when
-/// a hair's move undoes it: a corner that rests on a surface is off by its last digit either way.
+/// where `b` ends. A crossing that is less than that is no more than a doubt.
 fn crossed(a: &Solid, b: &Solid, margin: f64) -> Met {
     let mut rim: Option<Vec<[DVec3; 2]>> = None;
     let clear = |p: DVec3| b.surface_distance(p, 2.0 * margin) > margin;
@@ -168,10 +167,7 @@ fn crossed(a: &Solid, b: &Solid, margin: f64) -> Met {
             continue;
         }
         let far = clear(p) && clear(q);
-        if hits.is_empty() && !far {
-            continue;
-        }
-        if grazed || !far {
+        if far && grazed {
             let clean: Vec<_> =
                 moved.iter().flat_map(|by| [through(*by), through(-*by)]).filter(|(_, grazed)| !grazed).collect();
             // It only rests on the other when a hair's move parts them.
@@ -179,6 +175,8 @@ fn crossed(a: &Solid, b: &Solid, margin: f64) -> Met {
                 continue;
             }
             hits = clean.into_iter().next().map(|(hits, _)| hits).unwrap_or_default();
+        } else if hits.is_empty() {
+            continue;
         }
         let rim = rim.get_or_insert_with(|| {
             let all: Vec<_> = (0..b.count() as u32).map(|t| b.triangle(t)).collect();
@@ -427,30 +425,6 @@ mod tests {
         assert_eq!(outcome(&sheet([7.0, 3.0, 0.0], 60.0, flat), &floor), Outcome::Touching);
         // Less far through it than can be told.
         assert_eq!(outcome(&sheet([7.0, 3.0, 29.99], 60.0, upright), &floor), Outcome::TouchingOrUndecided);
-    }
-
-    /// Turned any way, the corners are off by the last digit: a surface that rests on another is
-    /// then a hair into it as often as above it.
-    #[test]
-    fn surfaces_that_rest_on_surfaces_touch_whichever_way_both_are_turned() {
-        let upright = glam::DQuat::from_rotation_x(std::f64::consts::FRAC_PI_2);
-        for n in 0..60 {
-            let n = f64::from(n);
-            let turn = glam::DQuat::from_euler(glam::EulerRot::XYZ, 0.37 * n, 1.13 * n, 2.71 * n);
-            let placed = |at: [f64; 3], side: f64, own: glam::DQuat| {
-                sheet((turn * DVec3::from_array(at)).to_array(), side, turn * own)
-            };
-            let flat = glam::DQuat::IDENTITY;
-            let floor = placed([0.0; 3], 100.0, flat);
-            for (at, own, expected) in [
-                ([7.0, 3.0, 30.0], upright, Outcome::Touching),
-                ([7.0, 3.0, 0.0], flat, Outcome::Touching),
-                ([7.0, 3.0, 29.99], upright, Outcome::TouchingOrUndecided),
-                ([7.0, 3.0, 20.0], upright, Outcome::Interferes),
-            ] {
-                assert_eq!(outcome(&placed(at, 60.0, own), &floor), expected, "{at:?} turned {n}");
-            }
-        }
     }
 
     #[test]

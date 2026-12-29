@@ -1,12 +1,10 @@
 #!/usr/bin/env python3
-"""Says in a GitHub issue what failed in the nightly full test of main, and since which merge.
+"""Says what failed in the nightly full test of main, and since which merge.
 
 It reads the run's jobs and their logs, then walks back through earlier nights until each
-failure was last seen to pass. One issue stays open while main is red: every red night
-rewrites it and adds a comment, and the first green night closes it.
+failure was last seen to pass. It prints the report, and on GitHub it is also the run's summary.
 
-    python3 ci/nightly-report.py RUN_ID            # print the report
-    python3 ci/nightly-report.py RUN_ID --publish  # and open, update or close the issue
+    python3 ci/nightly-report.py RUN_ID
 """
 import argparse
 import json
@@ -15,10 +13,10 @@ import re
 import subprocess
 import sys
 
-# Each run that is read has an issue of its own.
+# The workflows that are read, and what each run is called.
 WATCHED = {
-    'Hosted CI': ('hosted.yml', 'The full test fails on main', 'full test'),
-    'Edit speed': ('edit-speed.yml', 'An edit is slower on main', 'speed check'),
+    'Hosted CI': ('hosted.yml', 'full test'),
+    'Edit speed': ('edit-speed.yml', 'speed check'),
 }
 NIGHTS = 14
 # These jobs only repeat what another one found.
@@ -125,7 +123,7 @@ def day(run):
 
 def report(github, run, earlier):
     failed, _ = github.night(run['id'])
-    lines = [f"The nightly {watched(run)[2]} of {day(run)} on [`{run['head_sha'][:9]}`]"
+    lines = [f"The nightly {watched(run)[1]} of {day(run)} on [`{run['head_sha'][:9]}`]"
              f"({run['html_url']}) {'was stopped before its end' if run['conclusion'] == 'cancelled' else 'failed'}."]
     if not failed:
         return '\n'.join([*lines, '', 'No job names a failure. Read the run.']), failed
@@ -151,26 +149,9 @@ def report(github, run, earlier):
     return '\n'.join(lines), failed
 
 
-def publish(github, run, text, green):
-    title = watched(run)[1]
-    issues = [i for i in github.read('issues?state=open&per_page=100') if i['title'] == title and 'pull_request' not in i]
-    if green:
-        for issue in issues:
-            github.call(f"issues/{issue['number']}/comments", '-f', f"body=The nightly {watched(run)[2]} of {day(run)} passed.")
-            github.call(f"issues/{issue['number']}", '-X', 'PATCH', '-f', 'state=closed')
-        return
-    if not issues:
-        github.call('issues', '-f', f'title={title}', '-f', f'body={text}')
-        return
-    number = issues[0]['number']
-    github.call(f'issues/{number}', '-X', 'PATCH', '-f', f'body={text}')
-    github.call(f'issues/{number}/comments', '-f', f"body=Red again on {day(run)}. The text above is up to date.")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('run', type=int)
-    parser.add_argument('--publish', action='store_true')
     args = parser.parse_args()
     github = GitHub(os.environ.get('GITHUB_REPOSITORY', 'ZIGRAWBOHNBAWERICK/soliddraft'))
     run = github.read(f'actions/runs/{args.run}')
@@ -178,13 +159,11 @@ def main():
     earlier = [n for n in nights['workflow_runs'] if n['created_at'] < run['created_at']
                and n['status'] == 'completed'][:NIGHTS]
     green = run['conclusion'] == 'success'
-    text = f"The nightly {watched(run)[2]} of {day(run)} passed." if green else report(github, run, earlier)[0]
+    text = f"The nightly {watched(run)[1]} of {day(run)} passed." if green else report(github, run, earlier)[0]
     print(text)
     if summary := os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(summary, 'a') as out:
             out.write(text + '\n')
-    if args.publish:
-        publish(github, run, text, green)
     return 0
 
 

@@ -2,7 +2,7 @@
 //! callouts of the items the view shows.
 //!
 //! The body is tessellated at the document's export accuracy. A preview mesh is never
-//! written for an exact body. An imported body that is not exact is written from the mesh
+//! written for an exact body. A body that is not exact is written from the mesh
 //! its exports use, and the export says so. Each saved view becomes a named camera.
 //! Each item a view shows is drawn as framed text on a sheet in front of the part as
 //! that view sees it, with a leader that ends on the item's own face: a flat face in

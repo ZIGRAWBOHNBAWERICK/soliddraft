@@ -1362,8 +1362,8 @@ impl CatallaxKernel {
         Ok(self.state()?.get(body)?.approximate.clone())
     }
 
-    /// The same for a body held as an opened file, which is measured, read and written as a
-    /// mesh where one Catallax built by a construction of its own is not.
+    /// The same for a body held as an opened file, whose features and faces are read as the
+    /// file's where one Catallax built by a construction of its own is not.
     fn opened_approximate(&self, body: BodyId) -> KernelResult<Option<Arc<approximate::Approximate>>> {
         Ok(self.approximate(body)?.filter(|approximate| approximate.opened_solid()))
     }
@@ -3386,9 +3386,9 @@ impl Kernel for CatallaxKernel {
 
     fn print_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<PrintMesh>> {
         self.observe_export("print_mesh", || {
-            // Catallax's print check needs an exact model. A body held as an opened file is
-            // written from `sampled_mesh`.
-            if self.opened_approximate(body)?.is_some() {
+            // Catallax's print check needs an exact model. A body that is not exact is written
+            // from `sampled_mesh`.
+            if self.approximate(body)?.is_some() {
                 return Ok(None);
             }
             self.qualified_print(body, params).map(Some)
@@ -3396,13 +3396,6 @@ impl Kernel for CatallaxKernel {
     }
 
     fn sampled_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<SampledMesh>> {
-        self.observe("tessellate", || match self.opened_approximate(body)? {
-            Some(approximate) => approximate.export_mesh(&options(params)?, params.chord_height).map(Some),
-            None => Ok(None),
-        })
-    }
-
-    fn measured_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<SampledMesh>> {
         self.observe("tessellate", || match self.approximate(body)? {
             Some(approximate) => approximate.export_mesh(&options(params)?, params.chord_height).map(Some),
             None => Ok(None),

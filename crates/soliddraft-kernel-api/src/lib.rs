@@ -2191,18 +2191,13 @@ pub trait Kernel: Send + Sync {
         Ok(None)
     }
 
-    /// The mesh to write for an imported body that is not exact, made as close to its faces
-    /// as `params.chord_height` asks where they allow. `None` for every other body.
+    /// The mesh to write or compare a body that is not exact by, imported or built here,
+    /// made as close to its faces as `params.chord_height` asks where they allow, with how far
+    /// it was found to stray from them. `None` for an exact body, whose
+    /// [`tessellate`](Self::tessellate) keeps to its chord, and for a field.
     fn sampled_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<SampledMesh>> {
         let _ = (body, params);
         Ok(None)
-    }
-
-    /// The mesh to compare a body that is not exact by, imported or made here, with how far
-    /// it was found to stray from the body's faces. `None` for an exact body, whose
-    /// [`tessellate`](Self::tessellate) keeps to its chord, and for a field.
-    fn measured_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<SampledMesh>> {
-        self.sampled_mesh(body, params)
     }
 
     /// Exports a field at an explicit accuracy without changing its saved settings.

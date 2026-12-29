@@ -148,19 +148,18 @@ fn an_edge_edit_goes_on_from_a_numerical_body_and_stays_approximate() {
     assert!(matches!(k.topology(body), Err(KernelError::UnknownBody(_))));
 }
 
-/// Only an imported body is written as a mesh and read: one built within a tolerance here
-/// refuses as before. It is measured like any other body, as an estimate.
+/// A body built within a tolerance here is written as a mesh and measured like an imported
+/// one, as an estimate. Its features are not read.
 #[test]
-fn a_numerical_body_has_no_mesh_export_or_feature_reading() {
+fn a_numerical_body_is_written_as_a_mesh_and_has_no_feature_reading() {
     let k = CatallaxKernel::with_numerical_stand_in(&[OpKind::Extrude]);
     let body = numerical_block(&k).body;
     let topology = k.topology(body).unwrap();
     let params = TessellationParams::default();
-    assert!(k.print_mesh(body, &params).is_err());
-    assert_eq!(k.sampled_mesh(body, &params), Ok(None));
-    // To compare it with another part it has one, with how far that strays, and its edges
-    // are where its faces meet.
-    let measured = k.measured_mesh(body, &params).unwrap().unwrap();
+    // The print check needs an exact model, so there is none; the mesh states how far it
+    // strays, and the edges are where the faces meet.
+    assert_eq!(k.print_mesh(body, &params).map(|checked| checked.is_none()), Ok(true));
+    let measured = k.sampled_mesh(body, &params).unwrap().unwrap();
     assert!(measured.mesh.unproved && measured.stray_mm.is_some_and(|mm| mm < 0.02), "{:?}", measured.stray_mm);
     let gaps = k.edge_gaps(body).unwrap();
     assert!(gaps.len() == 12 && gaps.iter().all(|g| g.gap_mm.is_some_and(|mm| mm < 1e-6)), "{gaps:?}");

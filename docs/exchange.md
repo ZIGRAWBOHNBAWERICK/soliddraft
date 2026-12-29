@@ -28,6 +28,11 @@ Meshes use the export tolerance in the part's `settings.json`, 0.01 mm and 10 de
 
 ## Meshes
 
+A body that is not exact, an imported one or one built here such as a freeform shape, is written
+to STL, 3MF, OBJ and 3D PDF from a mesh of its own faces, made as close to them as the export
+tolerance asks. The report states how far it was found to stray. There is no print check for it,
+since that needs an exact model.
+
 The kernel's display mesh repeats a position on every face that meets there, so each face keeps its own normals. Catallax's meshes share edges exactly, so `mesh::weld` merges vertices whose 32-bit coordinates are bit for bit equal. That restores the shared mesh without a distance tolerance. A triangle left with a repeated vertex has no area and is dropped.
 
 The mesh report says whether the welded mesh is closed: every edge joins exactly two triangles that run it in opposite directions. 3MF requires a closed mesh, so a 3MF export of an open mesh is refused. STL and OBJ have no such rule; their reports still say whether the mesh is closed.

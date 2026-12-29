@@ -134,7 +134,7 @@ Four results carry into phase 7 as known limits: the strict raw goal, the 17 rem
 | P15 Sweeps and the screw sweep | Kernel half here, app half under 6.5. | [Screw sweep](docs/evidence/p15-screw-sweep.md#where-the-result-lives) |
 | P15 The spring through the plate | The recipe builds in 82M and its edit in 87M. | [What builds](docs/evidence/p15-spring-junction.md#what-builds) |
 | P15 Properties of screw-swept walls | The thread's properties take 20M, the threaded boss's 23M. | [Screw walls](docs/evidence/p15-spring-junction.md#properties-of-screw-walls) |
-| P15 Properties and display of the finished P8 | The thread and the threaded boss fit 100M. The whole part's properties and display carry to phase 7 by the owner's choice of 18 Dec 2026. | [Known limit](docs/evidence/p15-trimmed-patch-properties.md#known-limit-carried-to-phase-7) |
+| P15 Properties and display of the finished P8 | The thread and the threaded boss fit 100M. The whole part's properties and display carry to phase 7 by the owner's choice of 18 Dec 2026. Its properties reach the default accuracy since 28 Dec, at 269.4M. | [What changed](docs/evidence/p15-trimmed-patch-properties.md#the-limit-is-gone) |
 | P15 Bounds kept through the graph pass | Kept for the pass, with P8's answers and charged work unchanged. | [Spring junction](docs/evidence/p15-spring-junction.md#what-is-still-open) |
 | P10 Inertia of fitted blends | Kernel half here, app half under 6.6. | [Interface change](docs/interface-changes/2026-12-07-fitted-blend-inertia.md) |
 | P11 Clash with no unresolved pairs | Kernel half here, app half under 6.6. | [Clash assembly](docs/evidence/p11-clash-assembly.md#after) |
@@ -333,22 +333,64 @@ The test files are three sets: 422 public files made with Claude 3D Builds (the 
 | 7.19 Open what others open | Run the three sets through SolidDraft and OpenCASCADE, and fix the cause of every difference. | No file that OpenCASCADE opens whole with the right volume fails to count in SolidDraft. |
 | 7.20 A public import score | One script gives each file a point for each of: opens with every body, has the right shape by an outside check, draws, states its tolerance, takes a hole and stays valid, and survives save and reopen. | The script and the file lists are public, the results for the three sets are recorded, and every file without full marks is listed with its cause. |
 
-Landed on main so far ([rounded parts](docs/evidence/public-part-rounding.md), [more curves and surfaces](docs/evidence/step-curves.md)):
+### Where phase 7 stands
 
-- With no work limit, every body of all 422 files in the 3D Builds set opens as a solid.
-- At 20 million, 246 of the 422 open with no loose surfaces.
-- 137 of the 422 import exactly, up from 40, and so do 538 of 822 checked census files, up from 277.
+State on main on 29 Dec 2026. Steps 7.1 to 7.13 are done, with the limits named below. Steps 7.14 to 7.20 are open, so phase 7 stays open. Kernel figures come from this repository. Application figures come from SolidDraft, which pins Catallax `3d8a779e6`, older than the newest kernel work.
 
-These counts are from the kernel alone. They do not cover drawing, saving or commands in SolidDraft.
+TODO(0.9.0): update this date and the pin at the freeze. Source: SolidDraft `docs/needs-catallax.md` at the release commit.
+
+Tests and limits for 7.1 to 7.13 are in SolidDraft's [assembly, scene and robotics record](https://github.com/BohnBawerick/soliddraft/blob/main/docs/evidence/p7-assemblies.md).
+
+| Step | State | Evidence |
+| --- | --- | --- |
+| 7.1 STEP assemblies | Done. A mirrored or scaled copy is left out and named. Assembly PMI is not read. | [record](https://github.com/BohnBawerick/soliddraft/blob/main/docs/evidence/p7-assemblies.md) |
+| 7.2 Assembly mass | Done. | [record](https://github.com/BohnBawerick/soliddraft/blob/main/docs/evidence/p7-assemblies.md) |
+| 7.3 Subassemblies and mates | Done. Forming a sub-assembly from parts inside another one is not built. | [record](https://github.com/BohnBawerick/soliddraft/blob/main/docs/evidence/p7-assemblies.md), [201-part scenario](https://github.com/BohnBawerick/soliddraft/blob/main/ci/scenarios/assembly-200.json) |
+| 7.4 Configurations | Done. | [record](https://github.com/BohnBawerick/soliddraft/blob/main/docs/evidence/p7-assemblies.md) |
+| 7.5 Part operations | Done. | [record](https://github.com/BohnBawerick/soliddraft/blob/main/docs/evidence/p7-assemblies.md) |
+| 7.6 Bill of materials | Done. | [record](https://github.com/BohnBawerick/soliddraft/blob/main/docs/evidence/p7-assemblies.md) |
+| 7.7 Assembly cuts and holes | Done. A hole series does not write into parts inside sub-assemblies. | [record](https://github.com/BohnBawerick/soliddraft/blob/main/docs/evidence/p7-assemblies.md) |
+| 7.8 In-context references | Done. | [record](https://github.com/BohnBawerick/soliddraft/blob/main/docs/evidence/p7-assemblies.md) |
+| 7.9 Assembly views | Done. Parts within a tolerance are hidden by their meshes and marked approximate. Some strokes of turned parts stay undecided. | [record](https://github.com/BohnBawerick/soliddraft/blob/main/docs/evidence/p7-assemblies.md), [kernel evidence](docs/evidence/p7-assembly-views.md) |
+| 7.10 Scene parts | Done. Free-form areas of a mesh stay flat, subdivision meshes are read as flat facets, and no `BrepArray` written by another program was tested. | [record](https://github.com/BohnBawerick/soliddraft/blob/main/docs/evidence/p7-assemblies.md), [kernel evidence](docs/evidence/p7-scene-solids.md) |
+| 7.11 Robot export | Done. MuJoCo, urdfdom, libsdformat and two USD validators read the files. No simulator ran the robot under control. | [outside readers](https://github.com/BohnBawerick/soliddraft/blob/main/docs/evidence/p7-assemblies.md#robot-files-read-by-other-programs) |
+| 7.12 Simulation round trip | Done. SDF and OpenUSD files are written but not read back. No running simulator was connected to the live link. | [record](https://github.com/BohnBawerick/soliddraft/blob/main/docs/evidence/p7-assemblies.md) |
+| 7.13 Assembly speed | Done. A clash check of 201 parts fell from 15 s to 226 ms. A drawing with hidden lines still takes 4 to 18 s. | [measured speed](https://github.com/BohnBawerick/soliddraft/blob/main/docs/assemblies.md#measured-speed) |
+| 7.14 A tolerant part first | Open. The kernel opens every body of the 422 3D Builds files, 822 checked census files and 12 assembly files with a body. SolidDraft opens 420 of 422, 289 of 304 census files and 12 of 12, and reopens 420, 293 and 12. The whole census is not measured. | [every body opens](docs/evidence/open-every-body.md), [open first](docs/evidence/open-then-prove.md), [score](https://github.com/BohnBawerick/soliddraft/blob/main/docs/evidence/step-score.md) |
+| 7.15 Commands on tolerant parts | Open. The kernel runs Booleans, holes, fillets, chamfers, shells, offsets, mirrors, patterns and flat-face moves, and weighs an opened solid over its faces with a stated error. Split, thicken and draft refuse. SolidDraft runs extrude, cut, hole, fillet, chamfer, pattern, mirror, shell and offset, and does not yet use the new weight. SolidDraft's test hole comes out right on 408 of 415 3D Builds files. | [steps after a part that is not exact](docs/RECIPE.md#4183-steps-after-a-part-that-is-not-exact), [one weight](docs/evidence/one-weight.md), [application test](https://github.com/BohnBawerick/soliddraft/blob/main/crates/soliddraft-app/tests/tolerant_steps.rs), [score](https://github.com/BohnBawerick/soliddraft/blob/main/docs/evidence/step-score.md) |
+| 7.16 Draw every tolerant part | Open. SolidDraft draws 420 of 422, 290 of 304 and 12 of 12. | [score](https://github.com/BohnBawerick/soliddraft/blob/main/docs/evidence/step-score.md) |
+| 7.17 Memory and time | Open. 353 of 422, 218 of 304 and 12 of 12 files open and draw within 10 s and 2 GB, measured on GitHub machines and not on the timing system. | [score](https://github.com/BohnBawerick/soliddraft/blob/main/docs/evidence/step-score.md) |
+| 7.18 Stated tolerance | Open, mostly done. SolidDraft shows the largest gap with its place and cause, also after save and reopen. A wider gap than the file allows itself is stated on no 3D Builds file, 2 census files and 4 assembly files. | [application test](https://github.com/BohnBawerick/soliddraft/blob/main/crates/soliddraft-app/tests/stated_tolerance.rs), [score](https://github.com/BohnBawerick/soliddraft/blob/main/docs/evidence/step-score.md) |
+| 7.19 Open what others open | Open. The shape agrees with OpenCASCADE on 419 of 422, 283 of 300 and 11 of 12. | [score](https://github.com/BohnBawerick/soliddraft/blob/main/docs/evidence/step-score.md) |
+| 7.20 A public import score | Open. The script and file lists are public. Full marks: 415 of 422, 264 of 304 and 10 of 12. Only 305 of the 3,000 census files have run. | [script](https://github.com/BohnBawerick/soliddraft/blob/main/ci/step_score.py), [file lists](https://github.com/BohnBawerick/soliddraft/blob/main/ci/step-sets), [score](https://github.com/BohnBawerick/soliddraft/blob/main/docs/evidence/step-score.md) |
+
+TODO(0.9.0): the SolidDraft figures in 7.14 to 7.20 change with the next engine pin and with the whole census run. Source: SolidDraft `docs/evidence/step-score.md` at the release commit, written by `ci/step_score.py report`.
+
+TODO(0.9.0): the command and drawing states in 7.15 and 7.16 change if more of that work lands before the freeze. Source: [RECIPE.md section 4.18.3](docs/RECIPE.md#4183-steps-after-a-part-that-is-not-exact) and the evidence page of each merge.
+
+Landed on main so far in the kernel:
+
+- At 20 million work units, every body that the file declares solid opens as one on all 422 files in the 3D Builds set, all 822 checked census files and all 12 public assembly files that hold a body ([every body opens](docs/evidence/open-every-body.md)).
+- Opening 1,279 files, the 422 and 857 census files, takes 78 s in all where it took 1,473 s, and no file takes over 10 s. 7 bodies stay loose surfaces, all in one file ([open first, prove when asked](docs/evidence/open-then-prove.md)).
+- 939 of those 1,279 files import with every solid exact when a recipe asks, up from 675. Opening alone proves a solid only where that takes little ([open first, prove when asked](docs/evidence/open-then-prove.md#what-is-exact-and-when)).
+- Every closed solid has a volume, area, centre and inertia with a stated error. Of 1,285 solids in the 422 files all but two are weighed ([one weight](docs/evidence/one-weight.md)).
+- Of the 422 files, 420 take a slot cut through the part, 417 a boss, 418 a mirrored copy and 413 a row of three ([steps on tolerant parts](docs/evidence/tolerant-parts.md)). Fillets build on 1,032 of 1,092 tries and chamfers on 975 of 1,014 ([strips](docs/evidence/tolerant-blends.md)).
+- A flat face of those files moves 0.1 mm out or in on 3,619 of 4,194 tries ([moving a flat face](docs/evidence/move-flat-face.md)).
+
+TODO(0.9.0): these counts change if import or step work lands before the freeze. Source: the evidence page each line links, or the new page of that merge.
+
+These counts are from the kernel alone. The table above gives what SolidDraft does.
 
 ### Carried from phase 6
 
-These phase 6 results carry into phase 7 as known limits, by the [closing decisions](#decided-for-the-phase-6-close-owner-17-and-18-dec-2026).
+These phase 6 results carry into phase 7 as known limits, by the [closing decisions](#decided-for-the-phase-6-close-owner-17-and-18-dec-2026). None is closed.
 
-- **Strict raw STEP score.** D1's goal: checked solids that pass OpenCASCADE's raw builder check on at least 2,030 of the 2,706 reference files. Catallax stands at 1,124 ([normal-read parity](docs/evidence/p6-normal-read-parity.md#after-929-and-932)).
-- **The 17 remaining normal-read misses.** Most need faster exact chart compilation and pair work to finish inside 600 s ([phase 7 items](docs/evidence/p6-normal-read-parity.md#remaining-misses-phase-7-items)).
-- **The whole P8 part.** Its properties at the default accuracy mark the centroid at 450.4M under a 500M allowance, and a full answer costs 607.6M ([known limit](docs/evidence/p15-trimmed-patch-properties.md#known-limit-carried-to-phase-7)). Its certified display stays above the 100M allowance.
+- **Strict raw STEP score.** D1's goal: checked solids that pass OpenCASCADE's raw builder check on at least 2,030 of the 2,706 reference files. Catallax stood at 1,128 in the [0.8.0 census](docs/evidence/v0.8.0-comparison.md), 902 short. The census has not run again.
+- **The 17 remaining normal-read misses.** On the new reading all 17 open, and 15 of them pass the normal read. Two are left: 00009392, where 2 of 147 solids are not valid, and 00009272, which fails on memory. The [files as they stood at the close](docs/evidence/p6-normal-read-parity.md#remaining-misses-phase-7-items) are listed with their causes.
+- **The whole P8 part.** Its properties reach the default accuracy at 269.4M since 28 December, where the centroid was marked before ([what changed](docs/evidence/p15-trimmed-patch-properties.md#the-limit-is-gone)). That is still above the 100M allowance. Its certified display stays above the 100M allowance.
 - **The P8 recount.** 6.2's third phase-2 edit chain builds and takes its edit inside the allowance. Its scoreboard recount, which also displays the whole part, comes with the item above.
+
+TODO(0.9.0): replace any carried figure measured again before the freeze. Source: `docs/evidence/p15-trimmed-patch-properties.md` for the P8 part, `docs/evidence/p6-normal-read-parity.md` or the page of a new run for the census.
 
 ## Phase 8: make it, move it, show it
 

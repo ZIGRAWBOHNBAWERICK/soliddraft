@@ -382,15 +382,23 @@ impl Document {
     /// This is geometry: it does not depend on what manufacturing information the part
     /// states, and nothing in it is a proposal.
     pub fn recognised(&self) -> Result<RecognisedFeatures, String> {
-        let body = self.body().ok_or("The part has no body yet.")?;
+        let body = self.read_body()?;
         Ok(RecognisedFeatures::of(self.kernel().recognise(body).map_err(|error| error.to_string())?))
     }
 
     /// The decisions the part's manufacturing information still lacks, in the order to
     /// take them, each with a proposal and its reason. Empty when nothing is missing.
     pub fn interview(&self) -> Result<Vec<Question>, String> {
-        let body = self.body().ok_or("The part has no body yet.")?;
+        let body = self.read_body()?;
         self.interview_about(body, self.kernel().recognise(body).map_err(|error| error.to_string())?)
+    }
+
+    /// The one body whose features are read.
+    fn read_body(&self) -> Result<BodyId, String> {
+        if self.live_bodies().len() > 1 {
+            return Err(crate::one_body("read for features", "combine them first"));
+        }
+        Ok(self.body().ok_or("The part has no body yet.")?)
     }
 
     fn interview_about(&self, body: BodyId, found: Recognised) -> Result<Vec<Question>, String> {

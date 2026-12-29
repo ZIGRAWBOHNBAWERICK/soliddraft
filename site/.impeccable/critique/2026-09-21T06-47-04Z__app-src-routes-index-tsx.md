@@ -5,9 +5,9 @@ max_score: 24
 na_heuristics: 5,7,9,10
 p0_count: 0
 p1_count: 2
-target_identity: "file:/home/bohn/.treehouse/zigrawbohnbawerick-org-7ae114/2/zigrawbohnbawerick-org/app/src/routes/index.tsx"
+target_identity: "file:app/src/routes/index.tsx"
 target_fingerprint: "sha256:46dd1bdeabcb45a061c180c18bc791d61414beee9285c87d9de182d0a89d28ae"
-target_path: /home/bohn/.treehouse/zigrawbohnbawerick-org-7ae114/2/zigrawbohnbawerick-org/app/src/routes/index.tsx
+target_path: app/src/routes/index.tsx
 timestamp: 2026-09-21T06-47-04Z
 slug: app-src-routes-index-tsx
 ---
@@ -68,5 +68,5 @@ No product or visual-direction decision is required for the selected responsive 
 
 ## Evidence
 
-Task evidence root: /home/bohn/labs/axi-sandbox/firstmate/data/zbb-site-impeccable-three-pass/.
+The task evidence is kept outside the repository.
 Assessment A: pass-1-assessment-a.md. Screenshots: pass-1-before-desktop.png, pass-1-before-mobile.png, pass-1-before-desktop-product.png, pass-1-before-mobile-product.png, pass-1-before-small-product.png, pass-1-before-landscape-product.png, pass-1-before-desktop-resolution.png. Detector: pass-1-detector.json, pass-1-browser-detector.txt, pass-1-overlay.png.

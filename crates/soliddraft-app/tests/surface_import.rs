@@ -70,7 +70,7 @@ fn a_surface_beside_a_solid_within_a_tolerance_opens_draws_and_is_kept() {
 }
 
 /// `SURFACE`'s entities renumbered past its own, so both copies fit in one file.
-fn second_copy() -> String {
+pub(crate) fn second_copy() -> String {
     let text = std::str::from_utf8(SURFACE).unwrap();
     text.split("DATA;\n").nth(1).unwrap().split("ENDSEC;").next().unwrap().replace('#', "#900")
 }

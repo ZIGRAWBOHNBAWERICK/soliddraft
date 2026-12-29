@@ -57,6 +57,21 @@ impl Placement {
         Placement { rotation: r, translation: -(r * self.translation) }
     }
 
+    /// Where this one is in the frame of `eye`.
+    pub(crate) fn seen_from(&self, eye: &Placement) -> Placement {
+        let back = eye.rotation.inverse();
+        Placement::new(back * self.rotation, back * (self.translation - eye.translation))
+    }
+
+    /// Whether it takes every axis to an axis.
+    pub(crate) fn is_square(&self) -> bool {
+        let onto = |axis: DVec3| {
+            let v = self.rotation * axis;
+            v.distance(v.round()) <= QUARTER_TURN
+        };
+        onto(DVec3::X) && onto(DVec3::Y)
+    }
+
     /// A point, placed.
     pub fn apply(&self, p: DVec3) -> DVec3 {
         self.rotation * p + self.translation

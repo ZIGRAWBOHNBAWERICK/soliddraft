@@ -224,7 +224,8 @@ fn stood(parts: &[Part], course: &mut Scripted, seconds: f64) -> Vec<(f64, bool,
         let met = into(parts, [0, 1], &sample, Level::Clash).is_some();
         // The depth the check gives is the same measure: from the limit on it is a clash.
         if k.is_multiple_of(50) {
-            let depth = widest(parts[0].solid(), &parts[1].solid().placed(&sample.poses[1]), f64::INFINITY);
+            let other = parts[1].solid().placed(&sample.poses[1]);
+            let depth = widest(parts[0].solid(), &other, Map::STAY, f64::INFINITY);
             assert!(met || depth.lo < CLASH_MM, "{depth:?} at {time} and no clash");
             assert!(!met || depth.hi.is_some_and(|hi| hi > 0.0), "a clash at {time} with no depth");
         }

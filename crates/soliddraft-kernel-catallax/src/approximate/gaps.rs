@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 
+use catallax_import::numerical::StepImport;
 use catallax_import::tolerant::admission::{TolerantEvidence, TolerantImport};
 use catallax_import::tolerant::native::NativeLocation;
 use catallax_import::tolerant::opened::BodyView;
@@ -185,14 +186,17 @@ impl Approximate {
             unmeasured: readings.iter().filter(|reading| reading.gap.is_none()).count(),
             file_mm: self.file_mm,
         };
-        // A healed body's faces meet. Its file's did not, by as much as healing closed.
-        if let Some(closed) = self.closed_on_opening() {
+        let measured = readings.iter().filter_map(|reading| Some((reading.gap?, reading)));
+        let worst = measured.max_by(|a, b| a.0.total_cmp(&b.0));
+        // Where the opening put faces together, they meet. Those of the file did not, by as much.
+        if let Some(closed) = self.closed_on_opening()
+            && worst.is_none_or(|(gap, _)| gap <= closed)
+        {
             fit.gap_mm = Some(closed);
             fit.cause = Some(GapCause::Closed);
             return fit;
         }
-        let measured = readings.iter().filter_map(|reading| Some((reading.gap?, reading)));
-        let Some((gap, worst)) = measured.max_by(|a, b| a.0.total_cmp(&b.0)) else { return fit };
+        let Some((gap, worst)) = worst else { return fit };
         fit.gap_mm = Some(gap);
         fit.edge = Some(worst.edge);
         fit.faces.clone_from(&worst.faces);
@@ -204,11 +208,28 @@ impl Approximate {
         fit
     }
 
+    /// How far apart faces of the file were that the opening put together. A flat that the record of
+    /// a numerical body lists is one of a closed gap. The curved faces there were fitted instead.
     fn closed_on_opening(&self) -> Option<f64> {
         let Geometry::Opened(opened) = &self.geometry else { return None };
-        opened.healed()?;
-        let healed = opened.file.bodies()[opened.bodies[0]].healing()?.bodies().first()?;
-        healed.has_tolerance_repairs().then(|| healed.maximum_tolerance_mm().to_f64_nearest())
+        let [index] = opened.bodies[..] else { return None };
+        let healed = || {
+            opened.healed()?;
+            let healed = opened.file.bodies()[index].healing()?.bodies().first()?;
+            healed.has_tolerance_repairs().then(|| healed.maximum_tolerance_mm().to_f64_nearest())
+        };
+        let settled = || {
+            let Some(StepImport::Numerical(import)) = opened.file.admission(index) else { return None };
+            let definition = opened.numerical()?.definition();
+            let flat = |key: &str| {
+                let own = definition.faces.iter().find(|face| face.key == key);
+                own.is_some_and(|face| matches!(face.surface, catallax_shapes::Surface::Plane(_)))
+            };
+            let moved = import.record().face_tolerances.iter();
+            let moved = moved.filter(|face| face.solid == definition.name && flat(&face.face));
+            moved.filter_map(|face| face.deviation_upper_mm.parse::<f64>().ok()).max_by(f64::total_cmp)
+        };
+        healed().or_else(settled)
     }
 
     fn readings(&self) -> KernelResult<Arc<Vec<Reading>>> {

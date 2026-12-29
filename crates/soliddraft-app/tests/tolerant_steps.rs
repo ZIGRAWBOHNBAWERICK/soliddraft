@@ -361,6 +361,8 @@ fn a_part_that_would_touch_itself_is_refused_wherever_it_came_from() {
 /// A round or a bevel larger than the face beside its edge is refused alike, and an exact import
 /// stays exact: the way within a tolerance is for what has no exact construction, not for what
 /// does not fit.
+/// A bevel as wide as that face leaves nothing of it. A part made here refuses it. One within a
+/// tolerance takes it, and is the wedge that is left.
 #[test]
 fn a_size_that_does_not_fit_is_refused_wherever_the_part_came_from() {
     for (from, mut part) in Part::from_everywhere() {
@@ -375,6 +377,16 @@ fn a_size_that_does_not_fit_is_refused_wherever_the_part_came_from() {
             ("chamfer", "distance", 16.0, "chamfer"),
         ] {
             let answer = part.call(tool, json!({ "edges": [edge], key: size }));
+            if from == "bored" && size == 6.0 {
+                // Of the 360 mm³ under the bevel the bore had this much: 2 (y - 2) √(9 - y²) from
+                // y = 2 to y = 3.
+                let bored = 10.0 * 5f64.sqrt() / 3.0 - 9.0 * PI + 4.0 * 5f64.sqrt() + 18.0 * (2.0f64 / 3.0).asin();
+                answer.unwrap();
+                let volume = part.volume();
+                assert!((volume - (before.0 - 360.0 + bored)).abs() < 2e-3, "{from}: {tool} {size} leaves {volume}");
+                part.undo_to(depth);
+                continue;
+            }
             let why = answer.err().unwrap_or_else(|| panic!("{from}: {tool} {size} was made"));
             let why = soliddraft_app::geometry_message::for_user(&why).to_lowercase();
             assert!(why.contains(says) && !why.contains("kernel"), "{from}: {tool} {size}: {why}");
@@ -535,8 +547,10 @@ fn a_contact_that_was_there_hides_no_new_one() {
     }
 }
 
-/// A round or a bevel that runs past the end of a face is refused alike, also where some of the
-/// face beside its edge is left, and one that stays on it is made.
+/// A round or a bevel that runs past the end of a face is refused, also where some of the face
+/// beside its edge is left, and one that stays on it is made. A part known within a tolerance may
+/// take one that some of the face is left for, but never makes it wrong: it goes along its own edge
+/// and no further.
 #[test]
 fn a_size_that_runs_past_part_of_a_face_is_refused_wherever_the_part_came_from() {
     for (from, mut part) in bored_from_everywhere() {
@@ -548,16 +562,24 @@ fn a_size_that_runs_past_part_of_a_face_is_refused_wherever_the_part_came_from()
         let halves = [-5.5, 5.5].map(|x| part.edge(Vec3::new(x, 8.0, 6.0)));
         for edges in [&halves[..1], &halves[..]] {
             for (tool, key, says) in [("fillet", "radius", "radius"), ("chamfer", "distance", "chamfer")] {
+                let share = if tool == "fillet" { 1.0 - PI / 4.0 } else { 0.5 };
+                let taken = |size: f64| edges.len() as f64 * 9.0 * size * size * share;
                 for size in [2.5, 5.0, 7.0] {
                     let answer = part.call(tool, json!({ "edges": edges, key: size }));
+                    if answer.is_ok() && from == "bored" && size < 6.0 {
+                        let expected = before - taken(size);
+                        let volume = part.volume();
+                        assert!((volume - expected).abs() < 2e-3, "{tool} {size} leaves {volume} for {expected}");
+                        part.undo_to(depth);
+                        continue;
+                    }
                     let why = answer.err().unwrap_or_else(|| panic!("{from}: {tool} {size} on {edges:?} was made"));
                     let why = soliddraft_app::geometry_message::for_user(&why).to_lowercase();
                     assert!(why.contains(says) && !why.contains("kernel"), "{from}: {tool} {size}: {why}");
                     assert_eq!((part.doc.undo_depth(), part.volume()), (depth, before), "{from}: {tool} {size}");
                 }
                 part.ok(tool, json!({ "edges": edges, key: 1.5 }));
-                let share = if tool == "fillet" { 1.0 - PI / 4.0 } else { 0.5 };
-                let expected = before - edges.len() as f64 * 9.0 * 2.25 * share;
+                let expected = before - taken(1.5);
                 assert!((part.volume() - expected).abs() < 2e-3, "{from}: {tool} {} for {expected}", part.volume());
                 part.undo_to(depth);
             }

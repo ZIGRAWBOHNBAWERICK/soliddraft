@@ -398,22 +398,47 @@ impl Names<'_> {
             return self.origins(place, face).to_vec();
         }
         let own = |role| self.tags.get(origin.step.as_str()).map(|tag| Origin { tag: tag.clone(), role });
-        match &origin.role {
+        // A face made from another has one name for each that one has.
+        let from = |of: &Named, role: &dyn Fn(FaceId, u32) -> FaceRole| -> Option<Vec<Origin>> {
+            let (place, face) = self.standing(of)?;
+            let names = self.origins(place, face).len().max(1) as u32;
+            Some((0..names).filter_map(|origin| own(role(face, origin))).collect())
+        };
+        let made = match &origin.role {
             Role::Copy { instance, of } => {
-                if let Some((place, face)) = self.standing(of) {
-                    let names = self.origins(place, face).len().max(1) as u32;
-                    let copy = |origin| own(FaceRole::Copy { instance: *instance, face, origin });
-                    return (0..names).filter_map(copy).collect();
-                }
+                from(of, &|face, origin| FaceRole::Copy { instance: *instance, face, origin })
             }
+            Role::Inner { of } | Role::Offset { of } => from(of, &|face, origin| FaceRole::Offset { face, origin }),
             Role::Blend { edge } | Role::Bevel { edge } => {
-                if let Some(edge) = self.edge(edge) {
-                    return own(FaceRole::Blend { edge }).into_iter().collect();
-                }
+                self.edge(edge).map(|edge| own(FaceRole::Blend { edge }).into_iter().collect())
             }
-            _ => {}
+            Role::Round { edge } => {
+                self.edge(edge).map(|edge| own(FaceRole::ShellRound { edge }).into_iter().collect())
+            }
+            Role::RoundCorner { vertex } => {
+                self.corner(vertex).map(|vertex| own(FaceRole::ShellCorner { vertex }).into_iter().collect())
+            }
+            _ => None,
+        };
+        if let Some(made) = made {
+            return made;
         }
         convert::named_origin_for_edges(origin, self.exact, self.tags, self.selected).into_iter().collect()
+    }
+
+    /// The one corner where just these faces meet.
+    fn corner(&self, name: &catallax_recipe::VertexName) -> Option<VertexId> {
+        let met: Vec<_> = name.faces().iter().map(|face| self.standing(face)).collect::<Option<_>>()?;
+        let place = met.first()?.0;
+        let faces: BTreeSet<FaceId> = met.into_iter().map(|(_, face)| face).collect();
+        let mut beside: BTreeMap<VertexId, BTreeSet<FaceId>> = BTreeMap::new();
+        for edge in &self.before[place].topology.edges {
+            for vertex in &edge.vertices {
+                beside.entry(*vertex).or_default().extend(&edge.faces);
+            }
+        }
+        let mut found = beside.into_iter().filter(|(_, own)| *own == faces).map(|(vertex, _)| vertex);
+        found.next().filter(|_| found.next().is_none())
     }
 
     /// The edge a round or a bevel was made on: the picked one between these faces.

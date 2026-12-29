@@ -13,10 +13,12 @@ mod ribbon;
 use egui::vec2;
 use egui_kittest::kittest::Queryable;
 use ribbon::{App, app_at, blank, case, plate};
+use soliddraft_app::assembly::{AssemblyAction, AssemblySession};
 use soliddraft_app::document::{Command, Document, ExtrudeParams, PlaneKind, ProfileKind};
 use soliddraft_app::drawing::DrawingAction;
 use soliddraft_app::file;
 use soliddraft_app::state::AppAction;
+use soliddraft_assembly::{AssemblyDocument, KernelSource, OccurrenceIndex, OccurrencePath, Placement};
 use soliddraft_document::{AutosavePolicy, DocKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -205,10 +207,16 @@ fn copies(folder: &Path) -> Vec<PathBuf> {
 /// Starts the editing app in a child process, waits for its first recovery copy, lets it
 /// edit a little longer and kills it.
 fn kill_while_editing(dir: &Path) {
+    kill(dir, "killed_app_edits_until_it_is_killed");
+}
+
+/// Runs the test `app` of this file as a process of its own until it says it is ready, and
+/// kills it a little later.
+fn kill(dir: &Path, app: &str) {
     let _ = std::fs::remove_file(dir.join("ready"));
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
-            concat!(module_path!(), "::killed_app_edits_until_it_is_killed").split_once("::").unwrap().1,
+            &format!("{}::{app}", module_path!().split_once("::").unwrap().1),
             "--exact",
             "--nocapture",
             "--test-threads=1",
@@ -292,6 +300,250 @@ fn an_app_killed_mid_edit_offers_its_work_at_the_next_start() {
         assert!(!state.recovery.as_ref().unwrap().show, "with nothing left, the window closes");
         case.frame(app, "restored-after-kill");
     });
+}
+
+/// The app the next test kills: an assembly with a standard part made for it, moved, in front of
+/// two parts in tabs, none of them ever saved.
+#[test]
+fn killed_app_holds_an_assembly_until_it_is_killed() {
+    let Some(dir) = std::env::var_os(CHILD).map(PathBuf::from) else { return };
+    soliddraft_app::file::set_config_dir(Some(dir.join("config")));
+    soliddraft_app::script::use_engine(env!("CARGO_BIN_EXE_soliddraft-app"));
+    let mut app = app_at(Document::new("One", soliddraft_app::startup::kernel()), WINDOW, 1.0);
+    let policy = AutosavePolicy { enabled: true, interval_seconds: 1, edits: 1 };
+    app.state_mut().start_recovery(&dir.join("recovery"), policy);
+    app.state_mut().state.doc.apply(block(10.0)).unwrap();
+    app.state_mut().state.push(AppAction::NewPart);
+    app.run_steps(4);
+    app.state_mut().state.doc.apply(block(20.0)).unwrap();
+    assembly(&mut app, AssemblyAction::New);
+    let generators = &mut app.state_mut().state.generators;
+    generators.panel.pick(soliddraft_app::generators::get("washer").unwrap());
+    generators.panel.open = true;
+    soliddraft_app::generators::place(&mut app.state_mut().state);
+    ribbon::until(&mut app, "the washer", |app| session(app).components().len() == 1);
+    let washer = placed(&app, 0);
+    assembly(&mut app, AssemblyAction::Place(washer, Placement::translation(MOVED)));
+    std::thread::sleep(Duration::from_secs(1));
+    loop {
+        app.run_steps(3);
+        if let Some(recovery) = app.state_mut().state.recovery.as_mut() {
+            recovery.flush();
+        }
+        let copies = sessions(&dir.join("recovery")).iter().flat_map(|s| copies(s)).count();
+        if copies >= 2 && !dir.join("ready").exists() {
+            std::fs::write(dir.join("ready"), b"").unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+const MOVED: glam::DVec3 = glam::DVec3::new(10.0, 20.0, 30.0);
+
+fn assembly(app: &mut App, action: AssemblyAction) {
+    app.state_mut().state.push(AppAction::Assembly(action));
+    app.run_steps(4);
+}
+
+fn session(app: &App) -> &AssemblySession {
+    app.state().state.assembly.session.as_ref().expect("an assembly is open")
+}
+
+fn placed(app: &App, index: usize) -> OccurrencePath {
+    let session = session(app);
+    session.doc.table().path(session.components()[index])
+}
+
+/// The volume of the solid the component is built from, at the revision the assembly pins.
+fn volume(app: &mut App, index: usize) -> f64 {
+    let kernel = soliddraft_app::startup::kernel();
+    let session = app.state_mut().state.assembly.session.as_mut().unwrap();
+    let definition = session.doc.table().definition(session.components()[index]);
+    let part = session.doc.exact(definition, &KernelSource::new(kernel)).unwrap();
+    let part = part.lock().unwrap();
+    let bodies = part.live_bodies();
+    bodies.iter().map(|(_, body)| part.kernel().mass_properties(*body).unwrap().volume.without_mark()).sum()
+}
+
+/// Starts the app again after a crash and restores the assembly, which has to be offered.
+fn restore_assembly(root: &Path) -> App {
+    let mut app = app_at(blank(), WINDOW, 1.0);
+    app.state_mut().start_recovery(root, AutosavePolicy { enabled: true, interval_seconds: 1, edits: 1 });
+    start_page(&mut app);
+    let offers = &app.state().state.recovery.as_ref().unwrap().offers;
+    let copy = offers.iter().find(|copy| copy.record.kind == DocKind::Assembly).expect("the assembly is offered");
+    let file = copy.file.clone();
+    app.state_mut().state.push(AppAction::RestoreRecovery(file));
+    app.run_steps(4);
+    ribbon::until(&mut app, "the assembly", |app| !session(app).doc.is_loading());
+    assert!(app.state().state.start.is_none(), "the restored assembly shows");
+    assert!(session(&app).doc.is_unsaved(), "restored work is still unsaved");
+    app
+}
+
+#[test]
+fn an_app_killed_with_an_unsaved_assembly_brings_it_back_with_its_parts() {
+    let case = case("killed-with-an-assembly");
+    let dir = case.path("run");
+    std::fs::create_dir_all(dir.join("config")).unwrap();
+    let root = dir.join("recovery");
+    kill(&dir, "killed_app_holds_an_assembly_until_it_is_killed");
+
+    let mut app = restore_assembly(&root);
+    case.run(&mut app, |app| {
+        let left = &app.state().state.recovery.as_ref().unwrap().offers;
+        let kinds: Vec<DocKind> = left.iter().map(|copy| copy.record.kind).collect();
+        assert_eq!(kinds, [DocKind::Part, DocKind::Part], "the parts in the other tabs are offered beside it");
+        case.frame(app, "restored");
+        let doc = &session(app).doc;
+        assert_eq!(doc.path(), None);
+        let washer = session(app).components()[0];
+        assert_eq!(doc.tree_label(washer), "Plain washer M8<1>");
+        assert_eq!(doc.table().local(washer).translation, MOVED);
+        let expected = std::f64::consts::PI / 4.0 * (16.0f64.powi(2) - 8.4f64.powi(2)) * 1.6;
+        assert!((volume(app, 0) - expected).abs() < 0.01, "the washer is the solid it was");
+
+        // A save writes what was in no file, and the copy goes.
+        let out = dir.join("saved/stack.dwasm");
+        std::fs::create_dir_all(dir.join("saved")).unwrap();
+        assembly(app, AssemblyAction::Save(Some(out.clone())));
+        assert!(dir.join("saved/stack.parts/Plain washer.dwprt").is_file());
+        let recovery = app.state_mut().state.recovery.as_mut().unwrap();
+        recovery.flush();
+        assert!(copies(recovery.folder()).is_empty());
+        let saved = AssemblyDocument::open(&out, Default::default()).unwrap();
+        assert_eq!(
+            saved.table().local(saved.table().children(OccurrenceIndex::ROOT).next().unwrap()).translation,
+            MOVED
+        );
+    });
+}
+
+/// A pin twice in a sub-assembly that is placed twice, as another program's STEP file has it.
+fn nested_step() -> Vec<u8> {
+    use soliddraft_kernel_api::{StepComponent, StepContent, StepDefinition, StepStructure};
+    let kernel = soliddraft_app::startup::kernel();
+    let mut pin = Document::new("Pin", kernel.clone());
+    pin.apply(block(10.0)).unwrap();
+    let step = pin.model().export(soliddraft_exchange::Format::Step).unwrap().bytes;
+    let at = |name: &str, definition: usize, x: f64| StepComponent {
+        name: name.into(),
+        definition,
+        translation_mm: [x, 0.0, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+    };
+    let of = |name: &str, content| StepDefinition { name: name.into(), part_number: name.into(), content };
+    let definitions = vec![
+        of("Pin", StepContent::Part { step, colour: None }),
+        of("Pair", StepContent::Assembly(vec![at("a", 0, 0.0), at("b", 0, 90.0)])),
+        of("Rig", StepContent::Assembly(vec![at("left", 1, 0.0), at("right", 1, 300.0)])),
+    ];
+    kernel.write_step_structure(&StepStructure { root: 2, definitions, problems: Vec::new() }).unwrap()
+}
+
+/// The app with autosave on, and what it holds let go as a crash leaves it.
+fn crashed(root: &Path, work: impl FnOnce(&mut App)) {
+    let mut app = app_at(blank(), WINDOW, 1.0);
+    app.state_mut().start_recovery(root, AutosavePolicy { enabled: true, interval_seconds: 1, edits: 1 });
+    work(&mut app);
+    app.run_steps(3);
+    app.state_mut().state.recovery.as_mut().unwrap().flush();
+}
+
+#[test]
+fn an_imported_assembly_that_was_never_saved_comes_back_with_its_sub_assemblies() {
+    let case = case("recovered-import");
+    let (root, input) = (case.path("recovery"), case.path("rig.step"));
+    std::fs::write(&input, nested_step()).unwrap();
+    crashed(&root, |app| {
+        app.state_mut().state.push(AppAction::Open(Some(input.clone())));
+        ribbon::until(app, "the import", |app| {
+            app.state().state.assembly.session.as_ref().is_some_and(|s| !s.doc.is_loading())
+        });
+    });
+    let mut app = restore_assembly(&root);
+    let session = session(&app);
+    let table = session.doc.table();
+    let pairs = session.components();
+    assert_eq!(pairs.len(), 2);
+    let pins: Vec<_> = pairs.iter().flat_map(|pair| table.children(*pair)).collect();
+    let mut at: Vec<f64> = pins.iter().map(|pin| table.world(*pin).translation.x).collect();
+    at.sort_by(f64::total_cmp);
+    assert_eq!(at, [0.0, 90.0, 300.0, 390.0]);
+    let saved = case.path("saved");
+    std::fs::create_dir_all(&saved).unwrap();
+    assembly(&mut app, AssemblyAction::Save(Some(saved.join("rig.dwasm"))));
+    let mut files: Vec<String> = std::fs::read_dir(saved.join("rig.parts"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["Pair.dwasm", "Pin.dwprt"]);
+}
+
+#[test]
+fn what_a_saved_assembly_was_changed_to_comes_back_over_its_file() {
+    let case = case("recovered-changes");
+    let kernel = soliddraft_app::startup::kernel();
+    let part = case.path("plate.dwprt");
+    let file = case.path("rig.dwasm");
+    let mut plate = Document::new("plate", kernel);
+    plate.apply(block(10.0)).unwrap();
+    soliddraft_app::file::save(&mut plate, &part).unwrap();
+    let set_up = |app: &mut App| {
+        let _ = std::fs::remove_file(&file);
+        assembly(app, AssemblyAction::New);
+        assembly(app, AssemblyAction::Save(Some(file.clone())));
+        assembly(app, AssemblyAction::Insert(Some(vec![part.clone()])));
+        ribbon::until(app, "the plate", |app| session(app).components().len() == 1);
+        assembly(app, AssemblyAction::Save(None));
+        assert!(!session(app).doc.is_unsaved());
+    };
+    let kept = |root: &Path| {
+        let copy = sessions(root).iter().flat_map(|s| copies(s)).find(|c| c.to_string_lossy().contains(".dwasm"));
+        soliddraft_document::recovery::read(&copy.expect("a copy of the assembly")).unwrap().0.files
+    };
+
+    // A part moved.
+    let root = case.path("moved");
+    crashed(&root, |app| {
+        set_up(app);
+        let plate = placed(app, 0);
+        assembly(app, AssemblyAction::Place(plate, Placement::translation(MOVED)));
+    });
+    assert_eq!(kept(&root), [], "its part is in its own file");
+    let app = restore_assembly(&root);
+    let doc = &session(&app).doc;
+    assert_eq!(doc.path(), Some(file.as_path()));
+    assert_eq!(doc.table().local(session(&app).components()[0]).translation, MOVED);
+    drop(app);
+
+    // Only how it is shown, which is in no revision.
+    let root = case.path("shown");
+    let fine = soliddraft_tessellation::Quality::Slider { value: 10 };
+    crashed(&root, |app| {
+        set_up(app);
+        let doc = &mut app.state_mut().state.assembly.session.as_mut().unwrap().doc;
+        doc.set_viewport_quality(fine).unwrap();
+    });
+    let app = restore_assembly(&root);
+    assert_eq!(session(&app).doc.settings().viewport, fine);
+    drop(app);
+
+    // A part as it was changed and not saved, taken in by the assembly.
+    let root = case.path("pinned");
+    crashed(&root, |app| {
+        set_up(app);
+        app.state_mut().state.push(AppAction::Open(Some(part.clone())));
+        app.run_steps(4);
+        app.state_mut().state.doc.apply(block(25.0)).unwrap();
+        app.run_steps(4);
+        assembly(app, AssemblyAction::Update);
+        ribbon::until(app, "the update", |app| session(app).doc.is_unsaved());
+    });
+    assert_eq!(kept(&root).len(), 1, "no file has the part as the assembly shows it");
+    let mut app = restore_assembly(&root);
+    assert!((volume(&mut app, 0) - 40.0 * 30.0 * 25.0).abs() < 1e-6);
 }
 
 #[test]

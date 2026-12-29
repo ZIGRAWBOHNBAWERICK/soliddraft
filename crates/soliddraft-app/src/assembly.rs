@@ -1155,7 +1155,7 @@ pub fn dropped(state: &mut AppState, files: Vec<PathBuf>) {
 }
 
 /// Puts a session in place of the open assembly and shows its tab.
-fn show(state: &mut AppState, dock: &mut DockState<Tab>, session: AssemblySession) {
+pub(crate) fn show(state: &mut AppState, dock: &mut DockState<Tab>, session: AssemblySession) {
     install(state, session);
     show_tab(dock);
 }

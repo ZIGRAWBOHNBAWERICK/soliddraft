@@ -420,6 +420,8 @@ mod sweep_app;
 mod sweeps_shapes;
 #[path = "theme_test.rs"]
 mod theme_test;
+#[path = "tolerant_exports.rs"]
+mod tolerant_exports;
 #[path = "tolerant_step_import.rs"]
 mod tolerant_step_import;
 #[path = "tolerant_steps.rs"]

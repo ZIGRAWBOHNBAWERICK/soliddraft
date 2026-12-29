@@ -19,7 +19,7 @@ A test is quick when `ci/test-durations.json` has it at two seconds or less, or 
 
 **Why all the quick tests, and not only a chosen few.** We tried a chosen few first. They saw every fault we had thought of ourselves, and 1 of 20 that someone else wrote without seeing the list. No one can pick the tests for the mistakes they do not think of.
 
-When the nightly run fails it opens an issue named "The full test fails on main", or adds to the open one. The issue names the failed jobs and the commits since the last green night. The next green night closes it. Fixing main comes before new work.
+When the nightly run fails, the summary of the `Nightly report` run that follows names the failed tests and the merges since the last night without them. Fixing main comes before new work.
 
 ## What must never break
 

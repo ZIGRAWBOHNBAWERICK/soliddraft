@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use soliddraft_document::reference::slashed;
 use soliddraft_document::{ContentHash, DocKind, DocRef, DocumentId, Identity};
 use soliddraft_model::Document as PartDocument;
 
@@ -211,7 +212,7 @@ impl AssemblyDocument {
                 making.chosen.push((wanted, placed));
             }
         }
-        r.path = std::path::absolute(&source).unwrap_or(source).to_string_lossy().replace('\\', "/");
+        r.path = slashed(&std::path::absolute(&source).unwrap_or(source));
         let parts = parts.into_values().collect();
         let called = soliddraft_document::stated_name(std::io::Cursor::new(bytes));
         let row = OccurrenceIndex::ROOT;

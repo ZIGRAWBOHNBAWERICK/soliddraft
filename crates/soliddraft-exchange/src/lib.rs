@@ -162,6 +162,10 @@ impl Report {
                 }
                 s
             }
+            Report::Iges(r) if r.approximate => format!(
+                "{} faces, {} edges; approximate part; the file's distance from the part is not established",
+                r.faces, r.edges
+            ),
             Report::Iges(r) => format!(
                 "{} faces, {} edges; within {} mm of the exact part",
                 r.faces,

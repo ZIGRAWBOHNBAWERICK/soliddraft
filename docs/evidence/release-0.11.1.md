@@ -44,6 +44,6 @@
 - `ci/deploy-pages.sh v0.11.1` deployed the tagged browser ZIP to [Pages](https://58ea90d1.soliddraft.pages.dev).
   - In a signed-out headless Chromium, the public site reported `0.11.1` and the app at `/app/` showed v0.11.1.
   - Both parts of the split application module returned HTTP 200.
-- `https://sd.zigrawbohnbawerick.org/version` reported `0.11.1` at the SolidDraft commit above.
+- The private deployment's `/version` reported `0.11.1` at the SolidDraft commit above.
 
 Unsigned builds trigger Windows SmartScreen and macOS Gatekeeper warnings. The [release notes](https://github.com/ZIGRAWBOHNBAWERICK/soliddraft/releases/tag/v0.11.1) give the SmartScreen steps and list the measured feature operations that still miss the one-second click budget.

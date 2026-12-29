@@ -9,7 +9,7 @@ mod ribbon;
 #[path = "support/ux_tools.rs"]
 mod ux_tools;
 
-use egui::{Key, PointerButton, Rect, vec2};
+use egui::{Key, PointerButton, vec2};
 use egui_kittest::kittest::{NodeT, Queryable, by};
 use ribbon::App;
 use serde_json::{Value, json};
@@ -81,10 +81,6 @@ fn plain(app: &App, place: &str) {
     }
 }
 
-fn status(app: &App) -> Rect {
-    app.get_by_label("Status details").rect()
-}
-
 #[test]
 fn a_part_says_what_to_do_and_offers_only_what_works() {
     for (name, look) in LOOKS {
@@ -97,8 +93,7 @@ fn a_part_says_what_to_do_and_offers_only_what_works() {
             case.frame(app, "refusal-on-the-bar");
             const REFUSAL: &str =
                 "Only one body can be drawn at a time and this part has several, so combine them first.";
-            let at = status(app).center();
-            ribbon::click_at(app, at);
+            ribbon::click_status(app);
             app.run_steps(6);
             assert!(says(app, REFUSAL), "a click opens the whole message");
             case.frame(app, "refusal-opened");
@@ -106,8 +101,7 @@ fn a_part_says_what_to_do_and_offers_only_what_works() {
             app.run_steps(6);
             // The next message does not lose the one before it.
             ribbon::type_command(app, "undo");
-            let at = status(app).center();
-            ribbon::click_at(app, at);
+            ribbon::click_status(app);
             app.run_steps(6);
             assert!(says(app, "Last messages") && says(app, REFUSAL), "{:?}", texts(app));
             case.frame(app, "last-messages");

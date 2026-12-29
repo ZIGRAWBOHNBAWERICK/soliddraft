@@ -634,12 +634,3 @@ fn a_hole_keeps_the_tolerance_of_a_face_edited_import() {
     drill(&mut doc);
     assert_eq!(accuracy(&doc), stated);
 }
-
-#[test]
-fn a_tool_refusal_says_which_format_to_use() {
-    let mut state = soliddraft_app::state::AppState::new(bored_block(include_str!("data/bored-block.step")));
-    let path = std::env::temp_dir().join(format!("soliddraft-tolerant-{}.igs", std::process::id()));
-    let mut tools = soliddraft_app::app_tools::AppTools { state: &mut state };
-    let out = tools.call("export_iges", json!({ "path": path }), &Caller::Mcp { client: "iges".into() });
-    assert!(out.is_error && out.content.contains("export it as STEP"), "{}", out.content);
-}

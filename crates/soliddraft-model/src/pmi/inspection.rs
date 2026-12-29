@@ -286,8 +286,7 @@ impl InspectionRow {
         if let Some((nominal, (upper, lower))) = self.nominal.zip(tolerance.deviations())
             && tolerance.problem().is_none()
         {
-            // As people add them: 7.95 and 0.1 are 8.05.
-            let limit = |deviation: f64| Decimal::from_f64(nominal + deviation).map(|limit| limit.value());
+            let limit = |deviation| Some(super::status::decimal_sum(nominal, deviation)).filter(|v| v.is_finite());
             self.lower_limit = limit(lower);
             self.upper_limit = limit(upper);
         }

@@ -2,13 +2,13 @@
 
 use soliddraft_app::document::{Command, Document};
 use soliddraft_app::import::report::{Refusal, Tier, rows};
-use soliddraft_app::import::{CommitError, Preview, Review, commit, commit_in};
+use soliddraft_app::import::{CommitError, Preview, commit, commit_in};
 use soliddraft_app::state::AppState;
 use soliddraft_kernel_api::ImportFormat;
 
 fn import(doc: &mut Document, name: &str, format: ImportFormat, source: &[u8]) {
     let preview = Preview::from_source(doc, name, source.to_vec(), format).unwrap();
-    commit(doc, &preview, &Review::default()).unwrap();
+    commit(doc, &preview).unwrap();
 }
 
 fn imported(name: &str, format: ImportFormat, source: &[u8]) -> Document {
@@ -84,11 +84,17 @@ fn a_body_refused_at_admission_is_a_report_row_and_a_review_error_is_not() {
     let block = include_bytes!("../../../ci/fixtures/import/block-seam-4um.step").to_vec();
     let preview = Preview::from_source(&state.doc, "block.step", block, ImportFormat::Step).unwrap();
 
-    let unknown = Review { decline: vec!["g9".into()], accept: Vec::new() };
-    assert!(matches!(commit_in(&mut state, &preview, &unknown), Err(CommitError::Review(_))));
+    let older = Preview::from_source(
+        &Document::new("Other", soliddraft_app::startup::kernel()),
+        "block.step",
+        include_bytes!("../../../ci/fixtures/import/block-seam-4um.step").to_vec(),
+        ImportFormat::Step,
+    )
+    .unwrap();
+    assert!(matches!(commit_in(&mut state, &older), Err(CommitError::Review(_))));
     assert_eq!(rows(&state.doc, &state.import_refusals).len(), 1, "a review error is not a refusal");
 
-    let refused = commit_in(&mut state, &preview, &Review::default());
+    let refused = commit_in(&mut state, &preview);
     let reason = "an imported body must come first in the part";
     assert_eq!(refused, Err(CommitError::Refused(reason.into())));
     let report = rows(&state.doc, &state.import_refusals);
@@ -110,9 +116,9 @@ fn a_suppressed_import_is_not_evaluated() {
     assert_eq!((report[0].tier, report[0].why.as_str()), (Tier::NotEvaluated, "Suppressed, so it is not built."));
 }
 
-/// A body repair is distinguished from the file-level note on its unchanged siblings.
+/// A body whose faces do not meet is told apart from its exact siblings.
 #[test]
-fn a_repair_on_one_body_of_a_file_is_not_spread_to_its_siblings() {
+fn a_gap_in_one_body_of_a_file_is_not_spread_to_its_siblings() {
     let seam = std::str::from_utf8(include_bytes!("../../../ci/fixtures/import/block-seam-4um.step")).unwrap();
     let blocks = std::str::from_utf8(include_bytes!("../../../ci/fixtures/import/two-blocks-5um.step")).unwrap();
     // Two exact blocks, renumbered past the seam block's entities, after it in one file.
@@ -121,7 +127,7 @@ fn a_repair_on_one_body_of_a_file_is_not_spread_to_its_siblings() {
     let doc = imported("mixed.step", ImportFormat::Step, source.as_bytes());
     let report = rows(&doc, &[]);
     let tiers: Vec<Tier> = report.iter().map(|row| row.tier).collect();
-    assert_eq!(tiers, [Tier::Repaired, Tier::FileRepaired, Tier::FileRepaired]);
+    assert_eq!(tiers, [Tier::Tolerant, Tier::Exact, Tier::Exact]);
 }
 
 #[test]
@@ -134,7 +140,7 @@ fn a_refused_step_body_does_not_discard_its_certified_sibling() {
         let source = original.replace(shell, open_shell).into_bytes();
         let mut state = AppState::new(Document::new("Partial import", soliddraft_app::startup::kernel()));
         let preview = Preview::from_source(&state.doc, "mixed.step", source.clone(), ImportFormat::Step).unwrap();
-        commit_in(&mut state, &preview, &Review::default()).unwrap();
+        commit_in(&mut state, &preview).unwrap();
         assert_eq!(state.doc.features.len(), 1);
         assert_eq!(state.doc.model().live_bodies().len(), 1);
         let soliddraft_app::document::FeatureKind::ImportStep(import) = &state.doc.features[0].kind else {

@@ -32,7 +32,7 @@ impl Part {
         let path = std::env::temp_dir().join(format!("soliddraft-stated-{name}-{}.step", std::process::id()));
         std::fs::write(&path, source).unwrap();
         let preview = self.ok("preview_import", json!({ "path": path, "format": "step" }));
-        self.ok("import_step", json!({ "path": path, "preview_token": preview["token"], "decline": [] }));
+        self.ok("import_step", json!({ "path": path, "preview_token": preview["token"] }));
         std::fs::remove_file(path).unwrap();
     }
 

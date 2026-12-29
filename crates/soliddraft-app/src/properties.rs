@@ -1109,6 +1109,14 @@ fn selection(ui: &mut egui::Ui, state: &mut AppState) {
                 {
                     state.push(AppAction::ReplaceImport { feature: id, path: None });
                 }
+                if crate::import::exact_command(&state.doc, id).is_ok()
+                    && ui
+                        .button("Make exact")
+                        .on_hover_text("Work out this body exactly. It may take a while, and you can cancel it.")
+                        .clicked()
+                {
+                    state.push(AppAction::MakeExact(id));
+                }
                 if is_sketch {
                     if ui.button("Edit sketch").clicked() {
                         state.push(AppAction::EditSketch(id));

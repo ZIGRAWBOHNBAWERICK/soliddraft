@@ -27,16 +27,13 @@ fn joint() -> Vec<u8> {
 
 fn imported(k: &CatallaxKernel, source: &[u8]) -> BodyId {
     let feature = soliddraft_model::ImportStepFeature::new("part.step", source.to_vec());
-    let options = ImportOptions::default();
     let request = ImportStepRequest {
         source_solid: None,
         name: "part.step",
         source,
         sha256: &feature.sha256,
-        options: &options,
-        decisions: &[],
-        route: None,
-        was_exact: false,
+        was_exact: None,
+        prove: false,
         numbering: None,
         pose: None,
     };

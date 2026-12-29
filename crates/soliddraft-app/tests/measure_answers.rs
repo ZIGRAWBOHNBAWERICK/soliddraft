@@ -15,7 +15,7 @@ use soliddraft_app::{
         Command, CutParams, Document, ExtrudeParams, FilletParams, PlaneKind, ProfileKind, Selection, SketchPlane,
     },
     drawing::DrawingAction,
-    import::{Preview, Review, commit},
+    import::{Preview, commit},
     sketch::{EntityKind, P2, Sketch},
     state::{AppAction, AppState},
 };
@@ -231,7 +231,7 @@ fn components_are_measured_where_they_stand_imported_ones_too() {
     let mut imported = Document::new("Bored", soliddraft_app::startup::kernel());
     let source = include_bytes!("data/bored-block.step").to_vec();
     let preview = Preview::from_bytes(&imported, "bored-block.step", source).unwrap();
-    commit(&mut imported, &preview, &Review::default()).unwrap();
+    commit(&mut imported, &preview).unwrap();
     std::fs::write(&c, imported.model().to_bytes().unwrap()).unwrap();
     {
         let st = &mut h.state_mut().state;

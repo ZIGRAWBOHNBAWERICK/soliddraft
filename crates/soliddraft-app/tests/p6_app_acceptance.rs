@@ -39,7 +39,7 @@ impl Part {
     fn imported(name: &str, bytes: Vec<u8>) -> Self {
         let mut part = Part::new(name);
         let preview = soliddraft_app::import::Preview::from_bytes(part.doc(), "part.step", bytes).unwrap();
-        soliddraft_app::import::commit(&mut part.state.doc, &preview, &Default::default()).unwrap();
+        soliddraft_app::import::commit(&mut part.state.doc, &preview).unwrap();
         part
     }
 
@@ -401,6 +401,26 @@ fn p13_offset_two_adjacent_walls_out() {
     assert!((bbox.max.x - 21.0).abs() < 0.02 && (bbox.max.y - 21.0).abs() < 0.02, "{bbox:?}");
     assert!(near(part.volume(), 21.0 * 21.0 * 10.0), "{}", part.volume());
     part.finished("P13 two walls", &labels, true);
+}
+
+#[test]
+fn p13_a_face_moves_past_what_stands_on_it() {
+    // The top of a 20 x 20 x 10 block goes past the 5 mm boss on it, and takes it in. The next
+    // edit goes on from there.
+    let mut part = received("Bossed block", |source| {
+        source.block([10.0, 10.0], [20.0, 20.0], 0.0, 10.0);
+        source.block([10.0, 10.0], [6.0, 6.0], 10.0, 5.0);
+    });
+    let kept: Vec<String> =
+        part.doc().faces.iter().filter(|f| f.centroid.z < 10.1).map(|face| face.label.clone()).collect();
+    let top = part.face("block top", |f| f.normal.is_some_and(|n| n.z > 0.99) && near(f.centroid.z, 10.0));
+    part.command("Past the boss", direct(top, DirectFaceOperation::Offset { distance: 7.0 }));
+    assert_eq!((part.topology().faces.len(), kept.len()), (6, 6));
+    assert!((part.volume() - 6800.0).abs() < 1e-3, "{}", part.volume());
+    let (wall, _) = part.pick("+X wall", |f| f.normal.is_some_and(|n| n.x > 0.99));
+    part.command("The wall out", direct(wall, DirectFaceOperation::Offset { distance: 1.0 }));
+    assert!((part.volume() - 7140.0).abs() < 1e-3, "{}", part.volume());
+    part.finished("P13 past a boss", &kept, false);
 }
 
 #[test]

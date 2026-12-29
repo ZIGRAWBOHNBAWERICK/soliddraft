@@ -628,10 +628,7 @@ impl Document {
             .iter()
             .map(|f| match &f.kind {
                 crate::FeatureKind::ImportStep(i)
-                    if !f.suppressed
-                        && i.format == ImportFormat::Step
-                        && i.decisions.is_empty()
-                        && i.pose.is_none() =>
+                    if !f.suppressed && i.format == ImportFormat::Step && i.pose.is_none() =>
                 {
                     Some(i)
                 }

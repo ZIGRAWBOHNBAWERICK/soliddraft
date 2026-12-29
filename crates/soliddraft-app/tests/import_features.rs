@@ -36,7 +36,7 @@ impl Part {
         let mut part =
             Self { doc: Document::new("Imported block", soliddraft_app::startup::kernel()), book: <_>::default(), dir };
         let preview = part.call("preview_import", json!({"path":source})).unwrap();
-        let input = json!({"path":source,"preview_token":preview["token"],"decline":[]});
+        let input = json!({"path":source,"preview_token":preview["token"]});
         part.call("import_step", input).unwrap();
         assert_eq!(
             part.doc.kernel().body_accuracy(part.doc.display_body().unwrap()).unwrap(),

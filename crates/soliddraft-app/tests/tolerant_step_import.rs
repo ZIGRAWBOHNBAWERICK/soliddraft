@@ -9,7 +9,7 @@ use soliddraft_app::{
     command_tools::{CommandTools, ProposalBook, Surface},
     document::{Command, Document, ExtrudeParams, ProfileKind, Selection},
     import::{
-        Preview, Review, commit,
+        Preview, commit,
         report::{self, Tier},
     },
     state::AppAction,
@@ -79,7 +79,7 @@ fn a_part_rounded_to_its_last_digit_opens_exact_draws_and_reopens() {
     let plate = include_bytes!("data/rounded-plate.step");
     let mut doc = Document::new("Plate", soliddraft_app::startup::kernel());
     let preview = Preview::from_bytes(&doc, "rounded-plate.step", plate.to_vec()).unwrap();
-    commit(&mut doc, &preview, &Review::default()).unwrap();
+    commit(&mut doc, &preview).unwrap();
     let drawn = |doc: &Document| {
         let body = doc.display_body().expect("the plate has a body");
         assert_eq!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Exact);
@@ -98,7 +98,7 @@ fn a_part_rounded_to_its_last_digit_opens_exact_draws_and_reopens() {
 fn bored_block(source: &str) -> Document {
     let mut doc = Document::new("Bored", soliddraft_app::startup::kernel());
     let preview = Preview::from_bytes(&doc, "bored-block.step", source.as_bytes().to_vec()).unwrap();
-    commit(&mut doc, &preview, &Review::default()).unwrap();
+    commit(&mut doc, &preview).unwrap();
     assert_eq!(doc.kernel().body_accuracy(doc.display_body().unwrap()).unwrap(), BodyAccuracy::Tolerant);
     doc
 }
@@ -367,7 +367,7 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
 fn open(name: &str, source: &str) -> Document {
     let mut doc = Document::new(name, soliddraft_app::startup::kernel());
     let preview = Preview::from_bytes(&doc, "part.step", source.as_bytes().to_vec()).unwrap();
-    commit(&mut doc, &preview, &Review::default()).unwrap();
+    commit(&mut doc, &preview).unwrap();
     doc
 }
 

@@ -151,8 +151,7 @@ fn the_newer_kinds_travel_in_step_and_come_back_on_their_faces() {
     // A new part opens the file and has every item on the same face, reading the same.
     let mut second = state("Imported plate");
     let preview = call(&mut second, "preview_import", json!({"path": step}));
-    let imported =
-        call(&mut second, "import_step", json!({"path": step, "decline": [], "preview_token": preview["token"]}));
+    let imported = call(&mut second, "import_step", json!({"path": step, "preview_token": preview["token"]}));
     assert_eq!(
         imported["manufacturing_information"]["summary"],
         format!("{ITEMS} manufacturing items read"),
@@ -250,8 +249,7 @@ fn a_countersunk_hole_comes_back_from_step_on_its_cone() {
 
     let mut second = state("Imported countersunk plate");
     let preview = call(&mut second, "preview_import", json!({"path": step}));
-    let imported =
-        call(&mut second, "import_step", json!({"path": step, "decline": [], "preview_token": preview["token"]}));
+    let imported = call(&mut second, "import_step", json!({"path": step, "preview_token": preview["token"]}));
     assert_eq!(imported["manufacturing_information"]["summary"], "1 manufacturing item read");
     assert_eq!(callouts(&mut second), [("Countersunk".to_owned(), COUNTERSUNK.to_owned())]);
     assert_eq!(places(&second), places(&first));

@@ -3,7 +3,7 @@
 
 use soliddraft_app::document::{Document, FeatureStatus, Selection};
 use soliddraft_app::import::report::{Tier, rows};
-use soliddraft_app::import::{Preview, Review, commit, commit_in};
+use soliddraft_app::import::{Preview, commit, commit_in};
 use soliddraft_app::state::AppState;
 use soliddraft_kernel_api::BodyKind;
 
@@ -14,7 +14,7 @@ const SURFACE: &[u8] = include_bytes!("data/surface-square.step");
 fn a_step_surface_model_opens_as_a_marked_surface_body() {
     let mut doc = Document::new("Surface", soliddraft_app::startup::kernel());
     let preview = Preview::from_bytes(&doc, "surface-square.step", SURFACE.to_vec()).unwrap();
-    commit(&mut doc, &preview, &Review::default()).unwrap();
+    commit(&mut doc, &preview).unwrap();
     assert!(doc.features.iter().all(|f| f.status == FeatureStatus::Ok));
 
     let body = doc.model().body().unwrap();
@@ -43,7 +43,7 @@ fn a_surface_beside_a_solid_within_a_tolerance_opens_draws_and_is_kept() {
     assert_ne!(source, solid);
     let mut state = AppState::new(Document::new("Both", soliddraft_app::startup::kernel()));
     let preview = Preview::from_bytes(&state.doc, "both.step", source.into_bytes()).unwrap();
-    commit_in(&mut state, &preview, &Review::default()).map_err(String::from).unwrap();
+    commit_in(&mut state, &preview).map_err(String::from).unwrap();
     assert!(state.import_refusals.is_empty(), "{}", state.import_refusals[0].reason);
     let tiers: Vec<_> = rows(&state.doc, &[]).into_iter().map(|row| row.tier).collect();
     assert_eq!(tiers, [Tier::Tolerant, Tier::Surface]);
@@ -90,7 +90,7 @@ fn every_surface_model_of_a_step_file_opens_as_its_own_surface_body() {
         assert_ne!(source, base, "{name}: the second model was not added");
         let mut doc = Document::new("Surfaces", soliddraft_app::startup::kernel());
         let preview = Preview::from_bytes(&doc, name, source.into_bytes()).unwrap();
-        commit(&mut doc, &preview, &Review::default()).unwrap();
+        commit(&mut doc, &preview).unwrap();
         assert!(doc.features.iter().all(|f| f.status == FeatureStatus::Ok), "{name}");
         let kernel = doc.model().kernel().clone();
         let bodies: Vec<_> =

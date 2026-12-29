@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
 use soliddraft_app::document::{Command, Document, EndKind, ExtrudeParams, FeatureKind, FeatureStatus};
 use soliddraft_app::geometry_message::for_user;
-use soliddraft_app::import::{Preview, Review, commit};
+use soliddraft_app::import::{Preview, commit};
 use soliddraft_assistant::{Caller, ToolHost, ToolOutput};
 use soliddraft_kernel_api::{BodyAccuracy, BodyKind, FaceId, ShapeEdit, SurfaceKind};
 
@@ -888,7 +888,7 @@ fn spline_sheet_extensions_and_signed_offsets() {
 #9=B_SPLINE_SURFACE_WITH_KNOTS('',2,2,((#1,#36,#4),(#37,#38,#39),(#2,#40,#3)),.UNSPECIFIED.,.F.,.F.,.U.,(3,3),(3,3),(0.,1.),(0.,1.),.UNSPECIFIED.);");
     let mut doc = blank();
     let source = Preview::from_bytes(&doc, "surface.step", sheet.into_bytes()).unwrap();
-    commit(&mut doc, &source, &Review::default()).unwrap();
+    commit(&mut doc, &source).unwrap();
     refused(&mut doc, "extend_surface", json!({"along_v":false,"target":0.5}), "Choose a boundary");
     apply(&mut doc, "extend_surface", json!({"along_v":false,"target":1.25}));
     checked(&doc, BodyKind::Sheet);

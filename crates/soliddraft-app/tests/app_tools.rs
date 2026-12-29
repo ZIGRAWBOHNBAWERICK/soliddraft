@@ -1021,7 +1021,7 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
         .unwrap();
     let source = s.path("source.step");
     let preview = s.call("preview_import", json!({"path": source}));
-    let imported = s.call("import_step", json!({"path": source, "preview_token": preview["token"], "decline": []}));
+    let imported = s.call("import_step", json!({"path": source, "preview_token": preview["token"]}));
     assert_eq!(imported["features"][0]["type"], "import_step");
     s.call("undo", json!({}));
     s.call("redo", json!({}));
@@ -1148,7 +1148,7 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     std::fs::write(s.dir.join("sheet.step"), patch).unwrap();
     let source = s.path("sheet.step");
     let preview = s.call("preview_import", json!({"path":source}));
-    s.call("import_step", json!({"path":source,"preview_token":preview["token"],"decline":[]}));
+    s.call("import_step", json!({"path":source,"preview_token":preview["token"]}));
     s.call("extend_surface", json!({"along_v":false,"target":1.25}));
 
     s.call("new_part", json!({}));

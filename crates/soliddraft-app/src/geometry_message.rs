@@ -320,6 +320,20 @@ fn translate(message: &str) -> String {
     known(message).unwrap_or_else(|| message.to_owned())
 }
 
+/// What stops the move of a flat face, and how far it can go, as the kernel worked it out.
+fn stopped_move(message: &str) -> Option<String> {
+    let (_, why) = message.split_once("direct.move-face")?;
+    let (_, why) = why.split_once("the face cannot move")?;
+    let why = why.split('"').next().unwrap_or(why).trim_end();
+    let mut sentences = why.split("; ").map(|part| {
+        let mut letters = part.chars();
+        letters.next().map_or_else(String::new, |first| format!("{}{}.", first.to_uppercase(), letters.as_str()))
+    });
+    let first = sentences.next()?;
+    let rest: Vec<String> = sentences.collect();
+    Some([format!("The face cannot move{first}"), rest.join(" ")].join(" ").trim_end().to_owned())
+}
+
 /// Why a face edit on an imported solid did not heal, in the user's terms.
 fn direct_face(message: &str) -> &'static str {
     let says = |codes: &[&str]| codes.iter().any(|code| message.contains(code));
@@ -405,6 +419,9 @@ fn known(message: &str) -> Option<String> {
     let says = |codes: &[&str]| codes.iter().any(|code| message.contains(code));
     // Some codes come from a fillet and from other operations alike.
     let fillet = message.contains("fillet");
+    if let Some(why) = stopped_move(message) {
+        return Some(why);
+    }
     let own = if says(&[
         "field.print-unresolved",
         "field.print-budget",
@@ -557,6 +574,13 @@ fn has_code(message: &str, family: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{for_user, suggested_fillet_radius};
+
+    #[test]
+    fn a_face_that_cannot_move_that_far_says_what_stops_it_and_how_far_it_can_go() {
+        let message = r#"direct_face failed: Numerical(Refusal { code: "direct.move-face", detail: "the face cannot move in by 9 mm: nothing is left of the part; it can move in by 7.95 mm", bound: None })"#;
+        let said = "The face cannot move in by 9 mm: nothing is left of the part. It can move in by 7.95 mm.";
+        assert_eq!(for_user(message), said);
+    }
 
     /// A graded field's range refusal keeps its numbers and loses the kernel's proof words.
     #[test]

@@ -187,6 +187,8 @@ pub enum AppAction {
         feature: FeatureId,
         path: Option<PathBuf>,
     },
+    /// Works out the body of an import exactly.
+    MakeExact(FeatureId),
     /// Imports an OpenUSD, glTF, URDF, OBJ or STL file as an assembly of mesh bodies and
     /// opens it. `None` asks for the file and where to write the assembly.
     ImportScene(Option<PathBuf>),

@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 use soliddraft_kernel_api::pmi::{Decimal, PmiItem, PmiKind, StepPmiEdit};
-use soliddraft_kernel_api::{FaceId, ImportFormat, ImportOptions, ImportStepRequest, KernelError, OpTag};
+use soliddraft_kernel_api::{FaceId, ImportFormat, ImportStepRequest, KernelError, OpTag};
 
 use super::PartPmi;
 use crate::FeatureStatus;
@@ -113,10 +113,8 @@ impl Document {
             name: &import.source_name,
             source: &import.source,
             sha256: &import.sha256,
-            options: &ImportOptions::default(),
-            decisions: &[],
-            route: None,
-            was_exact: false,
+            was_exact: None,
+            prove: false,
             numbering: None,
             pose: None,
         };
@@ -126,7 +124,7 @@ impl Document {
         for body in &result.bodies {
             let _ = self.kernel().release(body.result.body);
         }
-        result.left_open.is_empty() && result.bodies.len() == 1
+        result.bodies.len() == 1
     }
 
     /// The part's imported STEP file with every tolerance value the part has changed

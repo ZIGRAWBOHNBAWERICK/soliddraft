@@ -310,21 +310,6 @@ impl Ids {
         ids
     }
 
-    /// Gives an imported body's faces the keys `keys` maps theirs to. Later features read
-    /// the names of the faces they keep from here, so they carry the new keys too.
-    pub fn rename_imported(&mut self, keys: &BTreeMap<String, String>) {
-        self.by_face_origins = Index::default();
-        let origins = self.face_origins.values_mut().flatten();
-        let origins = origins.chain(self.named.values_mut());
-        for origin in origins.chain(self.edge_origins.values_mut().flatten()) {
-            if let FaceRole::Imported { key } = &mut origin.role
-                && let Some(source) = keys.get(key)
-            {
-                key.clone_from(source);
-            }
-        }
-    }
-
     /// The faces that carry a Catallax origin, in the order of their ids.
     fn faces_from<'a>(&'a self, origin: &'a Origin) -> impl Iterator<Item = FaceId> + 'a {
         let items = || self.origins.iter().flat_map(|(id, origins)| origins.iter().map(|origin| (*id, origin)));
@@ -657,35 +642,6 @@ fn hole_part(part: catallax_recipe::HolePart) -> HolePart {
 
 pub(super) fn midpoint(value: &catallax_measure::Enclosure) -> f64 {
     ((&value.lo + &value.hi) / catallax_numbers::Rational::from_i64(2)).to_f64_nearest()
-}
-
-/// How wide an interval may be, over the size of what it measures, for its middle to be shown as
-/// the value. A body measured on its faces instead is off by about this much.
-const WIDEST_SHOWN: f64 = 1e-5;
-
-/// Mass properties at the middle of the intervals Catallax proves for them. It answers with the
-/// interval it has when it cannot reach the accuracy asked for, and only marks it, so a wide one
-/// is no answer here: `None`, as for an empty body.
-pub(super) fn mass(measured: &catallax_measure::MassProperties) -> Option<MassProperties> {
-    let narrow =
-        |value: &catallax_measure::Enclosure, size: f64| value.width().to_f64_nearest() <= WIDEST_SHOWN * size.abs();
-    let (volume, area) = (midpoint(&measured.volume), midpoint(&measured.area));
-    let centroid = measured.centroid.as_ref()?;
-    let inertia = measured.inertia.as_ref().map(|tensor| tensor.each_ref().map(|row| row.each_ref().map(midpoint)));
-    let known = narrow(&measured.volume, volume)
-        && narrow(&measured.area, area)
-        && centroid.iter().all(|at| narrow(at, area.abs().sqrt()))
-        && measured.inertia.as_ref().zip(inertia).is_none_or(|(tensor, middle)| {
-            let size = middle[0][0] + middle[1][1] + middle[2][2];
-            tensor.iter().flatten().all(|entry| narrow(entry, size))
-        });
-    known.then(|| MassProperties {
-        volume: volume.into(),
-        area,
-        centroid: Vec3::from(centroid.each_ref().map(midpoint)),
-        inertia,
-        inertia_enclosure: None,
-    })
 }
 
 /// A value to a double's precision. `Real::to_f64` is the midpoint of a cached enclosure,
@@ -1168,29 +1124,4 @@ pub(super) fn triangles(positions: &[[f64; 3]], triangles: impl IntoIterator<Ite
         })
         .collect();
     out
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Catallax answers with the interval it has when it cannot reach the accuracy asked for. The
-    /// middle of a wide one is no weight.
-    #[test]
-    fn only_a_narrow_interval_is_a_weight() {
-        let around = |value: f64, wide: f64| {
-            let at = |value: f64| catallax_numbers::Rational::from_f64_exact(value).unwrap();
-            catallax_measure::Enclosure { lo: at(value - wide / 2.0), hi: at(value + wide / 2.0) }
-        };
-        let measured = |wide: f64| catallax_measure::MassProperties {
-            volume: around(6000.0, 1e-9),
-            area: around(2200.0, 1e-9),
-            centroid: Some([0.0, 0.0, 5.0].map(|at| around(at, 1e-9))),
-            inertia: Some([0, 1, 2].map(|i| [0, 1, 2].map(|j| around(if i == j { 250_000.0 } else { 0.0 }, wide)))),
-        };
-        let known = mass(&measured(1e-3)).unwrap();
-        assert_eq!((known.volume.without_mark(), known.area, known.centroid.z), (6000.0, 2200.0, 5.0));
-        assert_eq!(known.inertia.unwrap()[1], [0.0, 250_000.0, 0.0]);
-        assert!(mass(&measured(100.0)).is_none());
-    }
 }

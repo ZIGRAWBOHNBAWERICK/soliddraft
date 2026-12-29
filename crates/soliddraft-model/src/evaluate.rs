@@ -1,14 +1,13 @@
 //! Feature evaluation and rebuild scheduling.
 
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock};
+use std::sync::Arc;
 
 use soliddraft_kernel_api::{
     Aabb, BodyId, BooleanOp, Draft, EdgeId, Extrude, ExtrudeLimit, FaceEdit, FaceId, FacePoint, FaceRole, FaceSupport,
-    Gyroid, HistoryRecord, Hole, HoleDepth, HoleHead, HolePlacement, HoleTip, ImportFormat, ImportOptions, ImportRoute,
-    ImportStepRequest, ImportStepResult, ImportedBody, KernelError, KernelResult, Lattice, Mirror, OpResult, OpTag,
-    Origin, PatternLayout, Plane, Point2, Profile, ShapeEdit, Vec3, as_meant, cannot, drawing::Curve3,
-    scan::ScanDeviation,
+    Gyroid, HistoryRecord, Hole, HoleDepth, HoleHead, HolePlacement, HoleTip, ImportFormat, ImportStepRequest,
+    ImportedBody, KernelError, KernelResult, Lattice, Mirror, OpResult, OpTag, Origin, PatternLayout, Plane, Point2,
+    Profile, ShapeEdit, Vec3, as_meant, cannot, drawing::Curve3, scan::ScanDeviation,
 };
 
 use crate::derived::{self, Sources};
@@ -402,10 +401,9 @@ impl Document {
         // dialog does, so an approximate part that opened once opens again.
         if let FeatureKind::ImportStep(import) = &f.kind
             && import.format == ImportFormat::Step
-            && self.readings.reading(f.id, &f.kind).is_none_or(|saved| saved.route == ImportRoute::Tolerant)
         {
             // A file that cannot be read says so when the feature builds.
-            let _ = self.kernel.read_import(import.format, &self.import_request(f, import, &[]));
+            let _ = self.kernel.read_import(import.format, &self.import_request(f, import));
         }
         let mut result = None;
         let mut evaluate = || {
@@ -3171,9 +3169,14 @@ impl Document {
         })
     }
 
-    /// The last rebuild's repair record, including a declined import with no body.
+    /// The last rebuild's repair record.
     pub fn import_record(&self, id: FeatureId) -> Option<&soliddraft_kernel_api::RepairRecord> {
         Some(&self.imported(id)?.record)
+    }
+
+    /// Whether the body of import `id` is not exact and asking may make it so.
+    pub fn import_proof_left(&self, id: FeatureId) -> bool {
+        self.imported(id).is_some_and(|imported| imported.proof_left)
     }
 
     pub(crate) fn imported(&self, id: FeatureId) -> Option<&Imported> {
@@ -3239,23 +3242,14 @@ impl Document {
         self.readings = readings;
     }
 
-    fn import_request<'a>(
-        &self,
-        f: &Feature,
-        i: &'a ImportStepFeature,
-        decisions: &'a [soliddraft_kernel_api::Decision],
-    ) -> ImportStepRequest<'a> {
-        static OPTIONS: LazyLock<ImportOptions> = LazyLock::new(ImportOptions::default);
-        let saved = self.readings.reading(f.id, &f.kind);
+    fn import_request<'a>(&self, f: &Feature, i: &'a ImportStepFeature) -> ImportStepRequest<'a> {
         ImportStepRequest {
             source_solid: i.source_solid.as_deref(),
             name: &i.source_name,
             source: &i.source,
             sha256: &i.sha256,
-            options: &OPTIONS,
-            decisions,
-            route: saved.map(|saved| saved.route),
-            was_exact: saved.is_some_and(Reading::exact),
+            was_exact: self.readings.reading(f.id, &f.kind).and_then(Reading::exact),
+            prove: i.prove,
             numbering: self.readings.numbering(f.id, &f.kind),
             pose: i.pose.as_ref(),
         }
@@ -3268,52 +3262,18 @@ impl Document {
         if !i.hash_matches() {
             return Built::failed(current, "the imported file does not match its sha256");
         }
-        let decisions = match i.kernel_decisions() {
-            Ok(d) => d,
-            Err(message) => return Built::failed(current, message),
-        };
-        let request = self.import_request(f, i, &decisions);
+        let request = self.import_request(f, i);
         match self.kernel.import_source(i.format, &OpTag::new(format!("{}.import", f.id)), &request) {
             Ok(mut r) => {
-                let release = |r: &ImportStepResult| {
+                if r.bodies.len() != 1 {
                     for b in &r.bodies {
                         let _ = self.kernel.release(b.result.body);
                     }
-                };
-                if !r.left_open.is_empty() {
-                    release(&r);
-                    // A solid the file leaves unnamed is known by its entity number, such as
-                    // #178, which means nothing in the tree.
-                    let numbered = |name: &String| {
-                        name.strip_prefix('#').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
-                    };
-                    let names = match r.left_open.as_slice() {
-                        [one] if numbered(one) => "The solid is".to_owned(),
-                        all if all.iter().all(numbered) => "The solids are".to_owned(),
-                        all => all.join(", "),
-                    };
-                    let mut built = Built::failed(
-                        current,
-                        format!(
-                            "{names} not imported until the gap is resolved: a declined or unanswered repair leaves the solid open and unbuilt. The original file was never changed"
-                        ),
-                    );
-                    built.import_record =
-                        Some(Imported { record: r.record, reading: None, earlier: Vec::new(), tolerance_mm: None });
-                    return built;
-                }
-                if r.bodies.len() != 1 {
-                    release(&r);
                     return Built::failed(current, "Choose one source solid for each imported body.");
                 }
-                let ImportedBody { name, result, tolerance_mm, earlier_faces } = r.bodies.remove(0);
+                let ImportedBody { name, result, tolerance_mm, proof_left, earlier_faces } = r.bodies.remove(0);
                 let body = result.body;
-                let reading = Reading {
-                    body: name,
-                    reader: Some(self.kernel.backend().version),
-                    route: r.record.route(),
-                    measured: None,
-                };
+                let reading = Reading { body: name, reader: Some(self.kernel.backend().version), measured: None };
                 Built {
                     body_key: 0,
                     consumed_tool: None,
@@ -3332,6 +3292,7 @@ impl Document {
                         reading: Some(reading),
                         earlier: earlier_faces,
                         tolerance_mm,
+                        proof_left,
                     }),
                 }
             }

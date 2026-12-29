@@ -53,7 +53,7 @@ fn empty(name: &str) -> Document {
 
 fn import(app: &mut App, path: &std::path::Path) {
     let preview = tool(app, "preview_import", json!({ "path": path }));
-    tool(app, "import_step", json!({"path": path, "decline": [], "preview_token": preview["token"]}));
+    tool(app, "import_step", json!({"path": path, "preview_token": preview["token"]}));
     settle(app);
 }
 

@@ -202,7 +202,7 @@ fn file_contexts(dir: &std::path::Path, pending: &mut BTreeSet<&str>) {
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/fixtures/import");
     let source = fixtures.join("block-closed.step");
     let preview = tool(&mut state, "preview_import", json!({"path":source}));
-    tool(&mut state, "import_step", json!({"path":source,"preview_token":preview["token"],"decline":[]}));
+    tool(&mut state, "import_step", json!({"path":source,"preview_token":preview["token"]}));
     state.doc.selection = Some(Selection::Feature(state.doc.features[0].id));
     find_and_dispatch(&mut state, pending);
 

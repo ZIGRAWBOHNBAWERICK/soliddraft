@@ -1,9 +1,6 @@
-//! Default imports and replay of saved certified repairs on the real adapter.
+//! What opening a file gives on the real adapter, and that it is the same when a part opens again.
 
-use soliddraft_kernel_api::{
-    Approval, Decision, Disposition, ImportFormat, ImportOptions, ImportRoute, ImportStepRequest, Kernel, OpTag,
-    RepairRecord,
-};
+use soliddraft_kernel_api::{BodyAccuracy, BodyId, ImportFormat, ImportStepRequest, Kernel, KernelResult, OpTag};
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_model::ImportStepFeature;
 
@@ -11,169 +8,50 @@ const BLOCK: &[u8] = include_bytes!("../../../ci/fixtures/import/block-seam-4um.
 const WIDE: &[u8] = include_bytes!("../../../ci/fixtures/import/block-seam-20um.step");
 const TWO: &[u8] = include_bytes!("../../../ci/fixtures/import/two-blocks-5um.step");
 
-fn certified_record(name: &str, source: &[u8]) -> RepairRecord {
-    let mut model = catallax_topology::Model::new();
-    let imported = catallax_import::apply_source(
-        &mut model,
-        catallax_import::SourceFormat::Step,
+/// Opens the one body of a file. `was_exact` is what a saved part had it as.
+fn opened(kernel: &CatallaxKernel, source: &[u8], was_exact: Option<bool>) -> KernelResult<BodyId> {
+    let feature = ImportStepFeature::new("part.step", source.to_vec());
+    let request = ImportStepRequest {
+        source_solid: None,
+        name: &feature.source_name,
         source,
-        name,
-        &catallax_import::ImportOptions::default(),
-        &[],
-        None,
-    )
-    .unwrap();
-    serde_json::from_value(serde_json::to_value(imported.record).unwrap()).unwrap()
+        sha256: &feature.sha256,
+        was_exact,
+        prove: false,
+        numbering: None,
+        pose: None,
+    };
+    Ok(kernel.import_step(&OpTag::new("part"), &request)?.bodies[0].result.body)
 }
 
 #[test]
 fn a_solid_whose_flats_were_rounded_opens_exact_and_reopens_the_same() {
     // A side of the block leans off its corners by a third of a millionth of a micrometre.
     let source = include_str!("fixtures/planar-source-incidence.step").replace("(0.000001,0,1)", "(0.00000000001,0,1)");
-    let source = source.as_bytes();
-    let feature = ImportStepFeature::new("incidence.step", source.to_vec());
-    let certificate = certified_record(&feature.source_name, source);
     let kernel = CatallaxKernel::new();
-    let options = ImportOptions::default();
-    let request = ImportStepRequest {
-        source_solid: None,
-        name: &feature.source_name,
-        source,
-        sha256: &feature.sha256,
-        options: &options,
-        decisions: &[],
-        route: None,
-        was_exact: false,
-        numbering: None,
-        pose: None,
-    };
-    let imported = kernel.import_step(&OpTag::new("incidence"), &request).unwrap();
-    assert_eq!(
-        kernel.body_accuracy(imported.bodies[0].result.body).unwrap(),
-        soliddraft_kernel_api::BodyAccuracy::Exact
-    );
-    assert_eq!(imported.record.format, soliddraft_kernel_api::REPAIR_FORMAT);
-    assert_eq!(imported.record, certificate);
-    let saved = ImportStepRequest { route: Some(imported.record.route()), ..request };
-    let reopened = kernel.import_step(&OpTag::new("reopened"), &saved).unwrap();
-    assert_eq!(reopened.record, imported.record);
-}
-
-#[test]
-fn saved_certified_repairs_and_declined_answers_replay_without_downgrading() {
-    let kernel = CatallaxKernel::new();
-    let options = ImportOptions::default();
-    let preview = kernel.propose_import(BLOCK, &options).unwrap();
-    assert_eq!(preview.source_sha256, "1a602addaa4b534ef9427427d5231ba689a811a11159a5f9e7ebc17b3365c32b");
-    assert_eq!(preview.proposals.len(), 1);
-    let feature = ImportStepFeature::new("block-seam-4um.step", BLOCK.to_vec()).declined("repair:1a602addaa4b:g0");
-    let certificate = certified_record(&feature.source_name, &feature.source);
-    let decisions = feature.kernel_decisions().unwrap();
-    assert_eq!(decisions, [Decision::Decline { id: "g0".into() }]);
-    let request = ImportStepRequest {
-        source_solid: None,
-        name: &feature.source_name,
-        source: &feature.source,
-        sha256: &feature.sha256,
-        options: &options,
-        decisions: &decisions,
-        route: None,
-        was_exact: false,
-        numbering: None,
-        pose: None,
-    };
-    let declined = kernel.import_step(&OpTag::new("declined"), &request).unwrap();
-    assert_eq!(declined.left_open, ["#178"]);
-    assert!(declined.bodies.is_empty());
-    let accepted = kernel
-        .import_step(
-            &OpTag::new("imported"),
-            &ImportStepRequest { decisions: &[], route: Some(ImportRoute::Exact), ..request },
-        )
-        .unwrap();
-    assert_eq!(accepted.record, certificate);
-    assert!(accepted.left_open.is_empty());
-    assert_eq!(accepted.bodies.len(), 1);
-    let body = accepted.bodies[0].result.body;
-    assert_eq!(kernel.body_accuracy(body).unwrap(), soliddraft_kernel_api::BodyAccuracy::Exact);
-    let topology = kernel.topology(body).unwrap();
-    assert_eq!(topology.faces.len(), 6);
-    assert_eq!(topology.edges.len(), 12);
-    assert!((kernel.mass_properties(body).unwrap().volume - 10004.0).abs() <= 1e-6);
-    assert_eq!(accepted.record.format, soliddraft_kernel_api::REPAIR_FORMAT);
-    // A declined repair leaves the solid open again when its part opens, whatever could read it.
-    let declined = ImportStepRequest { route: Some(ImportRoute::Exact), ..request };
-    let reopened = kernel.import_step(&OpTag::new("declined again"), &declined).unwrap();
-    assert_eq!((reopened.left_open.as_slice(), reopened.bodies.len()), (["#178".to_owned()].as_slice(), 0));
-    kernel.release(body).unwrap();
-    let two = ImportStepFeature::new("two-blocks-5um.step", TWO.to_vec());
-    let refused = kernel
-        .import_step(
-            &OpTag::new("two"),
-            &ImportStepRequest {
-                source_solid: None,
-                name: &two.source_name,
-                source: &two.source,
-                sha256: &two.sha256,
-                options: &options,
-                decisions: &[],
-                route: None,
-                was_exact: false,
-                numbering: None,
-                pose: None,
-            },
-        )
-        .unwrap_err();
-    assert!(refused.to_string().contains("Choose one source solid for each imported body."), "{refused}");
-}
-
-#[test]
-fn an_approved_seam_saves_its_limit_and_approver_and_verifies_on_reopen() {
-    let kernel = CatallaxKernel::new();
-    let options = ImportOptions::default();
-    let proposals = kernel.propose_import(WIDE, &options).unwrap().proposals;
-    let [proposal] = proposals.as_slice() else { panic!("one seam") };
-    assert_eq!(proposal.disposition, Disposition::Ask);
-    assert_eq!(proposal.tolerance_mm, "0.02");
-
-    let unanswered = ImportStepFeature::new("wide.step", WIDE.to_vec());
-    let feature = unanswered.accepted(&proposal.question, "0.03", "Ana: lead reviewer");
-    let decisions = feature.kernel_decisions().unwrap();
-    let request = ImportStepRequest {
-        source_solid: None,
-        name: &feature.source_name,
-        source: &feature.source,
-        sha256: &feature.sha256,
-        options: &options,
-        decisions: &decisions,
-        route: None,
-        was_exact: false,
-        numbering: None,
-        pose: None,
-    };
-    let imported = kernel.import_step(&OpTag::new("approved"), &request).unwrap();
-    let body = imported.bodies[0].result.body;
-    assert!((kernel.mass_properties(body).unwrap().volume - 10020.0).abs() <= 1e-6);
-    let record = imported.record;
-    assert_eq!(record.format, soliddraft_kernel_api::REPAIR_FORMAT);
-    assert_eq!(record.changes[0].approval, Approval::User);
-    assert_eq!(record.changes[0].approver.as_deref(), Some("Ana: lead reviewer"));
-    assert_eq!(record.changes[0].tolerance_mm, "0.03");
-    assert_eq!(record.changes[0].max_movement_mm, "0.02");
-    assert_eq!(record.face_tolerances.len(), 4);
-    for face in &record.face_tolerances {
-        assert_eq!(face.deviation_upper_mm, "0.02", "attained, apart from the approved limit");
-        assert_eq!(face.approved_tolerance_mm, "0.03");
+    for was_exact in [None, Some(true)] {
+        let body = opened(&kernel, source.as_bytes(), was_exact).unwrap();
+        assert_eq!(kernel.body_accuracy(body).unwrap(), BodyAccuracy::Exact);
     }
+}
 
-    let saved = ImportStepRequest { route: Some(record.route()), ..request };
-    let reopened = kernel.import_step(&OpTag::new("reopened"), &saved).unwrap();
-    assert_eq!(reopened.record, record);
-
-    let below = unanswered.accepted(&proposal.question, "0.01", "Ana").kernel_decisions().unwrap();
-    let refused =
-        kernel.import_step(&OpTag::new("below"), &ImportStepRequest { decisions: &below, ..request }).unwrap_err();
-    assert!(refused.to_string().contains("at least the measured gap"), "{refused}");
+/// Faces that miss each other by more than rounding are read as they are, whatever the width of
+/// the seam, and nobody is asked. The gap is told with the body, which weighs what it should.
+#[test]
+fn a_solid_with_an_open_seam_opens_with_its_gap_told() {
+    for (source, gap, volume) in [(BLOCK, 0.004, 10_004.0), (WIDE, 0.02, 10_020.0)] {
+        let kernel = CatallaxKernel::new();
+        let body = opened(&kernel, source, None).unwrap();
+        assert_eq!(kernel.body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
+        let topology = kernel.topology(body).unwrap();
+        assert_eq!((topology.faces.len(), topology.edges.len()), (6, 12));
+        let mass = kernel.mass_properties(body).unwrap();
+        assert!((mass.volume - volume).abs() < 10.0, "{mass:?}");
+        let told = kernel.body_fit(body).unwrap().unwrap().gap_mm.unwrap();
+        assert!(told > gap / 4.0 && told < 1.1 * gap, "{told}");
+    }
+    let refused = opened(&CatallaxKernel::new(), TWO, None).unwrap_err().to_string();
+    assert!(refused.contains("Choose one source solid for each imported body."), "{refused}");
 }
 
 fn exported_source(mut step: serde_json::Value) -> Vec<u8> {
@@ -205,36 +83,14 @@ fn exported_source(mut step: serde_json::Value) -> Vec<u8> {
     bytes
 }
 
-fn round_trip_source(name: &str, source: &[u8], volume: f64, saved: Option<&RepairRecord>) -> RepairRecord {
+fn round_trip_source(name: &str, source: &[u8], volume: f64) {
     let kernel = CatallaxKernel::new();
-    let feature = ImportStepFeature::new(name, source.to_vec());
-    let options = ImportOptions::default();
-    if saved.is_none() {
-        kernel.propose_import(source, &options).unwrap();
+    for was_exact in [None, Some(true)] {
+        let body = opened(&kernel, source, was_exact).unwrap();
+        assert_eq!(kernel.body_accuracy(body).unwrap(), BodyAccuracy::Exact, "{name}");
+        assert!((kernel.mass_properties(body).unwrap().volume - volume).abs() < 1e-5, "{name}");
+        assert!(!kernel.tessellate(body, &Default::default()).unwrap().indices.is_empty());
     }
-    let request = ImportStepRequest {
-        source_solid: None,
-        name,
-        source,
-        sha256: &feature.sha256,
-        options: &options,
-        decisions: &[],
-        route: saved.map(RepairRecord::route),
-        was_exact: false,
-        numbering: None,
-        pose: None,
-    };
-    let imported = kernel.import_step(&OpTag::new("wider"), &request).unwrap();
-    assert_eq!(imported.bodies.len(), 1);
-    let body = imported.bodies[0].result.body;
-    assert!((kernel.mass_properties(body).unwrap().volume - volume).abs() < 1e-5, "{name}");
-    assert!(!kernel.tessellate(body, &Default::default()).unwrap().indices.is_empty());
-    let record = imported.record;
-    let saved = ImportStepRequest { route: Some(record.route()), ..request };
-    let reopened = kernel.import_step(&OpTag::new("reopened"), &saved).unwrap();
-    assert_eq!(reopened.record, record);
-    assert!((kernel.mass_properties(reopened.bodies[0].result.body).unwrap().volume - volume).abs() < 1e-5);
-    record
 }
 
 #[test]
@@ -247,7 +103,7 @@ fn spheres_tori_and_non_unit_cones_import_display_and_replay() {
         ("cone", json!({"op":"cone","base_radius":"4","top_radius":"1","height":"5"}), 35.0 * pi),
         ("widening cone", json!({"op":"cone","base_radius":"1","top_radius":"4","height":"5"}), 35.0 * pi),
     ] {
-        round_trip_source(name, &exported_source(step), volume, None);
+        round_trip_source(name, &exported_source(step), volume);
     }
 }
 
@@ -258,10 +114,7 @@ fn a_cylinder_whose_corners_are_off_by_rounding_opens_exact_and_replays() {
     let noisy = text
         .replace("(2.,0.,0.)", "(2.,-7.3478807948841188E-16,0.)")
         .replace("(2.,0.,5.)", "(2.,-7.3478807948841188E-16,5.)");
-    let certificate = certified_record("noisy.step", noisy.as_bytes());
-    let record = round_trip_source("noisy.step", noisy.as_bytes(), 20.0 * std::f64::consts::PI, Some(&certificate));
-    assert!(record.tolerant.is_none(), "it is exact");
-    assert!(record.face_tolerances.iter().all(|f| f.deviation_upper_mm.parse::<f64>().unwrap() < 1e-9));
+    round_trip_source("noisy.step", noisy.as_bytes(), 20.0 * std::f64::consts::PI);
 }
 
 #[test]
@@ -288,7 +141,7 @@ fn a_certified_spline_patch_imports_as_a_solid_and_replays() {
     let line = text.lines().find(|line| line.starts_with(&format!("{surface_id}="))).unwrap();
     let spline = text.replace(line, &format!("{surface_id}=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#900001,#900002),(#900003,#900004)),.UNSPECIFIED.,.F.,.F.,.F.,(2,2),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.);"))
         .replace("DATA;", &format!("DATA;\n{points}"));
-    round_trip_source("spline.step", spline.as_bytes(), 24.0, None);
+    round_trip_source("spline.step", spline.as_bytes(), 24.0);
 }
 
 #[test]

@@ -407,8 +407,8 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
                         );
                         ui.end_row();
                     });
-                    if let Some(enclosure) = mp.inertia_enclosure {
-                        crate::measure::mass::show_inertia_enclosure(ui, enclosure);
+                    if let Some(inertia) = mp.inertia {
+                        crate::measure::mass::show_inertia(ui, inertia);
                     }
                 } else {
                     // The measurement runs off the interface thread. Asking again while one

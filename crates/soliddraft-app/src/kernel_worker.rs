@@ -226,17 +226,7 @@ impl Host {
             Job::MassProperties { feature } => {
                 built(doc, *feature)?;
                 let body = doc.body_after(*feature).ok_or("The feature has no body to measure")?;
-                let (result, work) =
-                    soliddraft_kernel_catallax::with_request_allowance(crate::measure::MASS_WORK_LIMIT, || {
-                        doc.kernel().mass_properties(body)
-                    });
-                if work.exhausted {
-                    return Err(format!(
-                        "mass_properties: numbers.operation-budget: {} work units exhausted",
-                        work.limit
-                    ));
-                }
-                let properties = result.map_err(|error| error.to_string())?;
+                let properties = doc.kernel().mass_properties(body).map_err(|error| error.to_string())?;
                 serde_json::to_value(properties).map_err(|error| error.to_string())
             }
             Job::Build { edit, level, curved_surfaces, checked } => {

@@ -707,7 +707,6 @@ fn a_part_without_inertia_is_named_not_dropped_silently() {
     let measure = |k: &dyn Kernel, body| {
         let mut p = k.mass_properties(body).map_err(|e| e.to_string())?;
         p.inertia = None;
-        p.inertia_enclosure = None;
         Ok(p)
     };
     let a = export::articulate(&mut b.doc, &Weigh { source: &source, measure: &measure }).unwrap();

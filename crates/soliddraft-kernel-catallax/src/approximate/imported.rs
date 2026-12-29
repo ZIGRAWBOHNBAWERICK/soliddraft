@@ -3,21 +3,17 @@
 use catallax_import::geometry_source::{AngleUnit, EntityId, ParsedStep, Topology as Source};
 use catallax_import::tolerant::admission::TolerantImport;
 use catallax_import::tolerant::edit::EditSolid;
+use catallax_import::tolerant::healing::HealingChange;
 use catallax_import::tolerant::native::NativeSurface;
-use catallax_import::tolerant::opened::{self, BodyView, OpenedStep};
+use catallax_import::tolerant::opened::{BodyView, OpenedStep};
+use catallax_measure::weigh::{WITHIN, Weight};
 use catallax_mesh::PreviewOptions;
 use catallax_numbers::{Decider, Refusal};
 
 use super::*;
 
 impl Approximate {
-    pub(crate) fn imported(
-        opened: Arc<OpenedStep>,
-        index: usize,
-        facts: Arc<FileFacts>,
-        tag: &OpTag,
-        next: &mut u64,
-    ) -> KernelResult<Self> {
+    pub(crate) fn imported(opened: Arc<OpenedStep>, index: usize, tag: &OpTag, next: &mut u64) -> KernelResult<Self> {
         let mut id = || {
             *next += 1;
             *next
@@ -47,22 +43,17 @@ impl Approximate {
                 (*face, vec![Origin { tag: tag.clone(), role: FaceRole::Imported { key: key.clone() } }])
             })
             .collect();
-        let file_mm = facts.states_mm;
-        let repairs = opened.bodies()[index].source_repairs().iter();
-        let left_out = repairs.filter_map(|repair| match repair {
-            opened::SourceRepair::LeftOutFace { face, refusal } => {
-                Some((FaceId::from_raw(id()), format!("{face}: {refusal}")))
-            }
-            opened::SourceRepair::SeparatedFace { face, .. } => {
-                Some((FaceId::from_raw(id()), format!("{face}: it closes nothing with the others")))
-            }
+        let file_mm = opened.stated_accuracy_mm().map(|mm| mm.to_f64_nearest());
+        let changes = opened.bodies()[index].changes().iter();
+        let left_out = changes.filter_map(|change| match change {
+            HealingChange::FacesLeftOut { faces, .. } => Some(faces),
             _ => None,
         });
+        let left_out = left_out.flatten().map(|face| (FaceId::from_raw(id()), format!("{}: {}", face.face, face.why)));
         let left_out = left_out.collect();
         Ok(Self {
             geometry: Geometry::Opened(Opened { file: opened, bodies: vec![index], written: None, left_out }),
             stated: Some(BodyAccuracy::Tolerant),
-            fitted: None,
             faces,
             edges,
             vertices,
@@ -73,7 +64,6 @@ impl Approximate {
             mass: OnceLock::new(),
             input: OnceLock::new(),
             file_mm,
-            facts: Some(facts),
             readings: OnceLock::new(),
             fit: OnceLock::new(),
         })
@@ -171,9 +161,9 @@ pub(super) fn written_curve(import: &TolerantImport, edge: &str, dec: &mut Decid
     }
 }
 
-/// Every face's surface, to measure the body on. A face without one is left out.
-pub(super) fn surfaces<'a>(opened: &'a Opened, dec: &mut Decider) -> Result<cover::Surfaces<'a>, Refusal> {
-    let mut surfaces = cover::Surfaces::new();
+/// Every face's surface, to carry the body's display onto. A face without one is left out.
+pub(super) fn surfaces<'a>(opened: &'a Opened, dec: &mut Decider) -> Result<mesh::Surfaces<'a>, Refusal> {
+    let mut surfaces = mesh::Surfaces::new();
     for index in &opened.bodies {
         surfaces.extend(surfaces_of(&opened.file, *index, dec)?);
     }
@@ -184,8 +174,8 @@ pub(super) fn surfaces_of<'a>(
     opened: &'a OpenedStep,
     index: usize,
     dec: &mut Decider,
-) -> Result<cover::Surfaces<'a>, Refusal> {
-    let mut surfaces = cover::Surfaces::new();
+) -> Result<mesh::Surfaces<'a>, Refusal> {
+    let mut surfaces = mesh::Surfaces::new();
     match opened.body(index) {
         Some(BodyView::Tolerant { import, body }) => {
             // An opening leaves a body's surfaces unread until someone asks for them.
@@ -194,9 +184,7 @@ pub(super) fn surfaces_of<'a>(
                 if let Some(surface) = written_surface(import, &face.name, dec)
                     && let Some(surface) = import.native_surface(surface)
                 {
-                    let along = face.same_sense != surface.faces_back();
-                    let surface = cover::Surface::new(cover::Source::Held(surface), along);
-                    surfaces.insert(face.name.clone(), surface);
+                    surfaces.insert(face.name.clone(), mesh::Surface::Held(surface));
                 }
             }
         }
@@ -211,8 +199,8 @@ pub(super) fn surfaces_of<'a>(
 }
 
 /// Every face's surface as its STEP file holds it, which is where it can be sampled.
-pub(super) fn written_surfaces(body: &NumericalBody, dec: &mut Decider) -> Result<cover::Surfaces<'static>, Refusal> {
-    let mut surfaces = cover::Surfaces::new();
+pub(super) fn written_surfaces(body: &NumericalBody, dec: &mut Decider) -> Result<mesh::Surfaces<'static>, Refusal> {
+    let mut surfaces = mesh::Surfaces::new();
     let step = catallax_step::numerical::build(body, &Default::default(), dec)?;
     let source = ParsedStep::read(step.bytes(), dec)
         .map_err(|_| Refusal::new("approximate.surfaces", "the written body could not be read back"))?;
@@ -222,12 +210,10 @@ pub(super) fn written_surfaces(body: &NumericalBody, dec: &mut Decider) -> Resul
     for (entity, label) in entity_labels(step.bytes(), &["ADVANCED_FACE"]) {
         let Some(key) = keys.get(&label) else { continue };
         let Some(entity) = entity.strip_prefix('#').and_then(|name| name.parse().ok()) else { continue };
-        if let Ok(Source::Face { surface: Some(surface), same_sense: Some(sense), .. }) = source.topology(entity, dec) {
+        if let Ok(Source::Face { surface: Some(surface), .. }) = source.topology(entity, dec) {
             let surface =
                 NativeSurface::from_source(&source, surface, &millimetre, AngleUnit::Radians, dec).map_err(error)?;
-            let along = sense != surface.faces_back();
-            let surface = cover::Surface::new(cover::Source::Read(Box::new(surface)), along);
-            surfaces.insert((*key).to_owned(), surface);
+            surfaces.insert((*key).to_owned(), mesh::Surface::Read(Box::new(surface)));
         }
     }
     Ok(surfaces)
@@ -237,12 +223,12 @@ pub(super) fn written_surfaces(body: &NumericalBody, dec: &mut Decider) -> Resul
 /// keeps the body's face order, and gives each further piece of a face a copy of its surface. So
 /// the faces that follow each other on one surface are a group in the model and in the file.
 /// Where the groups differ there is no telling whose each piece is, and there are no surfaces.
-pub(crate) fn model_surfaces(
+fn model_surfaces(
     model: &catallax_topology::Model,
     body: catallax_topology::BodyId,
     key: impl Fn(catallax_topology::FaceId) -> String,
     dec: &mut Decider,
-) -> Result<cover::Surfaces<'static>, Refusal> {
+) -> Result<mesh::Surfaces<'static>, Refusal> {
     let unread = || Refusal::new("approximate.surfaces", "the written body could not be read back");
     let mut bytes = Vec::new();
     catallax_step::write_step(model, &[body], &Default::default(), dec, &mut bytes)?;
@@ -272,13 +258,12 @@ pub(crate) fn model_surfaces(
         places = here.iter().map(|group| there.partition_point(|other| other < group)).collect();
     }
     let millimetre = Rational::from_ratio(1, 1).expect("one");
-    let mut surfaces = cover::Surfaces::new();
+    let mut surfaces = mesh::Surfaces::new();
     for (face, place) in faces.into_iter().zip(places) {
-        let (surface, sense) = written[place];
+        let (surface, _) = written[place];
         let surface =
             NativeSurface::from_source(&source, surface, &millimetre, AngleUnit::Radians, dec).map_err(error)?;
-        let along = sense != surface.faces_back();
-        surfaces.insert(key(face), cover::Surface::new(cover::Source::Read(Box::new(surface)), along));
+        surfaces.insert(key(face), mesh::Surface::Read(Box::new(surface)));
     }
     Ok(surfaces)
 }
@@ -361,23 +346,14 @@ pub(super) fn healed_mesh(
     Some((mesh, face_keys(model, body), stray))
 }
 
-/// The mass of a healed body whose model Catallax can measure within `work`, and whether all of
-/// that was there to spend. The model is not proof of the file's own shape, so the numbers stay an
-/// estimate, with no error to state.
-pub(super) fn healed_mass(opened: &Opened, work: u64) -> (Option<MassProperties>, bool) {
-    let Some((model, body)) = opened.healed() else { return (None, true) };
-    let accuracy = catallax_measure::Accuracy::default();
-    let (mass, share) = crate::request::within_share(work, || {
-        let mut dec = Decider::default();
-        let measured = catallax_measure::mass_properties(model, body, &accuracy, &mut dec).ok()?;
-        convert::mass(&measured.value)
-    });
-    let mass = mass.flatten().map(|mass| {
-        let volume = Amount::new(mass.volume.without_mark(), Some(MassEstimate::default()));
-        MassProperties { volume, ..mass }
-    });
-    let tried = mass.is_some() || share == work;
-    (mass, tried)
+/// What a body of an opened file weighs, with the key of each face in the order of the weight's.
+pub(super) fn weigh(opened: &OpenedStep, index: usize, dec: &mut Decider) -> Result<(Weight, Vec<String>), Refusal> {
+    let Some(BodyView::Certified { model, body }) = opened.body(index) else {
+        return catallax_import::tolerant::edit::weigh_opened(opened, index, WITHIN, dec);
+    };
+    let keys = face_keys(model, body);
+    let weight = catallax_measure::weigh::weigh_body(model, body, WITHIN, dec)?;
+    Ok((weight, model.faces_of_body(body).iter().map(|face| keys[face].clone()).collect()))
 }
 
 /// The faces, edges and vertices of every body `opened` holds, as one.
@@ -533,7 +509,7 @@ fn topology_of(this: &Approximate, opened: &OpenedStep, index: usize) -> KernelR
         })
         .collect();
     Ok(Topology {
-        kind: BodyKind::Solid,
+        kind: this.kind(),
         edges,
         vertex_count: vertices.len(),
         vertices,
@@ -592,53 +568,13 @@ pub(crate) fn listed_faces(opened: &OpenedStep, index: usize) -> Vec<String> {
     }
 }
 
-/// The number in `#17`.
-fn entity_number(key: &str) -> u64 {
-    key.trim_start_matches('#').parse().unwrap_or(u64::MAX)
-}
-
-/// The faces of the exact checkpoint `written` of an opened body, by their numbers there, to
-/// their numbers in the file the user imported. The writer keeps the body's face order. When
-/// it writes a face in several pieces, which piece is whose is not known, so each keeps its
-/// number there, marked with the checkpoint's hash. It is then never taken for a number in
-/// the user's file, or for one in a checkpoint written otherwise.
-pub(crate) fn faces_from_checkpoint(opened: &OpenedStep, index: usize, written: &[u8]) -> BTreeMap<String, String> {
-    let text = String::from_utf8_lossy(written);
-    let mut there: Vec<&str> = statements(&text)
-        .filter_map(|statement| statement.split_once('='))
-        .filter(|(_, definition)| definition.trim_start().starts_with("ADVANCED_FACE("))
-        .map(|(entity, _)| entity.trim())
-        .collect();
-    there.sort_by_key(|key| entity_number(key));
-    let here = listed_faces(opened, index);
-    if there.len() != here.len() {
-        let checkpoint = catallax_import::sha256_hex(written);
-        return there.into_iter().map(|key| (key.to_owned(), format!("{key}/written/{checkpoint}"))).collect();
-    }
-    there.into_iter().map(str::to_owned).zip(here).collect()
-}
-
 /// An opened body's faces in the order a part saved with `numbering` gave them. Such a part
 /// kept only a face's place in that order, which is the file's own whatever read it.
-/// `checkpoint` maps the numbers a listed face had in the body's exact checkpoint.
-pub(crate) fn earlier_faces(
-    opened: &OpenedStep,
-    index: usize,
-    numbering: EarlierNumbering,
-    checkpoint: Option<&BTreeMap<String, String>>,
-) -> Vec<EarlierFace> {
+pub(crate) fn earlier_faces(opened: &OpenedStep, index: usize, numbering: EarlierNumbering) -> Vec<EarlierFace> {
     let listed = listed_faces(opened, index).into_iter();
-    match (numbering, checkpoint) {
-        (EarlierNumbering::Listed, Some(faces)) => {
-            let mut faces: Vec<_> = faces.iter().collect();
-            faces.sort_by_key(|(there, _)| entity_number(there));
-            faces
-                .into_iter()
-                .map(|(there, here)| EarlierFace { key: Some(there.clone()), source: here.clone() })
-                .collect()
-        }
-        (EarlierNumbering::Listed, None) => listed.map(|source| EarlierFace { key: None, source }).collect(),
-        (EarlierNumbering::Text, _) => {
+    match numbering {
+        EarlierNumbering::Listed => listed.map(|source| EarlierFace { key: None, source }).collect(),
+        EarlierNumbering::Text => {
             // Bodies read into one model counted their faces on from one another.
             let first = match opened.body(index) {
                 Some(BodyView::Certified { model, body }) => {
@@ -667,10 +603,7 @@ pub(crate) fn imported_tolerance(opened: &OpenedStep, index: usize) -> f64 {
         }
         Some(BodyView::Numerical(body)) => body.tolerances().largest_mm().to_f64_nearest(),
         // A healed body is exact in itself, and as far from the file as healing moved it.
-        _ => opened.bodies()[index]
-            .healing()
-            .and_then(|healed| healed.bodies().first())
-            .map_or(0.0, |body| body.maximum_tolerance_mm().to_f64_nearest()),
+        _ => gaps::closed_by_opening(opened, index).unwrap_or(0.0),
     };
     largest.max(0.0)
 }

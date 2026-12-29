@@ -496,7 +496,7 @@ fn an_import_a_configuration_and_an_in_context_link_save_reopen_and_undo_togethe
     earlier["format"] = IN_CONTEXT_FORMAT.into();
     let FeatureKind::ImportStep(file) = &d.feature(import).unwrap().kind else { panic!() };
     earlier["features"][0]["kind"]["record"] = serde_json::json!({
-        "format": soliddraft_kernel_api::REPAIR_FORMAT, "source": {"name": "block.step", "sha256": file.sha256},
+        "format": "catallax-import-repair/2", "source": {"name": "block.step", "sha256": file.sha256},
         "changes": [],
     });
     let earlier = Document::from_part_json(&earlier.to_string(), Arc::new(CatallaxKernel::new())).unwrap();

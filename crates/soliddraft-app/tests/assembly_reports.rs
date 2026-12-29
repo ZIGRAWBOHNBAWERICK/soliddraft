@@ -184,7 +184,7 @@ fn a_surface_body_leaves_the_solids_of_its_part_counted() {
         s.call("new_part", json!({}));
         let bytes = source.as_bytes().to_vec();
         let preview = soliddraft_app::import::Preview::from_bytes(&s.state.doc, "both.step", bytes).unwrap();
-        soliddraft_app::import::commit(&mut s.state.doc, &preview, &Default::default()).unwrap();
+        soliddraft_app::import::commit(&mut s.state.doc, &preview).unwrap();
         let mut material = Material::new("test", "Test");
         material.density_kg_m3 = Some(1000.0);
         s.state.doc.set_material(Some(material), None).unwrap();

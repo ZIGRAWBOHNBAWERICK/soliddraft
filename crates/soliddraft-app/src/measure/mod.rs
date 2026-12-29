@@ -17,11 +17,6 @@ pub(crate) mod tools;
 
 pub use session::{Pick, State};
 
-/// Work allowance for requested body mass properties in the desktop and its evidence captures.
-/// Half of it may go to proving an exact body's, which every other request is given too. The
-/// rest draws the body, to estimate them where the proof runs out.
-pub const MASS_WORK_LIMIT: u64 = 2 * soliddraft_kernel_catallax::MASS_WORK;
-
 use crate::document::{Document, Selection};
 use crate::geometry_message::refusal;
 use serde_json::{Value, json};

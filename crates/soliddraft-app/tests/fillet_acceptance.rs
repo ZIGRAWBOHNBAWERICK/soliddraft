@@ -316,7 +316,7 @@ fn import_exported_step(name: &str, faces: usize) -> (KernelResult<f64>, Aabb) {
     let body = doc.display_body().unwrap();
     let tier = report::rows(doc, &[])[0].tier;
     match doc.kernel().body_accuracy(body).unwrap() {
-        BodyAccuracy::Exact => assert!(matches!(tier, Tier::Exact | Tier::Repaired | Tier::FileRepaired)),
+        BodyAccuracy::Exact => assert!(matches!(tier, Tier::Exact | Tier::Repaired)),
         BodyAccuracy::Tolerant => {
             assert_eq!(tier, Tier::Tolerant);
             assert!(doc.body_tolerance(0).is_none(), "local fits are not a whole-body bound");
@@ -501,7 +501,7 @@ fn phase6_cases(group: &str) {
     fn imported_step(bytes: Vec<u8>) -> Part {
         let mut imported = Part::new("Imported Phase 6 solid");
         let preview = soliddraft_app::import::Preview::from_bytes(imported.doc(), "part.step", bytes).unwrap();
-        soliddraft_app::import::commit(&mut imported.state.doc, &preview, &Default::default()).unwrap();
+        soliddraft_app::import::commit(&mut imported.state.doc, &preview).unwrap();
         imported
     }
 

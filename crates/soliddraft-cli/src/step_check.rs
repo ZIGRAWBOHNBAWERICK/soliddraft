@@ -109,7 +109,7 @@ fn check(log: &Log, file: &Path, out: &Path, hole: bool) -> Result<(), String> {
         None => {
             let preview = window.run(|| Preview::from_source(&state.doc, &name, source, ImportFormat::Step))?;
             log.say("proposed", json!({}));
-            window.run(|| commit_in(&mut state, &preview, &Review::default())).map_err(String::from)?;
+            window.run(|| commit_in(&mut state, &preview)).map_err(String::from)?;
             // What a file holds beside the bodies that opened, as the import report tells it.
             let problems: Vec<_> = state.import_refusals.iter().map(|refusal| refusal.reason.clone()).collect();
             let (solids, surfaces) = held(&state.doc);

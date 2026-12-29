@@ -6,10 +6,9 @@
 
 use std::collections::HashMap;
 
-use catallax_import::tolerant::native::NativeLocation;
+use catallax_import::tolerant::native::{NativeLocation, NativeSurface};
 use catallax_numbers::{Decider, Refusal};
 
-use super::cover::Surfaces;
 use super::*;
 
 /// Past this many triangles no side is halved, and the mesh says how far it strays.
@@ -23,6 +22,48 @@ const INSIDE: [[f64; 3]; 4] = [
     [1.0 / 6.0, 2.0 / 3.0, 1.0 / 6.0],
     [1.0 / 6.0, 1.0 / 6.0, 2.0 / 3.0],
 ];
+
+/// A face's surface: one the file holds, or one read back from a written body.
+pub(crate) enum Surface<'a> {
+    Held(&'a NativeSurface),
+    Read(Box<NativeSurface>),
+}
+
+impl Surface<'_> {
+    fn native(&self) -> &NativeSurface {
+        match self {
+            Self::Held(surface) => surface,
+            Self::Read(surface) => surface,
+        }
+    }
+
+    /// The point of the whole surface nearest `point`. A place near it saves work and keeps the
+    /// parameters on the same turn.
+    fn foot(&self, point: Vec3, near: Option<NativeLocation>, dec: &mut Decider) -> Result<Option<Foot>, Refusal> {
+        match self.native().project([point.x, point.y, point.z], near, dec).map_err(imported::error) {
+            Ok(found) => {
+                let on = Vec3::from(found.sample.point_mm);
+                Ok(on.distance(point).is_finite().then_some(Foot { point: on, at: found.location }))
+            }
+            Err(refusal) if ran_out(&refusal) => Err(refusal),
+            Err(_) => Ok(None),
+        }
+    }
+}
+
+/// Each face's surface by the face's key.
+pub(crate) type Surfaces<'a> = BTreeMap<String, Surface<'a>>;
+
+/// The nearest point of a surface, and where on it that is.
+struct Foot {
+    point: Vec3,
+    at: NativeLocation,
+}
+
+/// Whether a refusal says the allowance ended, and nothing about the geometry.
+fn ran_out(refusal: &Refusal) -> bool {
+    refusal.code.contains("budget") || refusal.code.contains("deadline")
+}
 
 /// Triangles on their faces: the points, and each triangle's corners and face.
 pub(super) struct Fitted {
@@ -346,6 +387,33 @@ impl Net<'_, '_> {
     }
 }
 
+/// The triangles that close the mesh, by index, with the point each corner is once those at the
+/// same position are one. `None` for a mesh that is open or not wound one way: a closed one uses
+/// every edge as often in one direction as in the other, which is once but where two pieces of the
+/// body touch along it.
+fn closing(positions: &[Vec3], triangles: &[[usize; 3]]) -> Option<(Vec<usize>, Vec<usize>)> {
+    // Weld points at the same position, as faces sample their shared edges alike.
+    let mut welded: BTreeMap<[u64; 3], usize> = BTreeMap::new();
+    let ids: Vec<usize> = positions
+        .iter()
+        .map(|p| {
+            let next = welded.len();
+            *welded.entry([p.x, p.y, p.z].map(|v| (v + 0.0).to_bits())).or_insert(next)
+        })
+        .collect();
+    let sides = |triangle: usize| {
+        let [a, b, c] = triangles[triangle].map(|v| ids[v]);
+        [(a, b), (b, c), (c, a)]
+    };
+    let used: Vec<usize> = (0..triangles.len()).filter(|t| sides(*t).iter().all(|(a, b)| a != b)).collect();
+    let mut directed: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for side in used.iter().flat_map(|t| sides(*t)) {
+        *directed.entry(side).or_default() += 1;
+    }
+    let closed = directed.iter().all(|(&(a, b), n)| directed.get(&(b, a)) == Some(n));
+    (closed && !used.is_empty()).then_some((used, ids))
+}
+
 /// The display's triangles brought to within `chord` of `surfaces` where they allow, and
 /// measured there.
 pub(super) fn fit(sample: &Sample, surfaces: &Surfaces<'_>, chord: f64, dec: &mut Decider) -> Result<Fitted, Refusal> {
@@ -353,8 +421,8 @@ pub(super) fn fit(sample: &Sample, surfaces: &Surfaces<'_>, chord: f64, dec: &mu
     let corners: Vec<[usize; 3]> = sample.triangles.iter().map(|t| t.vertices).collect();
     // An open display is written whole.
     let (used, ids) = match closing(&positions, &corners) {
-        Ok(closed) => closed,
-        Err(_) => {
+        Some(closed) => closed,
+        None => {
             let mut welded: BTreeMap<[u64; 3], usize> = BTreeMap::new();
             let ids = positions
                 .iter()
@@ -403,4 +471,21 @@ pub(super) fn fit(sample: &Sample, surfaces: &Surfaces<'_>, chord: f64, dec: &mu
         triangles: net.triangles.iter().map(|(corners, face)| (*corners, net.keys[*face].to_owned())).collect(),
         stray,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_open_or_inconsistently_wound_mesh_does_not_close() {
+        let corners = [[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(Vec3::from);
+        let whole = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
+        assert!(closing(&corners, &whole).is_some());
+        assert!(closing(&corners, &whole[1..]).is_none());
+        let mut flipped = whole;
+        flipped[0].swap(1, 2);
+        assert!(closing(&corners, &flipped).is_none());
+        assert!(closing(&corners, &[whole[0]]).is_none() && closing(&corners, &[]).is_none());
+    }
 }

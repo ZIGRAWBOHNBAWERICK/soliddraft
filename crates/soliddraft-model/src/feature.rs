@@ -5,7 +5,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use soliddraft_kernel_api::{Decision, FilletStyle, Grade, HoleDepth, HoleHead, HoleTip, Plane, Vec3, question_index};
+use soliddraft_kernel_api::{FilletStyle, Grade, HoleDepth, HoleHead, HoleTip, Plane, Vec3};
 use soliddraft_sketch::{P2, Sketch};
 
 use crate::context::ContextFace;
@@ -1238,8 +1238,7 @@ impl Default for GyroidFeature {
     }
 }
 
-/// An imported body: the source file, kept unchanged, and what the user decided about
-/// its proposed repairs. The body is derived from the two and rebuilds from them.
+/// An imported body: the source file, kept unchanged, which the body is read from.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ImportStepFeature {
     /// One source entity key, bound to `sha256`; absent in older single-solid imports.
@@ -1258,10 +1257,10 @@ pub struct ImportStepFeature {
     /// The file bytes, unchanged.
     #[serde(with = "hex_bytes")]
     pub source: Vec<u8>,
-    /// Answers to repair questions, by question id: `accept:<tolerance_mm>:<approver>` or
-    /// `decline`.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub decisions: BTreeMap<String, String>,
+    /// Whether the user asked for the body to be made exact. Without it a body is exact where
+    /// reading it shows that it is.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub prove: bool,
     /// Names this file's faces keep from the file it replaced, by face key in this file.
     /// A face listed here is the verified partner of a face of the earlier file and is
     /// known by that face's name, so every reference to it, in this part or in another
@@ -1295,7 +1294,7 @@ pub struct InheritedName {
 }
 
 impl ImportStepFeature {
-    /// An import of `source`, hashed, with no decisions.
+    /// An import of `source`, hashed.
     pub fn new(source_name: impl Into<String>, source: Vec<u8>) -> ImportStepFeature {
         ImportStepFeature {
             source_solid: None,
@@ -1304,7 +1303,7 @@ impl ImportStepFeature {
             source_bound_names: true,
             sha256: sha256_hex(&source),
             source,
-            decisions: BTreeMap::new(),
+            prove: false,
             face_names: BTreeMap::new(),
             new_ordinals_from: 0,
             pose: None,
@@ -1315,65 +1314,6 @@ impl ImportStepFeature {
     pub fn hash_matches(&self) -> bool {
         self.sha256 == sha256_hex(&self.source)
     }
-
-    /// This import with `question` accepted at `tolerance_mm` by `approver`, replacing any
-    /// earlier answer.
-    pub fn accepted(&self, question: &str, tolerance_mm: &str, approver: &str) -> ImportStepFeature {
-        let mut out = self.clone();
-        out.decisions.insert(question.to_string(), format!("accept:{tolerance_mm}:{approver}"));
-        out
-    }
-
-    /// This import with `question` declined, replacing any earlier answer.
-    pub fn declined(&self, question: &str) -> ImportStepFeature {
-        let mut out = self.clone();
-        out.decisions.insert(question.to_string(), "decline".to_string());
-        out
-    }
-
-    /// This import with the answer to `question` removed, so it is asked again.
-    pub fn unanswered(&self, question: &str) -> ImportStepFeature {
-        let mut out = self.clone();
-        out.decisions.remove(question);
-        out
-    }
-
-    /// The saved answers as the kernel reads them, or why one cannot be read. A question
-    /// must name a gap of this source, a tolerance must be a plain decimal, and an
-    /// acceptance needs an approver.
-    pub fn kernel_decisions(&self) -> Result<Vec<Decision>, String> {
-        let mut out = Vec::new();
-        for (question, answer) in &self.decisions {
-            let Some(index) = question_index(&self.sha256, question) else {
-                return Err(format!("{question} is not a question about this file"));
-            };
-            let id = format!("g{index}");
-            if answer == "decline" {
-                out.push(Decision::Decline { id });
-                continue;
-            }
-            let Some((tol, approver)) = answer.strip_prefix("accept:").and_then(|a| a.split_once(':')) else {
-                return Err(format!("{question} has an unreadable answer {answer:?}"));
-            };
-            if !is_decimal(tol) {
-                return Err(format!("{question} has an unreadable answer {answer:?}"));
-            }
-            if approver.is_empty() {
-                return Err(format!("{question} is accepted without an approver"));
-            }
-            out.push(Decision::Accept { id, tolerance_mm: tol.to_string(), approver: approver.to_string() });
-        }
-        Ok(out)
-    }
-}
-
-/// True for a plain non-negative decimal such as `0.02`.
-fn is_decimal(text: &str) -> bool {
-    let (whole, frac) = text.split_once('.').unwrap_or((text, "0"));
-    !whole.is_empty()
-        && !frac.is_empty()
-        && whole.bytes().all(|b| b.is_ascii_digit())
-        && frac.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// The sha256 of `bytes`, in lowercase hex.

@@ -161,15 +161,8 @@ fn body(doc: &model::Document, key: u32, id: BodyId, field: bool, interrupt: &In
     let (mut surfaces, mut curves) = (BTreeMap::new(), BTreeMap::new());
     topology.faces.iter().for_each(|f| *surfaces.entry(f.surface).or_insert(0) += 1);
     topology.edges.iter().for_each(|e| *curves.entry(e.curve).or_insert(0) += 1);
-    let (mass, work) = soliddraft_kernel_catallax::with_request_allowance(crate::measure::MASS_WORK_LIMIT, || {
-        kernel.mass_properties(id)
-    });
+    let mass = kernel.mass_properties(id).map_err(|error| crate::measure::mass::refusal(&error.to_string()));
     stopped(interrupt)?;
-    let mass = if work.exhausted {
-        Err("Its volume and area take too long to calculate.".into())
-    } else {
-        mass.map_err(|error| crate::measure::mass::refusal(&error.to_string()))
-    };
     Ok(BodyReport {
         solid: matches!(kernel.body_kind(id), Ok(BodyKind::Solid)),
         field,

@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use soliddraft_app::app::{Automation, SolidDraftApp};
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::assembly::AssemblyAction;
-use soliddraft_app::import::{Preview, Review, commit};
+use soliddraft_app::import::{Preview, commit};
 use soliddraft_app::screws::{ScrewAction, panel};
 use soliddraft_app::script;
 use soliddraft_app::state::{AppAction, AppState};
@@ -506,7 +506,7 @@ fn imported_parts_that_are_not_exact_take_screws() {
     for (name, source) in files {
         tool(&mut state, "new_part", json!({}));
         let preview = Preview::from_bytes(&state.doc, name, source.into_bytes()).unwrap();
-        commit(&mut state.doc, &preview, &Review::default()).unwrap();
+        commit(&mut state.doc, &preview).unwrap();
         let body = state.doc.display_body().unwrap();
         assert_ne!(state.doc.kernel().body_accuracy(body).unwrap(), soliddraft_kernel_api::BodyAccuracy::Exact);
         tool(&mut state, "save", json!({ "path": folder.join(name) }));

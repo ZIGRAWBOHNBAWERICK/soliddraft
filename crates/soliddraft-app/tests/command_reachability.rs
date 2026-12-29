@@ -197,7 +197,35 @@ fn part_contexts(pending: &mut BTreeSet<&str>) {
     find_and_dispatch(&mut state, pending);
 }
 
+/// A block with its four top edges rounded, as a STEP file: it opens as a solid at once, and
+/// proving it exact takes longer than that.
+pub(crate) fn rounded_block() -> Vec<u8> {
+    let mut state = AppState::new(soliddraft_app::startup::new_document());
+    let block = json!({"shape":"rectangle","center":[17.5,12.5,0],"width":35,"height":25});
+    tool(&mut state, "sketch", json!({"plane":"top","shapes":[block]}));
+    tool(&mut state, "extrude", json!({"sketch":"Sketch1","depth":25,"flip":false}));
+    let doc = &state.doc;
+    let edges = doc.kernel().topology(doc.display_body().unwrap()).unwrap().edges;
+    let top = edges.iter().filter(|edge| edge.bbox.min.z > 24.9);
+    let names = top.map(|edge| {
+        let named = doc.named_edge(edge.id).unwrap();
+        format!("{} · {}", doc.feature(named.feature).unwrap().name, named.label)
+    });
+    let names: Vec<_> = names.collect();
+    assert_eq!(names.len(), 4);
+    tool(&mut state, "fillet", json!({"edges":names,"radius":2}));
+    state.doc.model().export(soliddraft_exchange::Format::Step).unwrap().bytes
+}
+
 fn file_contexts(dir: &std::path::Path, pending: &mut BTreeSet<&str>) {
+    let source = dir.join("rounded.step");
+    std::fs::write(&source, rounded_block()).unwrap();
+    let mut state = AppState::new(soliddraft_app::startup::new_document());
+    let preview = tool(&mut state, "preview_import", json!({"path":source}));
+    tool(&mut state, "import_step", json!({"path":source,"preview_token":preview["token"]}));
+    state.doc.selection = Some(Selection::Feature(state.doc.features[0].id));
+    find_and_dispatch(&mut state, pending);
+
     let mut state = AppState::new(soliddraft_app::startup::new_document());
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/fixtures/import");
     let source = fixtures.join("block-closed.step");

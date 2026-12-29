@@ -311,8 +311,13 @@ fn p13_delete_round_removes_its_whole_chain() {
         let top = source.edges(|e| e.curve == CurveKind::Line && near(e.bbox.min.z, 25.0) && near(e.bbox.max.z, 25.0));
         source.command("Round the top edges", round(top, 2.0, FilletStyle::Circular));
     });
+    part.tool("make_exact", json!({"feature":"Import1"}));
     let body = part.doc().display_body().expect("the rounded top reopens");
-    assert_eq!(part.doc().kernel().body_accuracy(body).unwrap(), BodyAccuracy::Exact, "it reopens exactly");
+    assert_eq!(
+        part.doc().kernel().body_accuracy(body).unwrap(),
+        BodyAccuracy::Exact,
+        "it is exact once that is asked for"
+    );
     let rounds = part.topology().faces.iter().filter(|f| f.surface == SurfaceKind::Cylinder).count();
     assert_eq!(rounds, 4);
     let round = part.topology().faces.into_iter().find(|f| f.surface == SurfaceKind::Cylinder).expect("a round");
@@ -420,7 +425,7 @@ fn p13_a_face_moves_past_what_stands_on_it() {
     let (wall, _) = part.pick("+X wall", |f| f.normal.is_some_and(|n| n.x > 0.99));
     part.command("The wall out", direct(wall, DirectFaceOperation::Offset { distance: 1.0 }));
     assert!((part.volume() - 7140.0).abs() < 1e-3, "{}", part.volume());
-    part.finished("P13 past a boss", &kept, false);
+    part.finished("P13 past a boss", &kept, true);
 }
 
 #[test]

@@ -3,7 +3,7 @@
 use catallax_import::tolerant::ToleranceOptions;
 use catallax_import::tolerant::admission::NativeStage;
 use catallax_import::tolerant::healing::HealingChange;
-use catallax_import::tolerant::opened::{self, BodyView, OpenedStep};
+use catallax_import::tolerant::opened::{self, BodyView, OpenedStep, Tier};
 
 use super::*;
 
@@ -15,8 +15,13 @@ const WIDEST_GAP_MM: &str = "0.1";
 
 /// Whether a body of a read is as its file states it, known exactly.
 fn exact(opened: &OpenedStep, index: usize) -> bool {
+    let body = &opened.bodies()[index];
+    // The exact build takes the file at its word. A closed shell that the file does not call a
+    // solid is one only as it was read.
+    let as_declared = body.tier() == Tier::SurfaceBody || opened.source().bodies()[index].declared_solid();
     matches!(opened.body(index), Some(BodyView::Certified { .. }))
-        && (!opened.bodies()[index].approximate() || as_written(opened, index))
+        && as_declared
+        && (!body.approximate() || as_written(opened, index))
 }
 
 /// Whether opening a body left it where its file has it. Faces a file writes on the same edge
@@ -272,15 +277,6 @@ impl CatallaxKernel {
             let mut proven = opened.clone();
             if !exact(opened, index) {
                 if !wanted {
-                    let body = &opened.bodies()[index];
-                    eprintln!(
-                        "ZZ {} left {} {:?} changes {:?} why {:?}",
-                        request.name,
-                        body.proof_left(),
-                        body.tier(),
-                        body.changes(),
-                        body.checked_refusal()
-                    );
                     return Ok(None);
                 }
                 let mut own = OpenedStep::clone(opened);
@@ -400,7 +396,6 @@ impl CatallaxKernel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use catallax_import::tolerant::opened::Tier;
     use soliddraft_kernel_api::{BodyAccuracy, Kernel, StepOptions};
 
     const CLOSED: &str = include_str!("../../../../ci/fixtures/import/block-closed.step");
@@ -422,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn a_healed_body_beside_a_tolerant_one_is_exact_where_nothing_moved() {
+    fn healed_checked_storage_beside_a_tolerant_body_stays_tolerant() {
         let source: &[u8] = include_bytes!("../../../../ci/fixtures/import/healed-and-tolerant.step");
         let kernel = CatallaxKernel::new();
         let opened = kernel.opened_step(source).unwrap();
@@ -445,13 +440,14 @@ mod tests {
         };
         let imported = kernel.import_step(&OpTag::new("healed"), &request).unwrap();
         let body = imported.bodies[0].result.body;
-        assert_eq!(kernel.body_accuracy(body).unwrap(), BodyAccuracy::Exact);
-        assert!(imported.record.derivative.is_none() && imported.record.tolerant.is_none());
+        assert_eq!(kernel.body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
+        assert!(imported.record.derivative.is_none());
         assert_eq!(kernel.topology(body).unwrap().faces.len(), 6);
         assert!(!kernel.tessellate(body, &Default::default()).unwrap().indices.is_empty());
         assert!((kernel.mass_properties(body).unwrap().volume - 10004.0).abs() < 0.001);
         let exported = kernel.export_step(body, &StepOptions::default()).unwrap();
-        assert!(!exported.report.tolerant && exported.report.within_tolerance);
+        assert!(exported.report.tolerant);
+        assert!(!exported.report.within_tolerance);
         let replay = kernel
             .import_step(&OpTag::new("healed_replay"), &ImportStepRequest { was_exact: Some(false), ..request })
             .unwrap();

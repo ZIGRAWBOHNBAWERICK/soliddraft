@@ -307,7 +307,7 @@ fn release_mcp_scenario_imports_two_bodies_undoes_and_previews_the_next_file() {
     assert!(doc.features.is_empty());
 }
 
-fn saved_stock_with_body_counter(next: u32) -> Vec<u8> {
+pub(crate) fn saved_stock_with_body_counter(next: u32) -> Vec<u8> {
     let stock = ribbon::plate();
     let mut truth: serde_json::Value = serde_json::from_str(&stock.model().part_json()).unwrap();
     truth["format"] = "soliddraft-part/3".into();

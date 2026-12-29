@@ -259,6 +259,7 @@ impl SolidDraftApp {
                             Some(at) => drop(m.sources.remove(at)),
                             None => m.sources.push(feature),
                         }
+                        m.keep_original |= !m.sources.is_empty();
                     }
                     return;
                 }

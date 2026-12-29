@@ -1993,7 +1993,9 @@ pub(crate) fn render(
             set_source(source, plane, offset);
         }
         (EditorParams::Mirror(p), Key::MirrorSource) => {
-            properties::mirror_source(ui, &mut p.sources, &context.mirror_choices)
+            properties::mirror_source(ui, &mut p.sources, &context.mirror_choices);
+            // A mirrored feature is added beside its original.
+            p.keep_original |= !p.sources.is_empty();
         }
         (EditorParams::Mirror(p), Key::PlaneSource) => {
             properties::plane_combo(ui, "mirror_plane", &mut p.plane, &context.planes)

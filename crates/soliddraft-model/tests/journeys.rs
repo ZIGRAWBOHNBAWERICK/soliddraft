@@ -959,7 +959,7 @@ fn drilled(d: &mut Document, at: (f64, f64), diameter: f64) -> FeatureId {
 /// A mirror in the Right plane, moved `offset` along X.
 fn reflect(d: &mut Document, offset: f64, sources: &[FeatureId]) -> FeatureId {
     let plane = PlaneRef::Datum { datum: DatumPlane::Right, offset };
-    add(d, FeatureKind::Mirror(MirrorFeature { plane, keep_original: true, sources: sources.to_vec() }))
+    try_add(d, FeatureKind::Mirror(MirrorFeature { plane, keep_original: true, sources: sources.to_vec() }))
 }
 
 #[test]

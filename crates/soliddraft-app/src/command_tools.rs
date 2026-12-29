@@ -1629,15 +1629,17 @@ pub fn mirror_params() -> Vec<(&'static str, Value)> {
     vec![
         ("plane", string("`top`, `front`, `right`, a reusable plane name, or a planar face's name")),
         ("keep_original", boolean("true unites the reflection with the original")),
-        ("features", optional(mirror_features_param())),
+        ("features", optional(mirror_features_param("does the same"))),
     ]
 }
 
-fn mirror_features_param() -> Value {
+fn mirror_features_param(left_out: &str) -> Value {
     array(
         string("A feature's tree name, such as Hole1"),
-        "Bosses, cuts, holes, chamfers or rounds to mirror, which needs keep_original true; empty or left out \
-         mirrors the whole body",
+        &format!(
+            "Bosses, cuts, holes, chamfers or rounds to mirror, which needs keep_original true; empty mirrors the \
+             whole body, left out {left_out}"
+        ),
     )
 }
 
@@ -1917,7 +1919,7 @@ pub fn edit_mirror_params() -> Vec<(&'static str, Value)> {
     vec![
         feature_param(),
         ("keep_original", boolean("true unites the reflection with the original")),
-        ("features", optional(mirror_features_param())),
+        ("features", optional(mirror_features_param("keeps the mirror's choice"))),
     ]
 }
 
@@ -2911,8 +2913,9 @@ impl Line {
                 let mirror = soliddraft_model::MirrorFeature {
                     plane: plane_ref(doc, plane)?,
                     keep_original: *keep_original,
-                    sources: mirror_sources(doc, features, *keep_original)?,
+                    sources: mirror_sources(doc, features)?,
                 };
+                added_beside(&mirror)?;
                 run.apply(doc, Command::AddFeature(FeatureKind::Mirror(mirror)))?;
             }
             Line::Slot { plane, start, end, width, kind, depth, radius, flip } => {
@@ -3346,8 +3349,9 @@ impl Line {
                 };
                 m.keep_original = *keep_original;
                 if let Some(features) = features {
-                    m.sources = mirror_sources(doc, features, *keep_original)?;
+                    m.sources = mirror_sources(doc, features)?;
                 }
+                added_beside(&m)?;
                 run.apply(doc, Command::EditFeature { id, kind: FeatureKind::Mirror(m) })?;
             }
             Line::EditShell { feature, thickness } => {
@@ -5561,14 +5565,15 @@ fn chamfer_size(distance: f64, other: Option<f64>) -> String {
     }
 }
 
-fn mirror_sources(
-    doc: &Document,
-    features: &[String],
-    keep_original: bool,
-) -> Result<Vec<soliddraft_model::FeatureId>, String> {
-    if !features.is_empty() && !keep_original {
-        return Err("A mirrored feature is added beside its original, so give keep_original true".into());
+/// A mirrored feature stays beside its original, unlike a body, which can be moved across.
+fn added_beside(mirror: &soliddraft_model::MirrorFeature) -> Result<(), String> {
+    if mirror.sources.is_empty() || mirror.keep_original {
+        return Ok(());
     }
+    Err("A mirrored feature is added beside its original, so give keep_original true".into())
+}
+
+fn mirror_sources(doc: &Document, features: &[String]) -> Result<Vec<soliddraft_model::FeatureId>, String> {
     let source = |name: &String| {
         let id = feature_by_name(doc, name)?;
         if !doc.feature(id).is_some_and(|f| f.kind.to_model().can_mirror_feature()) {

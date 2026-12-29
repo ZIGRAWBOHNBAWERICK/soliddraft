@@ -660,68 +660,18 @@ mod tests {
         assert!((here - 0.002).abs() < 1e-8, "{here}");
     }
 
-    /// The seam of the bore is written as a spline that is straight and runs unevenly, so at one
-    /// parameter it is up to `apart` mm from its trace. It is on the bore all the same.
-    fn uneven(apart: f64) -> String {
-        let block = include_str!("../../../soliddraft-app/tests/data/bored-block.step");
-        let middle = 3.0 + 2.0 * apart;
-        let spline = format!(
-            "#96=B_SPLINE_CURVE_WITH_KNOTS('',2,(#301,#302,#303),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.);\n\
-             #301=CARTESIAN_POINT('',(3.,0.,0.));\n\
-             #302=CARTESIAN_POINT('',(3.,0.,{middle:?}));\n\
-             #303=CARTESIAN_POINT('',(3.,0.,6.));\n"
-        );
-        let text = block.replacen("#96=LINE('',#95,#94);\n", &spline, 1);
-        assert_ne!(text, block);
-        text
-    }
-
     /// Catallax records how far an edge is from its trace on a face at the same parameter. Where
-    /// the two run at different speeds both can be on the face, and that is no gap.
+    /// the round of the plate's edge runs out into its rounded corner, the two run at different
+    /// speeds. Both are on the face, and that is no gap.
     #[test]
     fn an_edge_that_runs_unevenly_along_its_face_has_no_gap() {
-        let opened = super::super::cover::tests::open(&uneven(0.0025));
+        let plate = include_str!("../../../soliddraft-app/tests/data/round-into-corner.step");
+        let opened = super::super::cover::tests::open(plate);
         let recorded = opened.measured_by_catallax().unwrap();
         let most = recorded.iter().filter_map(|own| own.gap).fold(0.0, f64::max);
-        assert!(most > 0.002, "nothing is recorded as wide, so this proves nothing: {most}");
+        assert!(most > 5e-5, "nothing is recorded as wide, so this proves nothing: {most}");
         opened.measure_gaps().unwrap();
         let gaps = opened.edge_gaps().unwrap();
-        assert!(gaps.iter().all(|own| own.gap_mm.is_some_and(|gap| gap < 1e-6)), "{gaps:?}");
-    }
-
-    /// Temporary: which of these the engine reads as uneven.
-    #[test]
-    fn zz_uneven() {
-        let files = [
-            ("small", include_str!("../../../soliddraft-app/tests/data/zz-small.step")),
-            ("angle", include_str!("../../../soliddraft-app/tests/data/zz-angle.step")),
-            ("near", include_str!("../../../soliddraft-app/tests/data/zz-near.step")),
-            ("large", include_str!("../../../soliddraft-app/tests/data/zz-large.step")),
-        ];
-        for (name, text) in files {
-            for route in [None, Some(ImportRoute::Tolerant)] {
-                let open = || super::super::cover::tests::open_by(route, text);
-                let Ok(opened) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(open)) else {
-                    eprintln!("ZZ {name} {route:?}: exact, or does not open");
-                    continue;
-                };
-                let kind = match &opened.geometry {
-                    Geometry::Opened(own) => match own.file.body(own.bodies[0]) {
-                        Some(BodyView::Certified { .. }) => "certified",
-                        Some(BodyView::Numerical(_)) => "numerical",
-                        Some(BodyView::Tolerant { .. }) => "tolerant",
-                        _ => "surfaces",
-                    },
-                    _ => "made",
-                };
-                let recorded = opened.measured_by_catallax();
-                let most = recorded.iter().flatten().filter_map(|own| own.gap).fold(0.0, f64::max);
-                let wide = recorded.iter().flatten().filter(|own| own.bound).count();
-                let here = opened.measured_here(None).map(|r| r.iter().filter_map(|own| own.gap).fold(0.0, f64::max));
-                let _ = opened.measure_gaps();
-                let fit = opened.fit().map(|fit| (fit.gap_mm, fit.unmeasured));
-                eprintln!("ZZ {name} {route:?}: {kind}, recorded {most:.3e}, {wide} wide, here {here:?}, told {fit:?}");
-            }
-        }
+        assert!(gaps.iter().all(|own| own.gap_mm.is_some_and(|gap| gap < 1e-8)), "{gaps:?}");
     }
 }

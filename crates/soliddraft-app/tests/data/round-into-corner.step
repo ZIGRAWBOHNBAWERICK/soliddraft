@@ -1,7 +1,7 @@
 ISO-10303-21;
 HEADER;
-FILE_DESCRIPTION(('A bored block with one corner 0.003 mm off its faces'),'2;1');
-FILE_NAME('bored-block.step','2026-12-24T00:00:00',(''),(''),'SolidDraft test','SolidDraft test','');
+FILE_DESCRIPTION(('A plate whose rounded edge runs out into its rounded corner'),'2;1');
+FILE_NAME('round-into-corner.step','2026-12-24T00:00:00',(''),(''),'SolidDraft test','SolidDraft test','');
 FILE_SCHEMA(('AUTOMOTIVE_DESIGN { 1 0 10303 214 1 1 1 1 }'));
 ENDSEC;
 DATA;

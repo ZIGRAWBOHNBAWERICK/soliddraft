@@ -653,10 +653,6 @@ pub(super) mod tests {
     }
 
     pub(in crate::approximate) fn open(step: &str) -> Arc<Approximate> {
-        open_by(None, step)
-    }
-
-    pub(in crate::approximate) fn open_by(route: Option<ImportRoute>, step: &str) -> Arc<Approximate> {
         let kernel = crate::CatallaxKernel::new();
         let sha256 = catallax_import::sha256_hex(step.as_bytes());
         let options = Default::default();
@@ -667,7 +663,7 @@ pub(super) mod tests {
             sha256: &sha256,
             options: &options,
             decisions: &[],
-            route,
+            route: None,
             was_exact: false,
             numbering: None,
             pose: None,

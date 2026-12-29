@@ -4248,17 +4248,24 @@ impl Document {
     fn own_body(&self, commands: &[model::Command]) -> Option<Vec<model::Command>> {
         let features = self.model.features();
         let solid = |body: u32, from: &[model::Feature]| from.iter().any(|f| f.body == body && makes_solid(&f.kind));
-        match commands {
-            [model::Command::AddFeatureInBody { body, kind, via_assistant, position }]
-                if matches!(kind, model::FeatureKind::Form(_)) && solid(*body, features) =>
-            {
-                Some(vec![model::Command::AddFeatureInBody {
-                    body: self.model.next_body(),
-                    kind: kind.clone(),
-                    via_assistant: *via_assistant,
-                    position: *position,
-                }])
+        // The part's first body is numbered 0, and a feature added to it names no body.
+        let added = match commands {
+            [model::Command::AddFeature { kind, via_assistant, position, .. }] => {
+                Some((0, kind, *via_assistant, *position))
             }
+            [model::Command::AddFeatureInBody { body, kind, via_assistant, position }] => {
+                Some((*body, kind, *via_assistant, *position))
+            }
+            _ => None,
+        };
+        if let Some((body, kind, via_assistant, position)) = added {
+            let shape = matches!(kind, model::FeatureKind::Form(_)) && solid(body, features);
+            return shape.then(|| {
+                let (body, kind) = (self.model.next_body(), kind.clone());
+                vec![model::Command::AddFeatureInBody { body, kind, via_assistant, position }]
+            });
+        }
+        match commands {
             [edit @ model::Command::EditFeature { id, kind: model::FeatureKind::Form(_) }] => {
                 let index = self.model.index_of(*id)?;
                 let body = features[index].body;

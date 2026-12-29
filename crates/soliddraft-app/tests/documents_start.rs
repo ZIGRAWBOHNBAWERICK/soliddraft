@@ -18,7 +18,7 @@ use soliddraft_app::document::{Command, Document, ExtrudeParams, PlaneKind, Prof
 use soliddraft_app::drawing::DrawingAction;
 use soliddraft_app::file;
 use soliddraft_app::state::AppAction;
-use soliddraft_assembly::{AssemblyDocument, KernelSource, OccurrenceIndex, OccurrencePath, Placement};
+use soliddraft_assembly::{AssemblyDocument, KernelSource, OccurrenceIndex, Placement};
 use soliddraft_document::{AutosavePolicy, DocKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -322,8 +322,7 @@ fn killed_app_holds_an_assembly_until_it_is_killed() {
     generators.panel.open = true;
     soliddraft_app::generators::place(&mut app.state_mut().state);
     ribbon::until(&mut app, "the washer", |app| session(app).components().len() == 1);
-    let washer = placed(&app, 0);
-    assembly(&mut app, AssemblyAction::Place(washer, Placement::translation(MOVED)));
+    move_first(&mut app);
     std::thread::sleep(Duration::from_secs(1));
     loop {
         app.run_steps(3);
@@ -349,9 +348,12 @@ fn session(app: &App) -> &AssemblySession {
     app.state().state.assembly.session.as_ref().expect("an assembly is open")
 }
 
-fn placed(app: &App, index: usize) -> OccurrencePath {
-    let session = session(app);
-    session.doc.table().path(session.components()[index])
+/// Moves the first part, which an assembly holds where it was placed until it is floated.
+fn move_first(app: &mut App) {
+    let first = session(app).doc.table().path(session(app).components()[0]);
+    assembly(app, AssemblyAction::SetFixed(Some(first.clone()), false));
+    assembly(app, AssemblyAction::Place(first, Placement::translation(MOVED)));
+    assert_eq!(session(app).doc.table().local(session(app).components()[0]).translation, MOVED);
 }
 
 /// The volume of the solid the component is built from, at the revision the assembly pins.
@@ -508,8 +510,7 @@ fn what_a_saved_assembly_was_changed_to_comes_back_over_its_file() {
     let root = case.path("moved");
     crashed(&root, |app| {
         set_up(app);
-        let plate = placed(app, 0);
-        assembly(app, AssemblyAction::Place(plate, Placement::translation(MOVED)));
+        move_first(app);
     });
     assert_eq!(kept(&root), [], "its part is in its own file");
     let app = restore_assembly(&root);

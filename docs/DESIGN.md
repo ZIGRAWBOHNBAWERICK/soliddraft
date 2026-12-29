@@ -96,7 +96,7 @@ through `form_bar::plan`). A value is called by the words of its panel, such as 
 or Distance (`Parameter::words`); its name in formulas is in the tooltip. The sheet never contains the only
 way to finish the operation. Short forms such as Extrude and Fillet need no sheet.
 Extrude and Cut carry Draft as a tick box with its angle and Outward, as SOLIDWORKS
-does; it builds as a draft linked to the extrusion, shown as one tree row. A form
+does; it is part of the one feature. A form
 whose OK the kernel refuses stays open, adds nothing to the tree and says why in its
 message: at the top of the panel for a feature, under the number box for a mate.
 

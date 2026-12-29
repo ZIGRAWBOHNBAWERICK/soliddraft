@@ -691,11 +691,8 @@ fn extrude_previews_its_depth_arrow_and_takes_a_draft_option() {
         rebuilt(app);
         assert!(app.state().state.editor.is_none(), "{:?}", app.state().state.note.as_ref().map(|n| &n.text));
         let doc = &app.state().state.doc;
-        let extrude = doc.features.iter().find(|f| f.kind.noun() == "extrude").expect("the extrusion").id;
-        let draft = doc.linked_draft(extrude).expect("the extrusion carries its draft");
-        let name = doc.feature(draft).unwrap().name.clone();
+        assert!(doc.features.iter().all(|f| f.kind.noun() != "draft"), "the draft is part of the extrusion");
         ribbon::open_tree(app);
-        assert!(app.query_all_by_label(&name).next().is_none(), "the draft has no row of its own");
         assert!(shows_with(app, "draft"), "the extrusion's row says it is drafted");
         case.frame(app, "4-extrude-draft-built");
     });

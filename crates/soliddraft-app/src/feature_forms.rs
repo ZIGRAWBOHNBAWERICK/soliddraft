@@ -991,59 +991,37 @@ pub fn set_section(params: &mut EditorParams, group: &str, on: bool) {
     }
 }
 
-/// Why the Draft box is greyed while the extrusion goes both ways.
-const ONE_WAY_DRAFT: &str = "A draft works in one direction, so use a sharp taper or turn Direction 2 off.";
-
-/// The Draft option beside the other choices. A draft of a thin wall, or of both
-/// directions, cannot be made: the box is greyed and says what to do instead. A sharp taper
-/// works in both directions.
+/// The Draft option beside the sharp taper, which is the other way to slope the sides: one
+/// box shows while the other is on. A thin wall takes neither.
 fn draft_with(
     ui: &mut egui::Ui,
     key: Key,
     draft: &mut Option<crate::document::ExtrudeDraft>,
     choices: &mut crate::document::ExtrudeChoices,
 ) {
-    if key == Key::TaperOn && draft.is_none() && choices.thin.is_none() {
+    if key != Key::TaperOn {
+        if choices.thin.is_none() {
+            draft_option(ui, key, draft);
+        }
+        return;
+    }
+    if choices.taper.is_some() {
+        sharp_taper(ui, choices);
+    } else if choices.thin.is_some() {
+        *draft = None;
+        ui.add_enabled_ui(false, |ui| {
+            crate::look::tick(ui, &mut false, "Draft");
+        })
+        .response
+        .on_disabled_hover_text("A thin feature cannot take a draft, so turn one of them off.");
+    } else if draft.is_some() {
+        draft_option(ui, key, draft);
+    } else {
         // Keep the alternatives on one row so the wall thickness field stays in reach.
         ui.horizontal(|ui| {
-            if choices.taper.is_none() {
-                if choices.direction2.is_some() {
-                    ui.add_enabled_ui(false, |ui| {
-                        crate::look::tick(ui, &mut false, "Draft");
-                    })
-                    .response
-                    .on_disabled_hover_text(ONE_WAY_DRAFT);
-                } else {
-                    draft_option(ui, key, draft);
-                }
-            }
+            draft_option(ui, key, draft);
             sharp_taper(ui, choices);
         });
-        return;
-    }
-    if key == Key::TaperOn && choices.taper.is_some() {
-        sharp_taper(ui, choices);
-        return;
-    }
-    let why = if choices.direction2.is_some() {
-        Some(ONE_WAY_DRAFT)
-    } else if choices.thin.is_some() {
-        Some("A thin feature cannot take a draft, so turn one of them off.")
-    } else {
-        None
-    };
-    match why {
-        None => draft_option(ui, key, draft),
-        Some(why) => {
-            if key == Key::TaperOn {
-                *draft = None;
-                ui.add_enabled_ui(false, |ui| {
-                    crate::look::tick(ui, &mut false, "Draft");
-                })
-                .response
-                .on_disabled_hover_text(why);
-            }
-        }
     }
 }
 

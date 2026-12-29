@@ -204,7 +204,6 @@ fn drafts_build_edit_and_keep_later_references() {
             pull: None,
             angle: 3.0,
             reverse: false,
-            of: None,
         }),
     );
     all_ok(&d);
@@ -238,7 +237,6 @@ fn a_draft_pulls_along_its_neutral_normal_unless_it_names_an_axis_edge_or_face()
         pull: None,
         angle: 3.0,
         reverse: false,
-        of: None,
     };
     let draft = add(&mut d, FeatureKind::Draft(base.clone()));
     all_ok(&d);

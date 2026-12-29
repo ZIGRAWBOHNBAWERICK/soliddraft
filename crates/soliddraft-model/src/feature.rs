@@ -673,6 +673,10 @@ pub struct ExtrudeOptions {
     /// Sharp taper in degrees. Positive narrows the material away from the sketch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taper: Option<f64>,
+    /// Slopes the side faces by this many degrees from where the extrusion starts, before it
+    /// joins or cuts the part. Positive narrows the shape as it goes, in either direction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub draft: Option<f64>,
     /// Where the extrusion starts. None starts on the sketch plane.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<ExtrudeStart>,
@@ -1001,10 +1005,6 @@ pub struct DraftFeature {
     /// Pull against the chosen direction instead of along it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub reverse: bool,
-    /// The extrusion or cut whose Draft option this draft is. The interface shows the
-    /// two as one feature, and edits, suppresses and deletes them together.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub of: Option<FeatureId>,
 }
 
 /// Where a draft reads its pull direction from.

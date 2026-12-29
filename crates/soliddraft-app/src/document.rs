@@ -425,6 +425,7 @@ impl ExtrudeChoices {
             from: self.from.to_model()?,
             direction2,
             taper: self.taper,
+            draft: None,
             thin: self.thin,
             contours: self.contours.clone(),
         })
@@ -437,6 +438,7 @@ impl ExtrudeChoices {
             from: self.from.to_model().ok().flatten(),
             direction2: self.direction2.as_ref().map(|d| d.end.to_model(d.depth)),
             taper: self.taper,
+            draft: None,
             thin: self.thin,
             contours: self.contours.clone(),
         }
@@ -1117,7 +1119,6 @@ impl DraftParams {
             pull: self.pull.clone(),
             angle: self.angle,
             reverse: self.reverse,
-            of: None,
         }
     }
 
@@ -1135,18 +1136,25 @@ impl DraftParams {
     }
 }
 
-/// Whether a draft angle below zero tapers an extrusion's sides inward, towards its
-/// profile's inside, as it grows. Pinned by `the_draft_option_tapers_inward_or_outward`.
-const DRAFT_INWARD_NEGATIVE: bool = false;
-
 /// The Draft option of an extrusion or cut, as SOLIDWORKS offers it in the extrude form:
 /// the side faces taper by `angle` degrees from where it starts, inward unless
-/// `outward`. It is built as a draft feature linked to the extrusion.
+/// `outward`. Direction 2 tapers from the same start, the other way.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExtrudeDraft {
     pub angle: f64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub outward: bool,
+}
+
+impl ExtrudeDraft {
+    /// As the model has it: above zero narrows the sides as they go.
+    pub(crate) fn signed(self) -> f64 {
+        if self.outward { -self.angle } else { self.angle }
+    }
+
+    fn of(signed: f64) -> Self {
+        ExtrudeDraft { angle: signed.abs(), outward: signed < 0.0 }
+    }
 }
 
 impl Default for ExtrudeDraft {
@@ -1330,7 +1338,10 @@ impl FeatureKind {
                 operation: model::ExtrudeOp::Boss,
                 end: p.end.to_model(p.depth),
                 reverse: p.flip,
-                options: p.choices.to_model_lenient(),
+                options: model::ExtrudeOptions {
+                    draft: p.draft.map(ExtrudeDraft::signed),
+                    ..p.choices.to_model_lenient()
+                },
             }),
             FeatureKind::Cut(p) => model::FeatureKind::Extrude(model::ExtrudeFeature {
                 profile: model::ProfileSource::Sketch { feature: model_id(p.sketch) },
@@ -1338,7 +1349,10 @@ impl FeatureKind {
                 end: p.end().to_model(p.depth),
                 // The model sweeps along the sketch normal; a cut goes into the face.
                 reverse: !p.flip,
-                options: p.choices.to_model_lenient(),
+                options: model::ExtrudeOptions {
+                    draft: p.draft.map(ExtrudeDraft::signed),
+                    ..p.choices.to_model_lenient()
+                },
             }),
             FeatureKind::Fillet(p) => model::FeatureKind::Fillet(p.blend()),
             FeatureKind::Chamfer(p) => model::FeatureKind::Chamfer(p.blend()),
@@ -1419,7 +1433,7 @@ impl FeatureKind {
                             through_all: false,
                             flip: !e.reverse,
                             up_to: None,
-                            draft: None,
+                            draft: e.options.draft.map(ExtrudeDraft::of),
                             choices: ExtrudeChoices::from_model(&e.options),
                         };
                         cut.set_end(end);
@@ -1431,6 +1445,7 @@ impl FeatureKind {
                             depth,
                             flip: e.reverse,
                             end,
+                            draft: e.options.draft.map(ExtrudeDraft::of),
                             choices: ExtrudeChoices::from_model(&e.options),
                             ..Default::default()
                         })
@@ -1443,7 +1458,7 @@ impl FeatureKind {
                             depth,
                             flip: e.reverse,
                             end,
-                            draft: None,
+                            draft: e.options.draft.map(ExtrudeDraft::of),
                             merge: true,
                             choices: ExtrudeChoices::from_model(&e.options),
                         })
@@ -3664,10 +3679,10 @@ impl Document {
     /// proof the drag and the typed value use.
     pub fn edits_scalar(&self, command: &Command) -> bool {
         match command {
-            // A Draft option rebuilds as a second feature, so it takes the plain path.
-            Command::EditExtrude { id, params } => params.draft.is_none() && self.linked_draft(*id).is_none(),
-            Command::EditCut { id, params } => params.draft.is_none() && self.linked_draft(*id).is_none(),
-            Command::EditFillet { .. } | Command::EditChamfer { .. } => true,
+            Command::EditExtrude { .. }
+            | Command::EditCut { .. }
+            | Command::EditFillet { .. }
+            | Command::EditChamfer { .. } => true,
             Command::EditFeature { kind, .. } => crate::drag::Dimension::of(kind).is_some(),
             _ => false,
         }
@@ -4136,8 +4151,8 @@ impl Document {
             let staged = if !deferred && !self.unbuilt && (rounding || form.is_some()) {
                 let mut fork = self.model.fork();
                 let done = fork.execute(batch.clone()).map_err(|e| refused(&fork, e))?;
-                let made = done.created.into_iter().chain(edited.map(model_id));
-                if let Some(why) = form_features(&fork, made).into_iter().find_map(|id| refusal(&fork, id)) {
+                let mut made = done.created.into_iter().chain(edited.map(model_id));
+                if let Some(why) = made.find_map(|id| refusal(&fork, id)) {
                     return Err(why);
                 }
                 Some(fork)
@@ -4163,16 +4178,10 @@ impl Document {
             if let Some(feature) = created.and_then(|id| self.feature(id)) {
                 self.active_body = feature.body_key;
             }
-            // A form's feature fails when it or its Draft option does.
-            let refused =
-                created.into_iter().chain(edited).chain(edited.and_then(|id| self.linked_draft(id))).find_map(|id| {
-                    match self.feature(id).map(|f| f.status.clone()) {
-                        Some(FeatureStatus::Error(msg)) => Some(msg),
-                        _ => None,
-                    }
-                });
-            // A new extrusion's Draft option is created last; the extrusion stands for both.
-            let created = created.map(|id| self.draft_owner(id).unwrap_or(id));
+            let refused = created.into_iter().chain(edited).find_map(|id| match self.feature(id)?.status.clone() {
+                FeatureStatus::Error(msg) => Some(msg),
+                _ => None,
+            });
             if !deferred && let Some(msg) = refused {
                 // A refused fillet or chamfer is rolled back, as the command tools do: left
                 // red, it would block every later edge and face reference. A form's refused
@@ -4197,29 +4206,6 @@ impl Document {
     }
 
     /// The model commands for one panel command.
-    /// `base` followed by the commands for its Draft option, when it has or had one.
-    fn with_draft_option(
-        &self,
-        mut base: Vec<model::Command>,
-        target: Option<FeatureId>,
-        draft: Option<ExtrudeDraft>,
-    ) -> Result<Vec<model::Command>, String> {
-        if draft.is_none() && target.and_then(|id| self.linked_draft(id)).is_none() {
-            return Ok(base);
-        }
-        let linked = self.linked_draft_commands(&base, target, draft)?;
-        if let Some(model::Command::DeleteFeature { .. }) = linked.first() {
-            // The old draft goes before the edit that could leave its faces behind.
-            let mut commands = linked;
-            commands.append(&mut base);
-            return Ok(commands);
-        }
-        // An edited draft keeps its identity, body and place: the batch builds once, after
-        // both edits, so the old faces are never built under the new extrusion.
-        base.extend(linked);
-        Ok(base)
-    }
-
     fn to_model(&self, command: Command) -> Result<Vec<model::Command>, String> {
         // A feature joins the body of its sketch, or the active body. One that does not
         // merge its result starts a new body when that body already has a solid.
@@ -4300,22 +4286,14 @@ impl Document {
             }
             Command::AddExtrude { params, via_assistant } => {
                 params.choices.to_model()?;
-                let (draft, merge) = (params.draft, params.merge);
-                let base = vec![add_merged(FeatureKind::Extrude(params).to_model(), via_assistant, merge)];
-                self.with_draft_option(base, None, draft)?
+                let merge = params.merge;
+                vec![add_merged(FeatureKind::Extrude(params).to_model(), via_assistant, merge)]
             }
             Command::EditExtrude { id, params } => {
                 params.choices.to_model()?;
-                let draft = params.draft;
-                // The Draft option moves with its extrusion, unless the edit removes it.
-                let mut base = self.merge_commands(id, params.merge);
-                if draft.is_none()
-                    && let Some(linked) = self.linked_draft(id)
-                {
-                    base.retain(|c| !matches!(c, model::Command::MoveToBody { id, .. } if *id == model_id(linked)));
-                }
-                base.push(edit(id, &FeatureKind::Extrude(params)));
-                self.with_draft_option(base, Some(id), draft)?
+                let mut commands = self.merge_commands(id, params.merge);
+                commands.push(edit(id, &FeatureKind::Extrude(params)));
+                commands
             }
             Command::AddRevolve { revolve, merge } => {
                 vec![add_merged(FeatureKind::Revolve(revolve).to_model(), false, merge)]
@@ -4327,13 +4305,11 @@ impl Document {
             }
             Command::AddCut { params } => {
                 params.choices.to_model()?;
-                let draft = params.draft;
-                self.with_draft_option(vec![add(FeatureKind::Cut(params).to_model(), false)], None, draft)?
+                vec![add(FeatureKind::Cut(params).to_model(), false)]
             }
             Command::EditCut { id, params } => {
                 params.choices.to_model()?;
-                let draft = params.draft;
-                self.with_draft_option(vec![edit(id, &FeatureKind::Cut(params))], Some(id), draft)?
+                vec![edit(id, &FeatureKind::Cut(params))]
             }
             Command::AddFillet { params } => vec![add(FeatureKind::Fillet(params).to_model(), false)],
             Command::EditFillet { id, params } => vec![edit(id, &FeatureKind::Fillet(params))],
@@ -4462,9 +4438,7 @@ impl Document {
                 if self.features[index].is_sketch() {
                     doomed.extend(self.features.iter().filter(|f| f.kind.sketch() == Some(id)).map(|f| f.id));
                 }
-                // A Draft option goes first, before the feature its faces belong to.
-                let drafts: Vec<FeatureId> = doomed.iter().filter_map(|id| self.linked_draft(*id)).collect();
-                drafts.into_iter().chain(doomed).map(|id| model::Command::DeleteFeature { id: model_id(id) }).collect()
+                doomed.into_iter().map(|id| model::Command::DeleteFeature { id: model_id(id) }).collect()
             }
             Command::Rename { id, name } => {
                 let name = name.trim().to_owned();
@@ -4483,8 +4457,6 @@ impl Document {
                 if f.is_sketch() {
                     ids.extend(self.features.iter().filter(|g| g.kind.sketch() == Some(id)).map(|g| g.id));
                 }
-                let drafts: Vec<FeatureId> = ids.iter().filter_map(|id| self.linked_draft(*id)).collect();
-                ids.extend(drafts);
                 ids.into_iter().map(|id| model::Command::SetSuppressed { id: model_id(id), suppressed }).collect()
             }
             Command::Reorder { id, index } => {
@@ -4892,19 +4864,6 @@ impl Document {
                 }
             })
             .collect();
-        // An extrusion or cut reads its Draft option back from its linked draft.
-        for f in m.features() {
-            let model::FeatureKind::Draft(d) = &f.kind else { continue };
-            let Some(owner) = d.of.and_then(|of| self.features.iter_mut().find(|g| g.id == app_id(of))) else {
-                continue;
-            };
-            let option = Some(ExtrudeDraft { angle: d.angle.abs(), outward: (d.angle < 0.0) != DRAFT_INWARD_NEGATIVE });
-            match &mut owner.kind {
-                FeatureKind::Extrude(p) => p.draft = option,
-                FeatureKind::Cut(p) => p.draft = option,
-                _ => {}
-            }
-        }
         // An extrusion reads its Merge result back from the body it is in.
         let merged: Vec<(FeatureId, bool)> = self
             .features
@@ -4955,125 +4914,7 @@ impl Document {
         } else {
             self.model.next_body()
         };
-        let mut moves = vec![model::Command::MoveToBody { id: model_id(id), body }];
-        if let Some(draft) = self.linked_draft(id) {
-            moves.push(model::Command::MoveToBody { id: model_id(draft), body });
-        }
-        moves
-    }
-
-    /// The draft that is feature `id`'s Draft option, if it has one.
-    pub fn linked_draft(&self, id: FeatureId) -> Option<FeatureId> {
-        let owner = model_id(id);
-        self.model
-            .features()
-            .iter()
-            .find(|f| matches!(&f.kind, model::FeatureKind::Draft(d) if d.of == Some(owner)))
-            .map(|f| app_id(f.id))
-    }
-
-    /// The extrusion or cut whose Draft option draft `id` is.
-    pub fn draft_owner(&self, id: FeatureId) -> Option<FeatureId> {
-        match &self.model.feature(model_id(id))?.kind {
-            model::FeatureKind::Draft(d) => d.of.map(app_id).filter(|owner| self.feature(*owner).is_some()),
-            _ => None,
-        }
-    }
-
-    /// The model commands that give an extrusion or cut its Draft option once `base`, the
-    /// commands that add or edit it, has run: its linked draft added, edited or removed.
-    /// The draft's faces are the feature's sides as `base` leaves them, its neutral plane
-    /// is the plane the feature starts on, and it pulls the way the feature grows.
-    fn linked_draft_commands(
-        &self,
-        base: &[model::Command],
-        target: Option<FeatureId>,
-        draft: Option<ExtrudeDraft>,
-    ) -> Result<Vec<model::Command>, String> {
-        let existing = target.and_then(|id| self.linked_draft(id));
-        let Some(option) = draft else {
-            return Ok(existing.map(|id| model::Command::DeleteFeature { id: model_id(id) }).into_iter().collect());
-        };
-        let mut fork = self.model.fork();
-        fork.execute_deferred(model::Command::RollTo { before: None }).map_err(|e| refused(&fork, e))?;
-        if let Some(id) = existing {
-            // The old draft goes first, so the sides are named as the extrusion makes them.
-            fork.execute(model::Command::DeleteFeature { id: model_id(id) }).map_err(|e| refused(&fork, e))?;
-        }
-        let executed = fork
-            .execute(model::Command::Batch { label: "draft option".into(), commands: base.to_vec() })
-            .map_err(|e| refused(&fork, e))?;
-        let owner = target.map(model_id).or(executed.created).ok_or("The extrusion could not be drafted")?;
-        match fork.status(owner) {
-            Some(model::FeatureStatus::Ok) => {}
-            Some(model::FeatureStatus::Failed(message)) => return Err(message.clone()),
-            _ => return Err("The extrusion did not build, so it cannot be drafted".into()),
-        }
-        let feature = fork.feature(owner).ok_or("The extrusion could not be drafted")?.clone();
-        let model::FeatureKind::Extrude(extrude) = &feature.kind else {
-            return Err("Only an extrusion or a cut takes the Draft option".into());
-        };
-        let neutral = match &extrude.profile {
-            model::ProfileSource::Shape { datum, .. } => model::PlaneRef::Datum { datum: *datum, offset: 0.0 },
-            model::ProfileSource::Sketch { feature: sketch } => {
-                let Some(model::FeatureKind::Sketch(s)) = fork.feature(*sketch).map(|f| &f.kind) else {
-                    return Err("The extrusion's sketch is missing".into());
-                };
-                match &s.plane {
-                    model::SketchPlane::Datum { datum, offset } => {
-                        model::PlaneRef::Datum { datum: *datum, offset: *offset }
-                    }
-                    model::SketchPlane::Feature { feature, offset } if *offset == 0.0 => {
-                        model::PlaneRef::Feature { feature: *feature }
-                    }
-                    model::SketchPlane::Face { face } => model::PlaneRef::Face { face: face.clone() },
-                    _ => return Err("Draft needs the sketch on a reference plane or a face, without an offset".into()),
-                }
-            }
-        };
-        let body = fork.body_after(owner).ok_or("The extrusion did not build, so it cannot be drafted")?;
-        let topology = fork.kernel().topology(body).map_err(|e| e.to_string())?;
-        let faces: Vec<model::FaceRef> = topology
-            .faces
-            .iter()
-            .filter_map(|face| fork.face_ref(face.id).ok())
-            .filter(|r| r.feature == owner && matches!(r.generator, model::Generator::Side { .. }))
-            .collect();
-        if faces.is_empty() {
-            return Err("This extrusion has no side faces to draft".into());
-        }
-        // One that starts off its sketch has the profile's size where it starts. The sketch plane
-        // is outside it then, and sides cannot turn about a line they do not reach.
-        let start = extrude.options.from.as_ref().and_then(|_| {
-            let mut own = topology.faces.iter().filter_map(|face| fork.face_ref(face.id).ok());
-            own.find(|r| r.feature == owner && r.generator == model::Generator::StartCap)
-        });
-        let (neutral, reverse) = match start {
-            // A body's first face looks back from where it grows, and a cut's looks into the cut.
-            Some(face) => (model::PlaneRef::Face { face }, extrude.operation == model::ExtrudeOp::Boss),
-            None => (neutral, extrude.reverse),
-        };
-        let angle = if option.outward != DRAFT_INWARD_NEGATIVE { -option.angle } else { option.angle };
-        let kind = model::FeatureKind::Draft(model::DraftFeature {
-            faces,
-            neutral,
-            pull: None,
-            angle,
-            reverse,
-            of: Some(owner),
-        });
-        // A new extrusion's draft follows it; an edited one's goes right below it, in its body.
-        let position = target.and(fork.features().iter().position(|f| f.id == owner).map(|i| i + 1));
-        Ok(vec![match existing {
-            Some(id) => model::Command::EditFeature { id: model_id(id), kind },
-            None if feature.body != 0 => model::Command::AddFeatureInBody {
-                body: feature.body,
-                kind,
-                via_assistant: self.assistant_mark,
-                position,
-            },
-            None => model::Command::AddFeature { kind, name: None, position, via_assistant: self.assistant_mark },
-        }])
+        vec![model::Command::MoveToBody { id: model_id(id), body }]
     }
 
     /// Shows a new body at the requested level. Unchanged bodies keep their display
@@ -6252,8 +6093,7 @@ impl Document {
         let commands = self.to_model(command)?;
         let mut fork = self.model.fork();
         if let Some(id) = target {
-            let last = self.linked_draft(id).unwrap_or(id);
-            let index = fork.index_of(model_id(last)).ok_or("Select an existing feature to edit")?;
+            let index = fork.index_of(model_id(id)).ok_or("Select an existing feature to edit")?;
             let after = fork.features().get(index + 1).map(|feature| feature.id);
             fork.execute_deferred(model::Command::RollTo { before: after }).map_err(|e| refused(&fork, e))?;
         }
@@ -6264,13 +6104,6 @@ impl Document {
         if let Some(id) = target {
             built.push(model_id(id));
         }
-        let drafts: Vec<model::FeatureId> = fork
-            .features()
-            .iter()
-            .filter(|f| matches!(&f.kind, model::FeatureKind::Draft(d) if d.of.is_some_and(|of| built.contains(&of))))
-            .map(|f| f.id)
-            .collect();
-        built.extend(drafts.into_iter().filter(|id| !built.contains(id)).collect::<Vec<_>>());
         for id in &built {
             match fork.status(*id) {
                 Some(model::FeatureStatus::Ok) => {}
@@ -6309,9 +6142,7 @@ impl Document {
                     made.insert(face, PREVIEW_MADE as FeatureId);
                 }
             }
-            if d.of.is_none()
-                && let Ok(plane) = fork.plane_of(&d.neutral, body)
-            {
+            if let Ok(plane) = fork.plane_of(&d.neutral, body) {
                 let pull = match &d.pull {
                     Some(r) => fork.pull_of(r, body).unwrap_or(plane.normal),
                     None => plane.normal,
@@ -7322,30 +7153,6 @@ pub fn hole_head_text(head: &soliddraft_kernel_api::HoleHead) -> String {
     }
 }
 
-/// The panels' state for a feature after a rebuild.
-/// The features a form's OK makes or edits, `ids`, with the draft that is the Draft option
-/// of one and the extrusion whose Draft option another is.
-fn form_features(model: &model::Document, ids: impl Iterator<Item = model::FeatureId>) -> Vec<model::FeatureId> {
-    let mut found: Vec<model::FeatureId> = Vec::new();
-    for id in ids {
-        let owner = match model.feature(id).map(|f| &f.kind) {
-            Some(model::FeatureKind::Draft(d)) => d.of,
-            _ => None,
-        };
-        let drafts = model
-            .features()
-            .iter()
-            .filter(|f| matches!(&f.kind, model::FeatureKind::Draft(d) if d.of == Some(id)))
-            .map(|f| f.id);
-        for id in std::iter::once(id).chain(owner).chain(drafts) {
-            if !found.contains(&id) {
-                found.push(id);
-            }
-        }
-    }
-    found
-}
-
 /// Why `model` refused a command, naming features as the tree does, never by their ids. The
 /// one feature it does not know is the one the command was about to add.
 pub(crate) fn refused(model: &model::Document, error: model::CommandError) -> String {
@@ -8022,124 +7829,83 @@ mod tests {
         assert!(stale.take_prepared(&d).is_none(), "a preview of an earlier part was offered");
     }
 
-    /// Draft is an option of Extrude and Cut: one undo step adds the extrusion and a draft
-    /// linked to it, whose faces are the extrusion's sides. Inward narrows the block as it
-    /// grows, outward widens it. Editing, undoing and deleting keep the two together.
+    /// Draft is an option of Extrude and Cut, part of the one feature. Inward narrows the shape
+    /// as it grows, outward widens it, and a cut the same. It is read back, edited, undone and
+    /// saved with the feature, in its own body.
     #[test]
     fn the_draft_option_tapers_inward_or_outward() {
-        let block = 60.0 * 40.0 * 20.0;
-        for (outward, sign) in [(false, -1.0), (true, 1.0)] {
+        // 60 by 40, both sizes changed by 2kt at a way t from the start.
+        let slope = 5.0_f64.to_radians().tan();
+        let sloped = |k: f64, h: f64| 2_400.0 * h - 100.0 * k * h * h + 4.0 / 3.0 * k * k * h.powi(3);
+        for (outward, k) in [(false, slope), (true, -slope)] {
+            let option = Some(ExtrudeDraft { angle: 5.0, outward });
             let mut d = doc();
-            let params =
-                ExtrudeParams { draft: Some(ExtrudeDraft { angle: 5.0, outward }), ..ExtrudeParams::default() };
+            let params = ExtrudeParams { draft: option, ..ExtrudeParams::default() };
             let id = d.apply_form(Command::AddExtrude { params, via_assistant: false }).unwrap().unwrap();
-            assert!(matches!(d.feature(id).unwrap().kind, FeatureKind::Extrude(_)), "the extrusion stands for both");
-            let draft = d.linked_draft(id).expect("the extrusion has its draft");
-            assert_eq!(d.draft_owner(draft), Some(id));
-            assert_eq!(d.features.len(), 2);
-            let FeatureKind::Extrude(p) = d.feature(id).unwrap().kind.clone() else { panic!() };
-            assert_eq!(p.draft, Some(ExtrudeDraft { angle: 5.0, outward }), "the option reads back");
-            let tapered = volume(&d);
-            assert!((tapered - block) * sign > 1.0, "outward {outward}: {tapered} against {block}");
+            assert_eq!(d.features.len(), 1, "the slope is no feature of its own");
+            assert!((volume(&d) - sloped(k, 20.0)).abs() < 1e-3, "outward {outward}: {}", volume(&d));
+            assert!(d.feature(id).unwrap().summary().contains("5° draft"));
+            let FeatureKind::Extrude(mut edit) = d.feature(id).unwrap().kind.clone() else { panic!() };
+            assert_eq!(edit.draft, option, "the option reads back");
 
             d.undo().unwrap();
-            assert!(d.features.is_empty(), "one undo takes the extrusion and its draft");
+            assert!(d.features.is_empty(), "one undo takes it");
             d.redo().unwrap();
-            assert_eq!(d.features.len(), 2);
-
-            // Editing the depth keeps the draft on the new sides.
-            let mut edit = p.clone();
             edit.depth = 30.0;
             d.apply_form(Command::EditExtrude { id, params: edit.clone() }).unwrap();
-            assert!(d.features.iter().all(|f| f.status == FeatureStatus::Ok), "{:?}", d.features);
-            assert!((volume(&d) - 60.0 * 40.0 * 30.0) * sign > 1.0);
-            // Turning the option off removes the draft.
+            assert!((volume(&d) - sloped(k, 30.0)).abs() < 1e-3, "30 deep, outward {outward}: {}", volume(&d));
             edit.draft = None;
             d.apply_form(Command::EditExtrude { id, params: edit }).unwrap();
-            assert_eq!(d.linked_draft(id), None);
-            assert!((volume(&d) - 60.0 * 40.0 * 30.0).abs() < 1e-6);
+            assert!((volume(&d) - 72_000.0).abs() < 1e-6);
         }
 
-        // Deleting the extrusion deletes its draft.
+        // A sketch on a plane keeps the option as the built-in profile does, for a cut too.
         let mut d = doc();
-        let params = ExtrudeParams { draft: Some(ExtrudeDraft::default()), ..ExtrudeParams::default() };
-        let id = d.apply_form(Command::AddExtrude { params, via_assistant: false }).unwrap().unwrap();
-        d.apply(Command::DeleteFeature(id)).unwrap();
-        assert!(d.features.is_empty());
+        d.apply(Command::AddExtrude { params: ExtrudeParams::default(), via_assistant: false }).unwrap();
+        let plane = SketchPlane::Reference { plane: PlaneKind::Top, offset: 20.0 };
+        let sketch = d.apply(Command::AddSketch { plane }).unwrap().unwrap();
+        let mut drawn = Sketch::new();
+        drawn.rectangle(P2::new(0.0, 0.0), 20.0, 10.0).unwrap();
+        d.apply(Command::EditSketch { id: sketch, sketch: drawn }).unwrap();
+        let option = Some(ExtrudeDraft { angle: 45.0, outward: false });
+        let params = CutParams { depth: 4.0, through_all: false, draft: option, ..CutParams::new(sketch) };
+        let cut = d.apply_form(Command::AddCut { params }).unwrap().unwrap();
+        // 20 by 10, both 2t less: 800 - 480 + 85.33.
+        assert!((48_000.0 - volume(&d) - (320.0 + 256.0 / 3.0)).abs() < 1e-3, "{}", volume(&d));
+        let FeatureKind::Cut(back) = &d.feature(cut).unwrap().kind else { panic!() };
+        assert_eq!(back.draft, option);
+
+        let mut d = doc();
+        let plane = SketchPlane::Reference { plane: PlaneKind::Top, offset: 0.0 };
+        let sketch = d.apply(Command::AddSketch { plane }).unwrap().unwrap();
+        let mut drawn = Sketch::new();
+        drawn.rectangle(P2::new(0.0, 0.0), 20.0, 10.0).unwrap();
+        d.apply(Command::EditSketch { id: sketch, sketch: drawn }).unwrap();
+        let params = ExtrudeParams { sketch: Some(sketch), depth: 4.0, draft: option, ..ExtrudeParams::default() };
+        let boss = d.apply_form(Command::AddExtrude { params, via_assistant: false }).unwrap().unwrap();
+        assert!((volume(&d) - (320.0 + 256.0 / 3.0)).abs() < 1e-3, "{}", volume(&d));
+        let FeatureKind::Extrude(back) = &d.feature(boss).unwrap().kind else { panic!() };
+        assert_eq!(back.draft, option);
     }
 
-    /// The profile keeps its size where the extrusion starts, also off the sketch plane.
-    #[test]
-    fn a_draft_starts_where_its_extrusion_does() {
-        let from = StartKind::Offset { distance: 3.0, reverse: false };
-        // 60 by 40 at the start, each side moved by the height at 45 degrees:
-        // the integral of (60 + 2st)(40 + 2st) over t from 0 to 12.
-        for (outward, expected) in [(false, 28_800.0 - 14_400.0 + 2_304.0), (true, 28_800.0 + 14_400.0 + 2_304.0)] {
-            let mut d = doc();
-            let mut params = ExtrudeParams {
-                depth: 12.0,
-                draft: Some(ExtrudeDraft { angle: 45.0, outward }),
-                ..ExtrudeParams::default()
-            };
-            params.choices.from = from.clone();
-            d.apply_form(Command::AddExtrude { params, via_assistant: false }).unwrap();
-            assert!((volume(&d) - expected).abs() < 1e-3, "outward {outward}: {}, not {expected}", volume(&d));
-        }
-        // A cut from 17 up through the top at 20 takes the same, sketched there or 3 below.
-        let removed = |offset: f64, from: StartKind| {
-            let mut d = doc();
-            d.apply(Command::AddExtrude { params: ExtrudeParams::default(), via_assistant: false }).unwrap();
-            let plane = SketchPlane::Reference { plane: PlaneKind::Top, offset };
-            let sketch = d.apply(Command::AddSketch { plane }).unwrap().unwrap();
-            let mut drawn = Sketch::new();
-            drawn.rectangle(P2::new(0.0, 0.0), 20.0, 10.0).unwrap();
-            d.apply(Command::EditSketch { id: sketch, sketch: drawn }).unwrap();
-            let before = volume(&d);
-            let mut params = CutParams { depth: 4.0, through_all: false, flip: true, ..CutParams::new(sketch) };
-            params.draft = Some(ExtrudeDraft { angle: 45.0, outward: false });
-            params.choices.from = from;
-            d.apply_form(Command::AddCut { params }).unwrap();
-            before - volume(&d)
-        };
-        let (there, below) = (removed(17.0, StartKind::SketchPlane), removed(14.0, from));
-        assert!((there - 600.0).abs() > 100.0, "the walls lean: {there}");
-        assert!((there - below).abs() < 1e-3, "{there} sketched there, {below} sketched below");
-    }
-
-    /// A drafted extrusion in a second body keeps its draft when edited: the same feature,
-    /// in the same body, right below it. An extrusion there that gains the option gets its
-    /// draft right below it too.
+    /// A drafted extrusion in a second body stays there when it is edited.
     #[test]
     fn a_drafted_extrusion_in_a_second_body_keeps_its_draft_when_edited() {
         let mut d = doc();
         d.apply(Command::AddExtrude { params: ExtrudeParams::default(), via_assistant: false }).unwrap();
         d.new_body();
-        let params = ExtrudeParams { draft: Some(ExtrudeDraft::default()), ..ExtrudeParams::default() };
+        let option = Some(ExtrudeDraft::default());
+        let params = ExtrudeParams { draft: option, ..ExtrudeParams::default() };
         let id = d.apply_form(Command::AddExtrude { params, via_assistant: false }).unwrap().unwrap();
         let body = d.feature(id).unwrap().body_key;
         assert_ne!(body, 0, "the extrusion is in the second body");
-        let draft = d.linked_draft(id).expect("the extrusion has its draft");
-        assert_eq!(d.feature(draft).unwrap().body_key, body);
-
         let FeatureKind::Extrude(mut edit) = d.feature(id).unwrap().kind.clone() else { panic!() };
         edit.depth = 30.0;
-        d.apply_form(Command::EditExtrude { id, params: edit.clone() }).unwrap();
-        assert_eq!(d.linked_draft(id), Some(draft), "the draft keeps its identity");
-        assert_eq!(d.feature(draft).unwrap().body_key, body, "the draft stays in the extrusion's body");
-        assert_eq!(d.index_of(draft), d.index_of(id).map(|i| i + 1));
-        assert!(d.features.iter().all(|f| f.status == FeatureStatus::Ok), "{:?}", d.features);
-
-        // An undrafted extrusion followed by another feature of its body gains the option.
-        edit.draft = None;
-        d.apply_form(Command::EditExtrude { id, params: edit.clone() }).unwrap();
-        assert_eq!(d.linked_draft(id), None);
-        let later = ExtrudeParams { depth: 5.0, ..ExtrudeParams::default() };
-        d.apply_form(Command::AddExtrude { params: later, via_assistant: false }).unwrap();
-        edit.draft = Some(ExtrudeDraft::default());
         d.apply_form(Command::EditExtrude { id, params: edit }).unwrap();
-        let draft = d.linked_draft(id).expect("the option adds a draft");
-        assert_eq!(d.feature(draft).unwrap().body_key, body);
-        assert_eq!(d.index_of(draft), d.index_of(id).map(|i| i + 1), "the draft goes right below the extrusion");
+        let after = d.feature(id).unwrap();
+        assert_eq!((after.body_key, &after.status), (body, &FeatureStatus::Ok));
+        let FeatureKind::Extrude(after) = &after.kind else { panic!() };
+        assert_eq!((after.draft, after.depth), (option, 30.0));
     }
 
     /// A form's feature whose reference does not resolve is refused, as a failed one is:
@@ -8147,13 +7913,13 @@ mod tests {
     #[test]
     fn a_form_whose_feature_needs_repair_is_refused() {
         let mut d = doc();
-        let params = ExtrudeParams { draft: Some(ExtrudeDraft::default()), ..ExtrudeParams::default() };
-        let id = d.apply_form(Command::AddExtrude { params, via_assistant: false }).unwrap().unwrap();
-        let draft = d.linked_draft(id).unwrap();
-        let FeatureKind::Draft(mut kind) = d.feature(draft).unwrap().kind.clone() else { panic!() };
-        kind.of = None;
-        kind.faces[0].ordinal = 9;
+        d.apply(Command::AddExtrude { params: ExtrudeParams::default(), via_assistant: false }).unwrap();
+        let body = d.model().body().unwrap();
+        let topology = d.model().kernel().topology(body).unwrap();
+        let mut faces = vec![d.model().face_ref(topology.faces[0].id).unwrap()];
+        faces[0].ordinal = 9;
         let count = d.features.len();
+        let kind = DraftParams { faces, ..DraftParams::default() }.to_model();
         let refused = d.apply_form(Command::AddFeature(FeatureKind::Draft(kind)));
         assert!(refused.is_err(), "{refused:?}: {:?}", d.features);
         assert_eq!(d.features.len(), count, "the tree gains nothing");

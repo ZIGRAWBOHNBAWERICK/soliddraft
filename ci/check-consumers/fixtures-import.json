@@ -12,7 +12,8 @@
       "test-macos",
       "application-loop"
     ],
-    "ci/fixtures/import/occt-sphere.igs": [
+    "ci/fixtures/import/occt-sphere.igs": ["lint", "test-linux", "test-macos"],
+    "ci/fixtures/import/stretched-sphere.igs": [
       "lint",
       "test-linux",
       "test-macos",

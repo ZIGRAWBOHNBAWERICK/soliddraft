@@ -263,12 +263,15 @@ MCP clients call `preview_import {"path":"source.igs","format":"iges"}`, then
 the source format as well as its bytes and questions. The same `accept` and
 `decline` arrays as STEP apply.
 
-The `iges-import` scenario uses unchanged OpenCASCADE fixtures from Catallax's
-corpus. It checks the box's 30 mm³ volume, saved repair record and fresh-process
-reopen, and a sphere refused for its transform. The `iges_import` app test drives
-Cancel and Accept, renders the imported body, reopens it, checks refusal leaves
-the part unchanged, and checks the command is hidden while sketching in both
-frames. This coverage does not promise all IGES surface and transform types.
+A transform whose sines and cosines were rounded when the file was written is read
+as the turn it stands for. One that stretches the shape is refused.
+
+The `iges-import` scenario uses an OpenCASCADE fixture from Catallax's corpus. It
+checks the box's 30 mm³ volume, saved repair record and fresh-process reopen, and
+a sphere refused because its transform stretches it. The `iges_import` app test
+drives Cancel and Accept, renders the imported body, reopens it, checks refusal
+leaves the part unchanged, opens the unstretched sphere, and checks the command is
+hidden while sketching in both frames. This coverage does not promise all IGES surface and transform types.
 
 ## Scene import
 

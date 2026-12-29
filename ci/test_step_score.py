@@ -62,6 +62,16 @@ class Judgement(unittest.TestCase):
         points, why = score.judge(good())
         self.assertEqual((set(points.values()), why), ({True}, {}))
 
+    def test_a_hole_in_a_body_that_was_not_weighed_is_judged_by_the_written_files(self):
+        def unweighed(facts):
+            for name in ('measured', 'reopened'):
+                body = stage(facts, name)['bodies'][0]
+                del body['volume']
+                body['unmeasured'] = 'not closed'
+        self.assertEqual(self.lost(unweighed), {'shape'})
+        drilled_less = lambda f: unweighed(f) or f['occ']['parts']['0']['drilled'][0].update(cut=5.0, shared=5.0)
+        self.assertEqual(self.lost(drilled_less), {'shape', 'hole'})
+
     def test_each_fault_costs_its_item(self):
         def solids(count):
             return lambda f: f['declared'].update(solids=count) or f['occ']['source'].update(solids=[SOLID] * count)
@@ -149,6 +159,115 @@ class Judgement(unittest.TestCase):
         self.assertIsNone(points['shape'])
         self.assertIn('unjudged', why)
 
+    def test_a_volume_that_moves_with_the_point_it_is_summed_about_is_no_witness(self):
+        def judged(volume, spread):
+            facts = good()
+            facts['occ']['source']['solids'][0].update(volume=volume, spread=spread)
+            # The written files have the same faces.
+            for name, less in (('part', 0.0), ('hole', 10.0)):
+                facts['occ']['parts']['0'][name]['solids'][0].update(volume=volume - less)
+            points, why = score.judge(facts)
+            return points['shape'], why
+        self.assertEqual(judged(1005.0, 6.0), (None, {'unjudged': score.NO_VOLUME}))
+        # A difference larger than it moves is still a fault, and so is one of the area.
+        self.assertEqual(judged(1005.0, 4.0)[1], {'shape': 'volume differs from OpenCASCADE'})
+        facts = good()
+        facts['occ']['source']['solids'][0].update(volume=1005.0, spread=6.0, area=700.0)
+        self.assertEqual(score.judge(facts)[1]['shape'], 'area differs from OpenCASCADE')
+
+    def test_a_closed_shell_taken_for_a_solid_is_held_to_it(self):
+        def shell(taken, volume=1000.0):
+            def change(facts):
+                facts['declared'].update(solids=1, surfaces=1)
+                facts['occ']['source'].update(solids=[SOLID, SOLID | {'shell': True}], loose_faces=7)
+                stage(facts, 'opened').update(solids=1 + taken, surfaces=1 - taken)
+                stage(facts, 'measured')['bodies'] = [BODY, BODY | {'body': 1, 'solid': taken, 'volume': volume}]
+                facts['occ']['parts']['0']['part'] = {'solids': [SOLID] * (1 + taken), 'loose_faces': 0 if taken else 7}
+            return change
+        for taken in (True, False):
+            self.assertFalse({'opens', 'shape'} & self.lost(shell(taken)), taken)
+        self.assertIn('shape', self.lost(shell(True, volume=900.0)))
+
+    def test_mirror_images_are_told_apart_by_how_their_material_is_spread(self):
+        leaning = lambda by: [[16e3, by, 0.0], [by, 17e3, 0.0], [0.0, 0.0, 18e3]]
+        solids = [SOLID | {'inertia': leaning(by), 'placed': PLACE | {'inertia': leaning(by)}} for by in (900.0, -900.0)]
+        bodies = [BODY | {'inertia': leaning(by)} for by in (-900.0, 900.0)]
+        for body, solid in score.pairs(bodies, solids):
+            self.assertEqual(body['inertia'], solid['inertia'])
+
+    def test_a_body_is_paired_by_its_place_before_its_size(self):
+        def at(x, volume, what=SOLID):
+            place = {'centre': [x, 5.0, 5.0], 'box': [[x - 5, 0.0, 0.0], [x + 5, 10.0, 10.0]]}
+            return what | place | {'volume': volume} | ({'placed': PLACE | place} if what is SOLID else {})
+        # The integral puts the first 0.7% up, so by size alone it is the other's.
+        solids = [at(5.0, 1007.0), at(55.0, 1001.0)]
+        paired = [(body['centre'][0], solid['centre'][0]) for body, solid in
+                  score.pairs([at(5.0, 1000.0, BODY), at(55.0, 1001.0, BODY)], solids)]
+        self.assertEqual(sorted(paired), [(5.0, 5.0), (55.0, 55.0)])
+
+    def test_the_mesh_is_the_witness_of_where_a_body_lies(self):
+        off = {'centre': [5.2, 5.0, 5.0]}
+        solid = SOLID | off | {'placed': PLACE | off}
+        mesh = {'volume': 1000.0, 'area': 600.0, 'centre': [5.0, 5.0, 5.0], 'inertia': PLACE['inertia']}
+
+        def judged(change, stopped=None):
+            facts = good()
+            facts['occ']['source']['solids'] = [solid | change]
+            facts['occ']['fine_stopped'] = stopped
+            points, why = score.judge(facts)
+            return points['shape'], why
+        # The integral alone puts it elsewhere, and so does a mesh that agrees with it.
+        self.assertEqual(judged({}), (False, {'shape': score.MOVED}))
+        self.assertEqual(judged({'meshed': mesh | off, 'settled': True}), (False, {'shape': score.MOVED}))
+        self.assertEqual(judged({'meshed': mesh, 'settled': True}), (True, {}))
+        # A mesh stopped short of its answer is no verdict.
+        self.assertEqual(judged({}, 'takes over 300 s'), (None, {'unjudged': score.NO_MESH}))
+        self.assertEqual(judged({'meshed': mesh | off}, 'takes over 300 s'), (None, {'unjudged': score.NO_MESH}))
+
+    def test_a_written_volume_is_held_to_any_reading_of_the_source(self):
+        def judged(shown, **source):
+            facts = good()
+            facts['occ']['source']['solids'] = [SOLID | source]
+            stage(facts, 'measured')['bodies'][0]['volume'] = shown
+            return score.judge(facts)[1].get('shape')
+        # The integral of the source is off, and its fine mesh holds what was written.
+        self.assertEqual(judged(1010.0, volume=1010.0), score.WRITTEN_VOLUME)
+        self.assertIsNone(judged(1010.0, volume=1010.0, meshed={'volume': 1000.0, 'area': 600.0}))
+        self.assertEqual(judged(-1000.0), 'a volume is below zero')
+        # Stopped short of its answer, the mesh that could tell is no verdict either.
+        facts = good()
+        facts['occ']['source']['solids'] = [SOLID | {'volume': 1010.0}]
+        facts['occ']['fine_stopped'] = 'takes over 300 s'
+        stage(facts, 'measured')['bodies'][0]['volume'] = 1010.0
+        points, why = score.judge(facts)
+        self.assertEqual((points['shape'], why['unjudged']), (None, score.NO_MESH))
+
+    def test_a_body_with_no_edge_has_no_gap_to_state(self):
+        facts = good()
+        stage(facts, 'measured')['bodies'][0]['tolerance'] = {'exact': False, 'edges': 0, 'unmeasured': 0, 'widest_mm': None}
+        stage(facts, 'reopened')['bodies'][0]['tolerance'] = stage(facts, 'measured')['bodies'][0]['tolerance']
+        self.assertNotIn('tolerance', score.judge(facts)[1])
+
+    def test_a_solid_rejected_before_the_hole_is_not_the_holes_fault(self):
+        def judged(before, after):
+            facts = good()
+            part = facts['occ']['parts']['0']
+            part['part']['solids'].append(SOLID | {'valid': before})
+            part['hole']['solids'].append(SOLID | {'valid': after})
+            return score.judge(facts)[1].get('hole')
+        self.assertIsNone(judged(False, False))
+        self.assertEqual(judged(True, False), 'after the hole the solid is not valid in OpenCASCADE')
+
+    def test_a_reader_that_finds_other_solids_is_no_witness_of_the_hole(self):
+        facts = good()
+        facts['occ']['source']['solids'] *= 2
+        facts['occ']['parts']['0']['hole']['solids'][0]['valid'] = False
+        points, why = score.judge(facts)
+        self.assertEqual((points['hole'], why), (None, {'unjudged': score.NOT_WHOLE}))
+        # What SolidDraft says of the hole itself still counts.
+        stage(facts, 'hole')['answer'] = {'refused': 'no'}
+        self.assertEqual(score.judge(facts)[1]['hole'], 'no')
+
     def test_what_opencascade_never_said_is_no_fault_and_no_full_mark(self):
         def judged(change):
             facts = good()
@@ -180,7 +299,8 @@ class Judgement(unittest.TestCase):
     def test_an_answer_that_stops_keeps_what_was_said(self):
         said = score.heard([['reading', 'a.step'], ['source', {'solids': []}], ['whole', None], ['part', '0', {'solids': [1]}],
                             ['meshed', 0, 1], ['meshed', 0, 2]])
-        self.assertEqual(said, {'source': {'solids': []}, 'whole': None, 'parts': {'0': {'part': {'solids': [1]}}}, 'meshed': {0: 2}})
+        self.assertEqual(said, {'source': {'solids': []}, 'whole': None, 'parts': {'0': {'part': {'solids': [1]}}},
+                                'meshed': {0: 2}, 'spread': {}, 'settled': {}})
 
     def test_an_assembly_has_its_parts_where_the_file_has_them(self):
         facts = good()
@@ -194,6 +314,26 @@ class Judgement(unittest.TestCase):
 
     def test_one_cause_reads_one_way(self):
         self.assertEqual(score.worded('Face #12 is 0.5 mm off.'), score.worded('Face #7 is 1.25e-3 mm off'))
+
+
+class Meshes(unittest.TestCase):
+    def answers(self, volumes):
+        """The answers for meshes holding these volumes, and how many meshes were asked for."""
+        asked = []
+
+        def measures():
+            for volume in volumes:
+                asked.append(volume)
+                yield [volume, 600.0, 5.0, 5.0, 5.0] + [1.0] * 9
+        return [answer['volume'] for answer in score.led(measures())], len(asked)
+
+    def test_two_coarse_meshes_that_agree_are_followed_by_a_finer_one(self):
+        # The first two answers agree on 100 and the finer meshes go on to 101.
+        answers, asked = self.answers([100.0, 100.0, 100.0, 100.75, 101.0])
+        self.assertEqual((asked, answers[:2], round(answers[-1], 2)), (5, [100.0, 100.0], 101.08))
+
+    def test_three_answers_that_agree_need_no_finer_mesh(self):
+        self.assertEqual(self.answers([100.0] * 5), ([100.0] * 3, 4))
 
 
 class Lists(unittest.TestCase):

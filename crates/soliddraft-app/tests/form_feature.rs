@@ -449,3 +449,29 @@ fn a_shape_that_cannot_be_joined_is_kept_as_a_body_of_its_own() {
     assert!(refused.is_error && refused.content.contains("cannot be joined"), "{}", refused.content);
     assert_eq!(volumes(&doc), joined);
 }
+
+/// A freeform part is written as STL, 3MF and OBJ like any other. The triangles of the STL
+/// enclose the body's volume, and 3MF takes only a closed mesh.
+#[test]
+fn a_freeform_part_is_written_as_meshes() {
+    use soliddraft_exchange::Format;
+    script::use_engine(env!("CARGO_BIN_EXE_soliddraft-app"));
+    let mut doc = Document::new("Meshes", kernel());
+    script::run(&mut doc, include_str!("scripts/form-palm-stone.ts"), "").unwrap_or_else(|failure| panic!("{failure}"));
+    let written = |format| doc.model().export_at(format, None).unwrap_or_else(|error| panic!("{error}")).bytes;
+    // A binary STL: 80 bytes of header, a count, then 50 bytes for each triangle, a normal
+    // and three corners in 32-bit numbers.
+    let stl = written(Format::Stl);
+    let number = |bytes: &[u8]| f64::from(f32::from_le_bytes(bytes.try_into().unwrap()));
+    let enclosed: f64 = stl[84..]
+        .chunks_exact(50)
+        .map(|triangle| {
+            let corner = |k: usize| [0, 1, 2].map(|a| number(&triangle[12 + 12 * k + 4 * a..][..4]));
+            let [p, q, r] = [corner(0), corner(1), corner(2)];
+            let cross = [q[1] * r[2] - q[2] * r[1], q[2] * r[0] - q[0] * r[2], q[0] * r[1] - q[1] * r[0]];
+            (p[0] * cross[0] + p[1] * cross[1] + p[2] * cross[2]) / 6.0
+        })
+        .sum();
+    assert!((enclosed / volume(&doc) - 1.0).abs() < 1e-3, "{enclosed} and {}", volume(&doc));
+    assert!(!written(Format::ThreeMf).is_empty() && !written(Format::Obj).is_empty());
+}

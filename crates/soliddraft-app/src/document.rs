@@ -4154,6 +4154,10 @@ impl Document {
             let commands = self.to_model(command)?;
             // A freeform shape is built first too, to choose the body it goes in.
             let apart = self.own_body(&commands);
+            let reshaped = apart.as_ref().and_then(|_| match commands.as_slice() {
+                [model::Command::EditFeature { id, .. }] => Some(*id),
+                _ => None,
+            });
             let mut batch = model::Command::Batch { label: label.clone(), commands };
             let edited = form.flatten();
             // A form's feature, and a fillet or chamfer, is built in a fork first. A refused
@@ -4163,7 +4167,7 @@ impl Document {
                 let build = |batch: &model::Command| {
                     let mut fork = self.model.fork();
                     let done = fork.execute(batch.clone()).map_err(|e| refused(&fork, e))?;
-                    let mut made = done.created.into_iter().chain(edited.map(model_id));
+                    let mut made = done.created.into_iter().chain(edited.map(model_id)).chain(reshaped);
                     match made.find_map(|id| refusal(&fork, id)) {
                         Some(why) => Err(why),
                         None => Ok(fork),

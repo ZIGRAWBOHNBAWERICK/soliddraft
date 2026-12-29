@@ -661,7 +661,8 @@ Then work on it as on any other body. For a flat face, sketch a rectangle on the
 the height you want, larger than the shape, and **Cut** through all. **Hole** drills into a
 flat face. **Extrude** joins a plate or a boss to it. **Fillet** rounds the edges you pick.
 **Shell** hollows it to the wall you give and leaves the picked faces open. **Export STEP**
-writes it as a solid for other CAD programs. Double-click the shape in the tree to open the
+writes it as a solid for other CAD programs, and STL, 3MF and OBJ
+write it as a mesh for printing. Double-click the shape in the tree to open the
 cage again. The cuts, holes and rounds after it follow.
 
 Hollow before you round: hollowing a shape whose edge is already rounded can be refused.

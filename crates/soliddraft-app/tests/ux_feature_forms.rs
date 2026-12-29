@@ -610,3 +610,74 @@ fn enter_accepts_a_form_from_any_field_and_space_ticks() {
         assert_eq!(made(app), (30.0, Some((5.0, false))));
     });
 }
+
+#[test]
+fn zz_mirror_pictures() {
+    use soliddraft_app::app_tools::AppTools;
+    use soliddraft_assistant::tools::call_checked;
+    let mut case = Case::new("mirror-source");
+    let mut app = launch(ribbon::blank(), STANDARD);
+    suite(&mut app);
+    {
+        let state = &mut app.state_mut().state;
+        for (name, input) in [
+            ("sketch", serde_json::json!({ "plane": "top", "shapes": [{ "shape": "rectangle", "center": [0, 0, 0], "width": 60, "height": 40 }] })),
+            ("extrude", serde_json::json!({ "sketch": "Sketch1", "depth": 20, "flip": false })),
+            ("hole", serde_json::json!({ "face": "Boss-Extrude1 · End cap", "points": [[21, -10, 20]], "diameter": 8 })),
+        ] {
+            let caller = soliddraft_assistant::Caller::Mcp { client: "test".into() };
+            let out = call_checked(&mut AppTools { state }, name, input, &caller);
+            assert!(!out.is_error, "{name}: {}", out.content);
+        }
+    }
+    settle(&mut app);
+    rebuilt_now(&mut app);
+    let pi = std::f64::consts::PI;
+    case.run(&mut app, |case, app| {
+        ribbon::open_tree(app);
+        let row = ribbon::control(app, "Hole1", ribbon::left_bar(app)).rect;
+        ribbon::click_at(app, row.center());
+        settle(app);
+        ribbon::run_command(app, "mirror");
+        settle(app);
+        ribbon::open_options(app);
+        settle(app);
+        print_picture(case, app, "form-hole-source");
+        click_panel(app, "OK");
+        rebuilt_now(app);
+        let volume = ux_tools::facts(app).volume;
+        assert!((volume - (48_000.0 - 640.0 * pi)).abs() < 0.01, "{volume}");
+        print_picture(case, app, "after-two-holes");
+        ux_tools::undo(app);
+        app.state_mut().state.doc.selection = None;
+        settle(app);
+        ribbon::run_command(app, "mirror");
+        settle(app);
+        ribbon::open_options(app);
+        settle(app);
+        print_picture(case, app, "form-whole-body");
+        let source = app.get_by_label("Mirror source").rect();
+        ribbon::click_at(app, source.center());
+        settle(app);
+        print_picture(case, app, "form-source-list");
+        ribbon::close_menu(app);
+        click_panel(app, "OK");
+        rebuilt_now(app);
+        print_picture(case, app, "whole-body-refused");
+    });
+}
+
+fn rebuilt_now(app: &mut App) {
+    ux_tools::rebuilt(app);
+    settle(app);
+}
+
+fn print_picture(case: &mut Case, app: &mut App, name: &str) {
+    let image = case.frame(app, name);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image.write_to(&mut png, image::ImageFormat::Png).unwrap();
+    for chunk in png.into_inner().chunks(1500) {
+        let hex: String = chunk.iter().map(|byte| format!("{byte:02x}")).collect();
+        eprintln!("PIC {name} {hex}");
+    }
+}

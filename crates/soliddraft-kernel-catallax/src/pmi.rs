@@ -800,7 +800,7 @@ fn restate(lines: &mut [String], dimension: &str, value: &Decimal) -> Option<()>
     };
     let record = |lines: &[String], id: &str| lines.iter().position(|line| line.starts_with(&format!("{id}=")));
     // The first record a list in `line` names, and the reference its last field is.
-    let listed = |line: &str| Some(line.split_once("(#")?.1.split([',', ')']).next().map(|id| format!("#{id}"))?);
+    let listed = |line: &str| line.split_once("(#")?.1.split([',', ')']).next().map(|id| format!("#{id}"));
     let second = |line: &str| Some(line.split_once(',')?.1.split(')').next()?.to_owned());
 
     let characteristic = find(lines, "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION", dimension)?;

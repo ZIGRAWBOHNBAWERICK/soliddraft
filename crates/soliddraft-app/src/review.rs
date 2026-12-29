@@ -60,7 +60,7 @@ pub struct ItemState {
 
 impl ItemState {
     fn from_row(part: &Document, row: PmiRow) -> Self {
-        let mut problem = row.problem;
+        let mut problem = row.problem.clone();
         let count = match row.item.kind {
             PmiKind::Size { .. } | PmiKind::Location { .. } => 1,
             PmiKind::Slot { .. } => 3,

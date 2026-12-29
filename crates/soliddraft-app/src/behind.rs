@@ -327,12 +327,12 @@ enum Newer {
 
 fn newer_part(state: &AppState) -> Option<Newer> {
     let here = state.open_part();
-    if state.behind.file_is_newer(&here) {
-        return Some(Newer::File);
+    // A save in another tab also makes the file newer, and nobody outside did that.
+    let newest = state.open_parts().into_iter().find(|part| part.is_copy_of(&here));
+    match newest.filter(|tab| tab.instance != here.instance && tab.document.revision != here.document.revision) {
+        Some(tab) => Some(Newer::Tab(tab.instance)),
+        None => state.behind.file_is_newer(&here).then_some(Newer::File),
     }
-    let newest = state.open_parts().into_iter().find(|part| part.is_copy_of(&here))?;
-    let newer = newest.instance != here.instance && newest.document.revision != here.document.revision;
-    newer.then_some(Newer::Tab(newest.instance))
 }
 
 const UPDATE: &str = "Update";

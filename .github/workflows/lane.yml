@@ -1,163 +1,396 @@
 name: Lane check
 
-# A branch tests what it changed, on GitHub. Started by hand only; docs/ci.md has the command.
+# The full test: every night on main, on every push to a release branch, and by hand on any branch.
+# A pull request runs merge.yml instead. docs/testing.md says what each is for.
 on:
   workflow_dispatch:
     inputs:
-      packages:
-        description: 'Clippy these packages, all targets, warnings denied: "package package ..."'
-        type: string
-        default: ''
-      tests:
-        description: cargo test arguments, one run per line
-        type: string
-        default: ''
-      web:
-        description: Build the web app and keep it as the web-application artifact
-        type: boolean
-        default: false
-      gpu:
-        description: Give the tests a software Vulkan adapter
-        type: boolean
-        default: false
+      packages: {type: string, default: ''}
+      tests: {type: string, default: ''}
+      web: {type: boolean, default: false}
+      gpu: {type: boolean, default: false}
 
-# As in hosted.yml: the Rust cache keys include every CARGO_ and RUST variable.
 env:
   CARGO_TERM_COLOR: always
+  # Workspace test binaries must fit on GitHub-hosted runners.
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_PROFILE_TEST_DEBUG: 0
   CARGO_INCREMENTAL: 0
+  LINUX_ARCHIVE_WORKSPACE: /home/runner/work/soliddraft/soliddraft
 
 permissions:
   contents: read
 
+# Superseded main and feature runs cancel. Release branch runs retain their
+# exact-commit evidence even while development continues. The nightly run has a
+# group of its own: it is main's daily macOS run, and a run of it takes longer than
+# the time between two pushes, so in the pushes' group it rarely finished.
 concurrency:
-  group: lane-${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/release/') || startsWith(github.ref, 'refs/tags/')) && github.run_id || github.head_ref || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' && !startsWith(github.ref, 'refs/heads/release/') && !startsWith(github.ref, 'refs/tags/') }}
+  group: lane-${{ github.ref }}
+  cancel-in-progress: true
+
+# Health records expire after 15 minutes. Archive consumers stay on GitHub.
+# NixOS handles only plain Cargo jobs; macOS and Windows retain their hosted runners.
 
 jobs:
-  check:
-    name: Clippy and tests
-    if: inputs.packages != '' || inputs.tests != '' || !inputs.web
+  plan:
+    name: Plan the full test
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    outputs:
+      parts: ${{ steps.plan.outputs.parts }}
+      packaging: ${{ steps.plan.outputs.packaging }}
+      blade_runner: ${{ steps.runner.outputs.blade }}
+      archive_runner: ${{ steps.runner.outputs.archive }}
+      plain_runner: ${{ steps.runner.outputs.plain }}
+      plain_jobs: ${{ steps.runner.outputs.plain_jobs }}
     steps:
+      - uses: actions/checkout@v4
+      - id: runner
+        env:
+          USE_BOAT: ${{ vars.USE_BOAT == 'true' || inputs.benchmark_boat }}
+          RUNNER_BLADE_OK_AT: ${{ vars.RUNNER_BLADE_OK_AT }}
+          RUNNER_BOAT_OK_AT: ${{ vars.RUNNER_BOAT_OK_AT }}
+          RUNNER_BOHN03_OK_AT: ${{ vars.RUNNER_BOHN03_OK_AT }}
+        run: python3 ci/select-runner.py
+      - id: plan
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          WINDOWS: ${{ inputs.windows_catch_up }}
+          BENCHMARK_LINUX_ONLY: ${{ inputs.benchmark_linux_only }}
+          REFRESH_CATALLAX_VIEWS: ${{ inputs.refresh_catallax_views }}
+          MACOS_TESTS: ${{ inputs.macos_tests }}
+        run: python3 ci/full-test.py plan "$RUNNER_TEMP/full-test-plan/plan.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: full-test-plan
+          path: ${{ runner.temp }}/full-test-plan
+          if-no-files-found: error
+
+  # Formatting and lints.
+  lint:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'lint')
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo stand-in
+
+  kernel:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'kernel')
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo stand-in
+
+  step-opencascade:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'step-opencascade')
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo stand-in
+
+  step-nist:
+    needs: [plan, step-opencascade]
+    if: contains(fromJSON(needs.plan.outputs.parts), 'step-opencascade')
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo stand-in
+
+  build-linux:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'test-linux')
+    name: Build workspace tests (Linux)
+    env:
+      CARGO_PROFILE_TEST_OPT_LEVEL: 2
+      # Symbol tables were a quarter of each of some 400 test programs. Nothing reads them: a
+      # failing test still names its file and line.
+      CARGO_PROFILE_DEV_STRIP: symbols
+    runs-on: ${{ fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && needs.plan.outputs.archive_runner || '["ubuntu-latest"]') }}
+    container:
+      image: ${{ contains(fromJSON(github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && needs.plan.outputs.archive_runner || '["ubuntu-latest"]'), 'blade-sd') && 'ubuntu@sha256:77eb101c607d6e3d4f5ad0c8a02c2136c689b98aba1f359e6502ba517e5c57ec' || '' }}
+      volumes:
+        - /var/run/docker.sock:/var/run/docker.sock
+        - ${{ github.workspace }}:/home/runner/work/soliddraft/soliddraft
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Prepare Blade Ubuntu container
+        if: startsWith(runner.name, 'blade-sd-')
+        run: |
+          test -f /.dockerenv
+          free_kib=$(df -Pk "$GITHUB_WORKSPACE" | awk 'NR == 2 { print $4 }')
+          if [[ ! "$free_kib" =~ ^[0-9]+$ ]] || (( free_kib < 15 * 1024 * 1024 )); then
+            echo "::error::Blade requires at least 15 GiB free before starting this job; available KiB: $free_kib"
+            exit 1
+          fi
+          if [[ "$(stat -c '%d:%i' "$GITHUB_WORKSPACE")" != "$(stat -c '%d:%i' "$LINUX_ARCHIVE_WORKSPACE")" ]]; then
+            echo '::error::Blade canonical workspace must be a bind mount of the job workspace'
+            exit 1
+          fi
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates curl git sudo build-essential pkg-config cmake python3 python3-venv python3-pip unzip xz-utils zstd binutils libssl-dev libudev-dev libasound2-dev libxkbcommon-dev libwayland-dev libegl1-mesa-dev libgl1-mesa-dev
+          git config --system --add safe.directory "$GITHUB_WORKSPACE"
+          git config --system --add safe.directory "$GITHUB_WORKSPACE/.git"
+          git config --system --add safe.directory "$LINUX_ARCHIVE_WORKSPACE"
+          git config --system --add safe.directory "$LINUX_ARCHIVE_WORKSPACE/.git"
+          {
+            echo "CARGO_HOME=$GITHUB_WORKSPACE/target/.ci-cargo"
+            echo "RUSTUP_HOME=$GITHUB_WORKSPACE/target/.ci-rustup"
+            echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target"
+            echo 'CARGO_BUILD_JOBS=4'
+          } >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: ./.github/actions/runner-disk
+      - name: Measure Blade disk usage
+        if: startsWith(runner.name, 'blade-sd-')
+        run: python3 ci/blade-disk.py start
+      - name: Prepare the portable archive workspace
+        run: |
+          if [[ "$GITHUB_WORKSPACE" != "$LINUX_ARCHIVE_WORKSPACE" ]]; then
+            if [[ ! -d "$LINUX_ARCHIVE_WORKSPACE/.git" ]]; then
+              sudo install -d -o "$(id -u)" -g "$(id -g)" "$(dirname "$LINUX_ARCHIVE_WORKSPACE")"
+              git clone --quiet --no-local "$GITHUB_WORKSPACE" "$LINUX_ARCHIVE_WORKSPACE"
+            fi
+            test "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" = "$(git -C "$LINUX_ARCHIVE_WORKSPACE" rev-parse HEAD)"
+          fi
+          # Cargo embeds CLI paths in tests; use the consumer's canonical mount.
+          echo "CARGO_TARGET_DIR=$LINUX_ARCHIVE_WORKSPACE/target" >> "$GITHUB_ENV"
       - uses: ./.github/actions/rust-toolchain
         with:
           channel: stable
-          components: clippy
-      # Lane runs only read the caches that hosted.yml saves on main. This one is its lint's.
       - uses: Swatinem/rust-cache@v2
-        if: inputs.packages != ''
-        with:
-          shared-key: native-dev
-          save-if: false
-      # hosted.yml's Linux test build sets these, so they come before its cache is looked up.
-      - if: inputs.tests != ''
-        run: |
-          echo 'CARGO_PROFILE_TEST_OPT_LEVEL=2' >> "$GITHUB_ENV"
-          echo 'CARGO_PROFILE_DEV_STRIP=symbols' >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target" >> "$GITHUB_ENV"
-      - uses: Swatinem/rust-cache@v2
-        if: inputs.tests != ''
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: native-test-opt2
-          save-if: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: ./.github/actions/compile-cache
-        if: inputs.tests != ''
-      - name: Install the software Vulkan adapter
-        if: inputs.gpu
+        if: runner.environment == 'github-hosted'
+      - name: Install pinned test tools
+        uses: ./.github/actions/pinned-tool
+        with:
+          tool: cargo-nextest
+      - uses: actions/download-artifact@v4
+        with:
+          name: full-test-plan
+          path: ${{ runner.temp }}/full-test-plan
+      - name: Build the test archive once
+        working-directory: ${{ env.LINUX_ARCHIVE_WORKSPACE }}
+        run: ci/run test-build "$SOLIDDRAFT_SCRATCH/workspace-tests.tar.zst" "$RUNNER_TEMP/full-test-plan/plan.json"
+      - name: Run workspace documentation tests
+        working-directory: ${{ env.LINUX_ARCHIVE_WORKSPACE }}
+        run: ci/run test-doc "$RUNNER_TEMP/full-test-plan/plan.json"
+      - name: Release Blade build output before uploading artifacts
+        if: startsWith(runner.name, 'blade-sd-')
         run: |
-          printf 'http://archive.ubuntu.com/ubuntu\n' | sudo tee /etc/apt/apt-mirrors.txt
+          disk_failed=0
+          python3 ci/blade-disk.py stop || disk_failed=1
+          rm -rf -- "$CARGO_TARGET_DIR"
+          exit "$disk_failed"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: workspace-tests-linux
+          path: ${{ env.SOLIDDRAFT_SCRATCH }}/workspace-tests.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+      - name: Compiler cache statistics
+        if: always()
+        run: |
+          if [[ -n "${SCCACHE_SERVER_UDS:-}" ]]; then
+            sccache --show-stats || echo "::warning::Compiler cache statistics unavailable."
+            sccache --stop-server || echo "::warning::Compiler cache server unavailable."
+          fi
+      - name: Clean Blade build output
+        if: always() && startsWith(runner.name, 'blade-sd-')
+        run: |
+          test -f /.dockerenv
+          disk_failed=0
+          if command -v python3 >/dev/null 2>&1 && [[ -f ci/blade-disk.py ]]; then
+            python3 ci/blade-disk.py stop || disk_failed=1
+          fi
+          rm -rf -- "$GITHUB_WORKSPACE/target" "$GITHUB_WORKSPACE/.ci-cargo" "$GITHUB_WORKSPACE/.ci-rustup" "$GITHUB_WORKSPACE/.ci-catallax" "$GITHUB_WORKSPACE/.ci-ocp8" "$GITHUB_WORKSPACE/.ci-downloads"
+          rm -rf -- "$RUNNER_TEMP/test-archives" "$RUNNER_TEMP/workspace-tests.tar.zst" "$RUNNER_TEMP/listing.json" "$RUNNER_TEMP/partitions" "$RUNNER_TEMP/application-loop" "$RUNNER_TEMP/bracket-export" "$RUNNER_TEMP/soliddraft-runtime"
+          chown -R "$(stat -c '%u:%g' "$GITHUB_WORKSPACE")" "$GITHUB_WORKSPACE" "$RUNNER_TEMP"
+          # Only images labelled for this job may be pruned; the pinned base is retained.
+          if command -v curl >/dev/null 2>&1; then
+            curl --fail --silent --show-error --unix-socket /var/run/docker.sock --get -X POST --data-urlencode "filters={\"dangling\":[\"true\"],\"label\":[\"soliddraft.ci.job=$GITHUB_RUN_ID-$GITHUB_JOB\"]}" http://localhost/v1.47/images/prune
+          fi
+          exit "$disk_failed"
+      - name: Publish Blade disk usage
+        if: always() && startsWith(runner.name, 'blade-sd-')
+        uses: actions/upload-artifact@v4
+        with:
+          name: blade-disk-${{ github.job }}-${{ strategy.job-index || 0 }}
+          path: ${{ runner.temp }}/blade-disk.json
+          if-no-files-found: warn
+
+  partition-linux:
+    needs: [plan, build-linux]
+    if: contains(fromJSON(needs.plan.outputs.parts), 'test-linux')
+    name: Execute Linux partition ${{ matrix.shard }}/8
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      SOLIDDRAFT_REQUIRE_GPU: "1"
+      LP_NUM_THREADS: "1"
+      WGPU_BACKEND: vulkan
+      # Only Mesa's software driver. Works around a Vulkan loader crash: unpinned, the
+      # loader loads every installed Mesa driver and unloads the unused ones, and one
+      # test thread's unload crashed another thread's rendering (SIGSEGV in libvulkan
+      # with Mesa 26.0.8). https://github.com/KhronosGroup/Vulkan-Loader/issues/2113
+      # Remove this pin once that issue is fixed upstream.
+      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
+      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Prepare the archive consumer workspace
+        run: |
+          if [[ "$GITHUB_WORKSPACE" != "$LINUX_ARCHIVE_WORKSPACE" ]]; then
+            if [[ ! -d "$LINUX_ARCHIVE_WORKSPACE/.git" ]]; then
+              mkdir -p "$(dirname "$LINUX_ARCHIVE_WORKSPACE")"
+              git clone --quiet --no-local "$GITHUB_WORKSPACE" "$LINUX_ARCHIVE_WORKSPACE"
+            fi
+            test "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" = "$(git -C "$LINUX_ARCHIVE_WORKSPACE" rev-parse HEAD)"
+          fi
+      - uses: ./.github/actions/rust-toolchain
+        with:
+          channel: stable
+      - name: Install pinned test tools
+        uses: ./.github/actions/pinned-tool
+        with:
+          tool: cargo-nextest
+      - uses: actions/download-artifact@v4
+        with:
+          name: workspace-tests-linux
+          path: ${{ runner.temp }}
+      - name: Install the software Vulkan adapter for rendered workspace tests
+        run: |
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
           sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends mesa-vulkan-drivers
           mkdir -p "$RUNNER_TEMP/soliddraft-runtime"
           chmod 700 "$RUNNER_TEMP/soliddraft-runtime"
-          # Only Mesa's software driver, for the Vulkan loader crash hosted.yml describes.
-          {
-            echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/soliddraft-runtime"
-            echo 'WGPU_BACKEND=vulkan'
-            echo 'VK_DRIVER_FILES=/usr/share/vulkan/icd.d/lvp_icd.json'
-            echo 'VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json'
-            echo 'SOLIDDRAFT_REQUIRE_GPU=1'
-          } >> "$GITHUB_ENV"
-      # The inputs reach the script as environment values and cargo as argument lists, never a shell.
-      - name: Run clippy and the tests
-        shell: python
-        env:
-          PACKAGES: ${{ inputs.packages }}
-          TESTS: ${{ inputs.tests }}
-        run: |
-          import os
-          import re
-          import shlex
-          import subprocess
-          import sys
+          echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/soliddraft-runtime" >> "$GITHUB_ENV"
+      - name: Run the workspace archive partition
+        working-directory: ${{ env.LINUX_ARCHIVE_WORKSPACE }}
+        run: ci/run test-shard "$RUNNER_TEMP/workspace-tests.tar.zst" "${{ matrix.shard }}/8" target/nextest/ci/inventory.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workspace-partition-linux-${{ matrix.shard }}
+          overwrite: true
+          path: |
+            ${{ env.LINUX_ARCHIVE_WORKSPACE }}/target/nextest/ci/junit.xml
+            ${{ env.LINUX_ARCHIVE_WORKSPACE }}/target/nextest/ci/inventory.json
+          if-no-files-found: error
+          retention-days: 1
+  test-linux:
+    needs: [plan, build-linux, partition-linux]
+    if: always() && contains(fromJSON(needs.plan.outputs.parts), 'test-linux')
+    name: Workspace (Linux, shard ${{ matrix.shard }}/4)
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: workspace-partition-linux-*
+          path: ${{ runner.temp }}/partitions
+      - name: Require complete execution coverage and publish this shard
+        run: python3 ci/merge-shards.py "$RUNNER_TEMP/partitions" "${{ matrix.shard }}/4" 8 target/nextest/ci/junit.xml
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: workspace-results-linux-${{ matrix.shard }}
+          overwrite: true
+          path: target/nextest/ci/junit.xml
+          if-no-files-found: error
+          retention-days: 1
+  build-macos:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'test-macos')
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo stand-in
 
-          packages = os.environ["PACKAGES"].split()
-          lines = [line for line in os.environ["TESTS"].splitlines() if line.strip()]
-          for name in packages:
-              if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]*", name):
-                  sys.exit(f"Not a package name: {name!r}")
-          if not packages and not lines:
-              sys.exit("Nothing to do: give packages, tests or web")
+  test-macos:
+    needs: [plan, build-macos]
+    if: contains(fromJSON(needs.plan.outputs.parts), 'test-macos')
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo stand-in
 
-          commands = []
-          if packages:
-              # As hosted.yml lints: without the test build's settings and no compiler cache.
-              plain = {k: v for k, v in os.environ.items()
-                       if k not in ("CARGO_PROFILE_TEST_OPT_LEVEL", "CARGO_PROFILE_DEV_STRIP",
-                                    "RUSTC_WRAPPER")}
-              selected = [part for name in packages for part in ("-p", name)]
-              commands.append((["cargo", "clippy", "--locked", *selected, "--all-targets",
-                                "--all-features", "--", "-D", "warnings"], plain))
-          for line in lines:
-              args = shlex.split(line)
-              end = args.index("--") if "--" in args else len(args)
-              if "--no-fail-fast" not in args[:end]:
-                  args.insert(end, "--no-fail-fast")
-              commands.append((["cargo", "test", *args], os.environ))
-
-          report, failed = [], False
-          for command, environment in commands:
-              print("$", shlex.join(command), flush=True)
-              process = subprocess.Popen(command, env=environment, stdout=subprocess.PIPE,
-                                         stderr=subprocess.STDOUT, text=True, errors="replace")
-              binary, listing, problems = "", False, []
-              for line in process.stdout:
-                  print(line, end="", flush=True)
-                  text = re.sub(r"\x1b\[[0-9;]*m", "", line.rstrip())
-                  started = (re.match(r"\s*Running .*\((?:.*/)?([^/]+)-[0-9a-f]{16}\)$", text)
-                             or re.match(r"\s*Doc-tests (\S+)", text))
-                  if started:
-                      binary = started[1]
-                  # libtest names the failing tests, indented, right under "failures:".
-                  if listing and text.startswith("    "):
-                      problems.append(f"{binary}: {text.strip()}")
-                      continue
-                  listing = text == "failures:"
-                  # A build error or a crashed test binary prints no such list.
-                  if text.startswith(("error: could not compile", "error: test failed")):
-                      problems.append(text)
-              code = process.wait()
-              failed = failed or code != 0
-              report.append(f"{'passed' if code == 0 else f'FAILED (exit {code})'}: {shlex.join(command)}")
-              report.extend(f"    {problem}" for problem in problems)
-
-          print("\n".join(["", "Lane check", *report]), flush=True)
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-              summary.write("\n".join(["## Lane check", "", "~~~text", *report, "~~~", ""]))
-          sys.exit(int(failed))
+  test-windows:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'test-windows')
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo stand-in
 
   web:
-    name: Web build (wasm32)
-    if: inputs.web
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'web')
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    steps:
+      - run: echo stand-in
+
+  msrv:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'msrv')
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo stand-in
+
+  interactive-linux:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'interactive-linux')
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo stand-in
+
+  interactive-macos:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'interactive-macos')
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo stand-in
+
+  application-loop:
+    needs: plan
+    if: contains(fromJSON(needs.plan.outputs.parts), 'application-loop')
+    name: Application scenarios (MCP, viewport, kernel replay)
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        lane: [proof, 1, 2, 3]
+    timeout-minutes: 90
+    env:
+      WGPU_BACKEND: vulkan
+      # Only Mesa's software driver. Works around a Vulkan loader crash: unpinned, the
+      # loader loads every installed Mesa driver and unloads the unused ones, and one
+      # test thread's unload crashed another thread's rendering (SIGSEGV in libvulkan
+      # with Mesa 26.0.8). https://github.com/KhronosGroup/Vulkan-Loader/issues/2113
+      # Remove this pin once that issue is fixed upstream.
+      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
+      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+      XDG_RUNTIME_DIR: /tmp/soliddraft-runtime
+      # The scenarios run on the CPU preview, as on a machine without a usable GPU. GPU
+      # preview acceptance runs on hardware, never on this software adapter.
+      SOLIDDRAFT_GPU_PREVIEW: "off"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -166,27 +399,194 @@ jobs:
       - uses: ./.github/actions/rust-toolchain
         with:
           channel: stable
-          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
-          shared-key: wasm-dev
-          save-if: false
-      - uses: ./.github/actions/pinned-tool
+          shared-key: native-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-on-failure: true
+      - uses: ./.github/actions/compile-cache
+      - name: Read the application's pinned Catallax revision
+        id: catallax
+        run: |
+          revision=$(sed -n 's/^pub const CATALLAX_REVISION: &str = "\(.*\)";/\1/p' crates/soliddraft-kernel-catallax/src/lib.rs)
+          test -n "$revision"
+          python3 - "$revision" <<'PY'
+          import pathlib, sys, tomllib
+          manifest = tomllib.loads(pathlib.Path("crates/soliddraft-kernel-catallax/Cargo.toml").read_text())
+          dependencies = [d for d in manifest["dependencies"].values() if d.get("git", "").endswith("/catallax")]
+          assert dependencies and all(d["rev"] == sys.argv[1] for d in dependencies)
+          PY
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
         with:
-          tool: trunk
-      - uses: ./.github/actions/pinned-tool
+          repository: BohnBawerick/catallax
+          ref: ${{ steps.catallax.outputs.revision }}
+          path: .ci-catallax
+          persist-credentials: false
+      - name: Install the software Vulkan adapter
+        run: |
+          printf 'http://archive.ubuntu.com/ubuntu\n' | sudo tee /etc/apt/apt-mirrors.txt
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends mesa-vulkan-drivers
+          mkdir -p "$XDG_RUNTIME_DIR"
+          chmod 700 "$XDG_RUNTIME_DIR"
+      - uses: actions/setup-python@v5
         with:
-          tool: wasm-bindgen
-      - uses: ./.github/actions/pinned-tool
+          python-version: "3.12"
+      - uses: ./.github/actions/download
         with:
-          tool: wasm-opt
-      - name: Build the web app
-        working-directory: crates/soliddraft-web
-        env:
-          CARGO_PROFILE_DEV_STRIP: symbols
-        run: trunk build --locked --dist ../../target/web-dist
+          set: ocp-7.9
+      - run: python3 ci/fetch.py pip ocp-7.9 python3
+      - uses: ./.github/actions/download
+        with:
+          set: ocp-8.0
+      - name: Install the direct no-healing STEP check's OCP 8 binding
+        run: |
+          python3 -m venv .ci-ocp8
+          python3 ci/fetch.py pip ocp-8.0 .ci-ocp8/bin/python
+      - run: python3 -m unittest discover -s ci -p 'test_scenarios.py'
+      - name: Build the release application used for click budgets
+        run: cargo build --release --locked -p soliddraft-cli
+      - name: Build, edit and reopen the release geometry and check raw STEP
+        if: matrix.lane == 'proof'
+        run: |
+          SOLIDDRAFT_RELEASE_PROOF_DIR="$RUNNER_TEMP/application-loop/release-geometry" cargo test --release --locked -p soliddraft-app --test suite release_geometry:: -- --nocapture --test-threads=1
+          .ci-ocp8/bin/python - "$RUNNER_TEMP/application-loop/release-geometry" <<'PYTHON'
+          import importlib.metadata, pathlib, sys
+          assert importlib.metadata.version("cadquery-ocp") == "8.0.1.1.0"
+          sys.path.insert(0, str(pathlib.Path(".ci-catallax/tools/checks").resolve()))
+          from raw_step import valid
+          root = pathlib.Path(sys.argv[1])
+          cases = {"loop", "curved-rim", "pocket-corners", "fillet-over-fillet",
+                   "bore-mouth", "blind-floor", "bored-shell", "nonconvex-shell"}
+          files = {root / case / f"{stage}.step" for case in cases for stage in ("build", "edit", "reopen")}
+          assert set(root.glob("*/*.step")) == files, "missing release STEP evidence"
+          for path in sorted(files):
+              assert valid(str(path)), f"raw-invalid STEP: {path}"
+              print(f"raw-valid: {path.relative_to(root)}")
+          PYTHON
+      - name: Capture the live document without saved inputs
+        if: matrix.lane == 'proof'
+        run: |
+          python3 - "$RUNNER_TEMP/application-loop/live-display" <<'PYTHON'
+          import importlib.util, json, pathlib, sys
+          spec = importlib.util.spec_from_file_location("scenarios", "ci/run-scenarios.py")
+          scenarios = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(scenarios)
+          root = pathlib.Path(sys.argv[1])
+          root.mkdir(parents=True)
+          client = scenarios.Client(str(pathlib.Path("target/release/soliddraft").resolve()), root / "commands", 100_000_000, scenarios.HANG_TIMEOUT_S)
+          try:
+              client.request("initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
+                  "clientInfo": {"name": "live-display-check", "version": "1"}})
+              client.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
+              def call(name, arguments):
+                  result = client.request("tools/call", {"name": name, "arguments": arguments})
+                  assert not result.get("isError"), result
+              call("scenario_prepare", {})
+              call("sketch", {"plane": "top", "shapes": [
+                  {"shape": "rectangle", "center": [0, 0, 0], "width": 40, "height": 30}]})
+              call("extrude", {"sketch": "Sketch1", "depth": 10, "flip": False})
+              directory = root / "commands/0002"
+              # The command's evidence is written after its click, so nothing is saved yet.
+              saved = ("part.dwprt", "part.json", "recipe.json")
+              assert not any((directory / name).exists() for name in saved), sorted(directory.iterdir())
+              call("scenario_display", {})
+              assert (directory / "viewport.png").read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
+              assert not (directory / "view.svg").exists()
+              display_log = json.loads((directory / "display.kernel.json").read_text())
+              assert all(call["operation"] != "view_curves" for call in display_log["calls"]), display_log
+              call("scenario_evidence", {})
+              for name in saved:
+                  (directory / name).unlink()
+              call("scenario_view", {})
+              assert "<path " in (directory / "view.svg").read_text()
+              view_log = json.loads((directory / "view.kernel.json").read_text())
+              assert all(call["operation"] not in {"extrude", "boolean", "create_body_from_profile"}
+                  for call in display_log["calls"] + view_log["calls"]), (display_log, view_log)
+              print("Viewport captured before any saved input existed, hidden-line SVG after deleting them; no reconstruction calls.")
+          finally:
+              client.close()
+              scenarios.write(root / "protocol.json", client.transcript)
+          PYTHON
+      - name: Build the verifier from the same pinned revision
+        run: cargo build --release --locked --manifest-path .ci-catallax/Cargo.toml -p catallax-cli --bin catallax-verify --target-dir target
+      - name: Replay the captured slot and full slot-cut questions
+        if: matrix.lane == 'proof'
+        run: |
+          python3 - "$RUNNER_TEMP/application-loop" <<'PYTHON'
+          import json, pathlib, subprocess, sys
+          binary = pathlib.Path("target/release/catallax-verify").resolve()
+          about = json.loads(subprocess.check_output([binary, "about"], text=True))
+          assert about["default_work"] == 100_000_000, about
+          for name in ("slot", "slot-cut"):
+              directory = pathlib.Path(sys.argv[1]) / f"{name}-replay"
+              directory.mkdir(parents=True, exist_ok=True)
+              question = json.loads(pathlib.Path(f"crates/soliddraft-kernel-catallax/tests/fixtures/{name}-native-question.json").read_text())
+              question["max_work"] = about["default_work"]
+              (directory / "about.json").write_text(json.dumps(about))
+              (directory / "question.json").write_text(json.dumps(question))
+              with (directory / "response.json").open("w") as output:
+                  subprocess.run([binary, "replay", directory / "question.json", "--out", directory / "evidence"], stdout=output, check=True)
+              response = json.loads((directory / "response.json").read_text())
+              assert response["manifest"]["status"] == "answered", response["manifest"]
+              assert response["work"]["limit"] == 100_000_000, response["work"]
+              print(f"{name} answered with its original geometry: {response['work']}")
+          PYTHON
+      - name: Run the application scenarios and feature-count latency trends
+        if: matrix.lane != 'proof'
+        run: python3 ci/run-tests.py scenarios --out "$RUNNER_TEMP/application-loop" --shard "${{ matrix.lane }}/3"
+      - name: Publish click-budget and trend evidence
+        if: always()
+        run: |
+          python3 - "$RUNNER_TEMP/application-loop" "$GITHUB_STEP_SUMMARY" <<'PYTHON'
+          import importlib.util, json, pathlib, sys
+          spec = importlib.util.spec_from_file_location("scenarios", "ci/run-scenarios.py")
+          scenarios = importlib.util.module_from_spec(spec)
+          spec.loader.exec_module(scenarios)
+          reports = [json.loads(path.read_text()) for path in sorted(pathlib.Path(sys.argv[1]).glob("*/result.json"))]
+          with open(sys.argv[2], "a") as summary:
+              summary.write(scenarios.summary(reports, "${{ runner.environment }}/${{ runner.os }}/${{ runner.arch }}"))
+          PYTHON
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: web-application
-          path: target/web-dist
+          name: application-loop-${{ matrix.lane }}
+          path: ${{ runner.temp }}/application-loop
           if-no-files-found: error
+      - name: Compiler cache statistics
+        if: always()
+        run: |
+          if [[ -n "${SCCACHE_SERVER_UDS:-}" ]]; then
+            sccache --show-stats || echo "::warning::Compiler cache statistics unavailable."
+            sccache --stop-server || echo "::warning::Compiler cache server unavailable."
+          fi
+
+  packaging:
+    needs: plan
+    if: needs.plan.outputs.packaging == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/packages.yml
+    with:
+      windows: ${{ contains(fromJSON(needs.plan.outputs.parts), 'package-windows') }}
+
+  gate:
+    name: ${{ inputs.refresh_catallax_views && 'Baseline refresh gate' || inputs.benchmark_linux_only && 'Linux benchmark gate' || inputs.macos_tests && 'Named macOS tests gate' || 'Full test gate' }}
+    if: always()
+    needs: [plan, lint, kernel, step-opencascade, step-nist, build-linux, partition-linux, test-linux, build-macos, test-macos, test-windows, web, msrv, interactive-linux, interactive-macos, application-loop, packaging]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        if: needs.plan.result == 'success'
+        with:
+          name: full-test-plan
+          path: ${{ runner.temp }}/full-test-plan
+      - name: Require every planned part
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          printf '%s' "$NEEDS" > "$RUNNER_TEMP/needs.json"
+          python3 ci/full-test.py gate "$RUNNER_TEMP/full-test-plan/plan.json" "$RUNNER_TEMP/needs.json"

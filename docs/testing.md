@@ -10,7 +10,8 @@ One person or agent owns this list, the test designer. Everyone else proposes te
 |---|---|---|---|
 | Merge test | Every pull request, every push to `main` | Format, lint, every quick test, the `journeys` and the tests in `ci/merge-tests.json` whatever they take, the main journeys in a real browser | `.github/workflows/merge.yml` |
 | Full test | Every night on `main`, every push to a `release/` branch, or by hand | Every test, scenario, browser check, outside reader, package and platform | `.github/workflows/hosted.yml` |
-| Planted faults | Every Sunday, and by hand | The merge test once for each fault in `ci/faults.json` | `.github/workflows/faults.yml` |
+| Edit speed | Every night on `main`, and by hand on a branch | Five ordinary edits on two builds, turn about on one machine | `.github/workflows/edit-speed.yml` |
+| Planted faults | Every Sunday, and by hand | The merge test once for each fault in `ci/faults.json`; the browser journeys for those marked `browser` | `.github/workflows/faults.yml` |
 
 The merge test has one goal: an answer within 20 minutes of a push. A release needs a green full test on its own commit.
 
@@ -56,7 +57,7 @@ SOLIDDRAFT_FAULT=hole-tip-lost cargo nextest run -p soliddraft-model
 
 Lint fails when a fault has lost its place, because the code around it changed. Move it to where the same mistake could be made now.
 
-Our own faults only show what we thought of. Now and then, let someone who has seen neither the tests nor the list write some twenty new ones, and count how many the merge test sees. That share is the honest measure of the tests. Add those faults to the list, and for each one missed, a test of its whole kind.
+Our own faults only show what we thought of. Now and then, let someone who has seen neither the tests nor the list write some twenty new ones, and count how many the merge test sees. That share is the honest measure of the tests: 54 of 66 and then 18 of 24 when this began, about three in four. The night's full test stands behind the rest. Add those faults to the list, and for each one missed, a test of its whole kind.
 
 **A fault that reached `main` adds its kind here first.** Plant it, see that no merge test notices, then add the test that does.
 

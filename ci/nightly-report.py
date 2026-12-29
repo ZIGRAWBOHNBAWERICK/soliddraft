@@ -15,7 +15,11 @@ import re
 import subprocess
 import sys
 
-TITLE = 'The full test fails on main'
+# Each run that is read has an issue of its own.
+WATCHED = {
+    'Hosted CI': ('hosted.yml', 'The full test fails on main', 'full test'),
+    'Edit speed': ('edit-speed.yml', 'An edit is slower on main', 'speed check'),
+}
 NIGHTS = 14
 # These jobs only repeat what another one found.
 ECHOES = re.compile(r'^Workspace \(Linux, shard|gate$')
@@ -24,6 +28,7 @@ COLOUR = re.compile(r'\x1b\[[0-9;]*m')
 NEXTEST = re.compile(r'\s*(?:TRY \d+ )?(FAIL|TIMEOUT|SIG[A-Z]+|ABORT)\s+\[[^\]]*\]\s+(?:\([^)]*\)\s+)?(\S+)\s+(\S.*?)\s*$')
 LIBTEST = re.compile(r'test (\S+)(?: - should panic)? \.\.\. FAILED$')
 UNITTEST = re.compile(r'(?:FAIL|ERROR): (test_\S+) \(')
+SLOWER = re.compile(r'slower: (.+), (\d+ to \d+ ms)$')
 
 
 def failures(log, job, step):
@@ -36,6 +41,8 @@ def failures(log, job, step):
             found[f'{match[2]} {match[3]}'] = how
         elif match := LIBTEST.match(line) or UNITTEST.match(line):
             found[match[1]] = 'failed'
+        elif match := SLOWER.match(line):
+            found[match[1]] = f'went from {match[2]}'
         elif line.startswith('{"bundle"'):
             try:
                 bundle = json.loads(line)
@@ -108,13 +115,17 @@ def merges(github, good, bad):
     return [(c['sha'][:9], c['commit']['message'].splitlines()[0]) for c in commits if len(c['parents']) == 1]
 
 
+def watched(run):
+    return WATCHED[run.get('name', 'Hosted CI')]
+
+
 def day(run):
     return run['created_at'][:10]
 
 
 def report(github, run, earlier):
     failed, _ = github.night(run['id'])
-    lines = [f"The nightly full test of {day(run)} on [`{run['head_sha'][:9]}`]"
+    lines = [f"The nightly {watched(run)[2]} of {day(run)} on [`{run['head_sha'][:9]}`]"
              f"({run['html_url']}) {'was stopped before its end' if run['conclusion'] == 'cancelled' else 'failed'}."]
     if not failed:
         return '\n'.join([*lines, '', 'No job names a failure. Read the run.']), failed
@@ -141,14 +152,15 @@ def report(github, run, earlier):
 
 
 def publish(github, run, text, green):
-    issues = [i for i in github.read('issues?state=open&per_page=100') if i['title'] == TITLE and 'pull_request' not in i]
+    title = watched(run)[1]
+    issues = [i for i in github.read('issues?state=open&per_page=100') if i['title'] == title and 'pull_request' not in i]
     if green:
         for issue in issues:
-            github.call(f"issues/{issue['number']}/comments", '-f', f"body=The nightly full test of {day(run)} passed.")
+            github.call(f"issues/{issue['number']}/comments", '-f', f"body=The nightly {watched(run)[2]} of {day(run)} passed.")
             github.call(f"issues/{issue['number']}", '-X', 'PATCH', '-f', 'state=closed')
         return
     if not issues:
-        github.call('issues', '-f', f'title={TITLE}', '-f', f'body={text}')
+        github.call('issues', '-f', f'title={title}', '-f', f'body={text}')
         return
     number = issues[0]['number']
     github.call(f'issues/{number}', '-X', 'PATCH', '-f', f'body={text}')
@@ -162,11 +174,11 @@ def main():
     args = parser.parse_args()
     github = GitHub(os.environ.get('GITHUB_REPOSITORY', 'ZIGRAWBOHNBAWERICK/soliddraft'))
     run = github.read(f'actions/runs/{args.run}')
-    nights = github.read(f'actions/workflows/hosted.yml/runs?event=schedule&branch=main&per_page={2 * NIGHTS}')
+    nights = github.read(f'actions/workflows/{watched(run)[0]}/runs?event=schedule&branch=main&per_page={2 * NIGHTS}')
     earlier = [n for n in nights['workflow_runs'] if n['created_at'] < run['created_at']
                and n['status'] == 'completed'][:NIGHTS]
     green = run['conclusion'] == 'success'
-    text = f"The nightly full test of {day(run)} passed." if green else report(github, run, earlier)[0]
+    text = f"The nightly {watched(run)[2]} of {day(run)} passed." if green else report(github, run, earlier)[0]
     print(text)
     if summary := os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(summary, 'a') as out:

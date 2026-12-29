@@ -172,7 +172,13 @@ same arguments and finds its controls by name.
 
 After a deliberate Catallax pin change, manually dispatch Hosted CI with `refresh_catallax_views` enabled to run only the three view and drawing baseline generators. This skips adapter tests, workspace tests, scenarios, web builds and packaging. Its gate is named `Baseline refresh gate`, so it cannot supply the required `Merge gate` result for a pull request. Download the `catallax-view-baseline` artifact, review its diff and commit the generated JSON and SVG files. Require a normal run against that committed baseline before merging.
 
-`edit-speed.yml` times the five ordinary edits on a pull request that touches the kernel interface, the Catallax adapter or the model. `ci/edit_speed.py` builds the fork point and the head, alternates them on one CPU with one warmup pair and nine measured pairs, and writes click and topology medians to the run summary and the `edit-speed` artifact. A difference in a part file, recipe, kernel question, view or command answer fails the job. Timing never does, and kernel work may differ between the two revisions. The job sits outside the merge gate. A pull request that moves the Catallax pin runs two kernels, whose answers may rightly differ, so each revision is compared only with its own runs and the summary labels the medians as a pin move, not a same-kernel comparison.
+`edit-speed.yml` watches how long a person waits for five ordinary edits. It builds two commits, alternates them on one CPU with one warmup pair and nine measured pairs, and writes the medians to the run summary and the `edit-speed` artifact. It fails when an edit's median click takes a tenth longer and 20 ms more, and lost at least eight of the nine pairs. In 18 earlier runs none rose by more than 3.3 percent. Two release builds take most of an hour, so no merge waits for it. Every night it measures main against the last main that passed, and the nightly report opens the issue "An edit is slower on main" with the edit's name and the merges in between. By hand it measures a branch against the point where it left main:
+
+```sh
+gh workflow run edit-speed.yml --ref <branch>
+```
+
+Do that for a change on the rebuild path or a new Catallax pin when speed is the question. A slower edit that is meant is accepted by a run on main with main's own commit as `base`. It no longer compares the answers of the two builds: in 589 runs that found 14 differences, and whether an answer is right is for the tests to say.
 
 The same job writes the CPU model from `lscpu` and a calibration figure above the medians, and keeps both in `host.json`, `lscpu.txt` and `report.json` in the artifact. The figure is the fastest of seven rounds of a fixed pure-Python workload on the pinned CPU, so it uses no SolidDraft or Catallax code. A different Python version moves it, so it is printed with the Python version. Read the results by these rules:
 
@@ -317,7 +323,7 @@ The running selector and its map are the candidate policy; `--head` names the tr
 | `ci/check-field-moments.py`, `ci/check-graded-stl.py`, `ci/check-gyroid-stl.py`, `ci/check-lattice-stl.py` | `application-loop` | Called by `ci/run-scenarios.py` |
 | `ci/check-step.py` | `step-opencascade`, `application-loop` | OpenCASCADE job, and called by `ci/run-scenarios.py` |
 | [PMI checkers](../ci/check-consumers/step-pmi.json) and [PMI fixtures](../ci/check-consumers/fixtures-pmi.json) | See the linked maps | [Hosted manufacturing information checks](#hosted-manufacturing-information-checks), browser STEP import and Python discovery in lint |
-| `ci/edit_speed.py`, `ci/test_edit_speed.py` | None | The `edit-speed.yml` pull request workflow, and Python discovery in lint |
+| `ci/edit_speed.py`, `ci/test_edit_speed.py` | None | The nightly `edit-speed.yml` workflow, and Python discovery in lint |
 | `ci/balance.py`, `ci/test-durations.json`, `ci/test-durations-macos.json` | `test-linux`, `test-macos` | Current test inventory partitioning |
 | `ci/scenario-durations.json` | `application-loop` | Current scenario inventory partitioning |
 | `ci/install-tool.py`, `ci/tools`, `ci/bootstrap` | all | Pinned tool installation and cache identity |

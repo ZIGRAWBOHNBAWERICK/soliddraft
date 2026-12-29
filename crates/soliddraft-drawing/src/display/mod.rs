@@ -33,7 +33,7 @@ pub use tables::{
     REVISION_COLUMNS, bend_table_size, hole_table_size, revision_table_home, revision_table_size, table_bounds,
     table_home,
 };
-pub(crate) use tables::{fits_sheet, keep_above_title_block};
+pub(crate) use tables::{fits_sheet, keep_above_title_block, nearest_fit};
 pub use views::{LocationLabel, hatch_lines, location_labels, zone_at};
 
 /// What a path or text is for; the canvas and the writers map roles to colours, layers

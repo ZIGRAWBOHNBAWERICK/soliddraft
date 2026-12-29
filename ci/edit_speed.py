@@ -1,13 +1,12 @@
 #!/usr/bin/env python3
-"""Pair the five ordinary edits on a pull request and its base, and compare their answers.
+"""Pair the five ordinary edits on two commits, and say which of them got slower.
 
 Both revisions run the head's scenario runner on one CPU in alternating order. One warmup
-pair is discarded. Answers must match in every run; kernel work may differ, so it is
-recorded, never compared. Timing means nothing outside a hosted runner.
+pair is discarded. Timing means nothing outside a hosted runner.
 
-A pull request that moves the Catallax pin runs two kernels, whose answers may rightly
-differ. Each revision then has to agree only with itself, and the medians are labelled as a
-pin move, not a same-kernel comparison.
+Every run of one revision must give the same answers, or its times are no times of one edit.
+Whether the answers are right is for the tests to say, not for a comparison with the build
+before: that would only hold on to old numbers.
 
 Hosted runners differ in CPU, so each run records its CPU model and a calibration figure.
 """
@@ -32,6 +31,10 @@ LABELS = {("bracket", 27): "Bracket dimension", ("bracket", 43): "Bracket value"
           ("references", 18): "Reference dimension"}
 MEASURED_PAIRS = 9
 CALIBRATION_ROUNDS = 7
+# An edit counts as slower when its median click takes a tenth longer, a person could notice it,
+# and it lost all pairs but one: a shared machine stalls now and then. In 18 runs before this
+# was written no median rose by more than 3.3 percent.
+LONGER, NOTICED_MS, LUCKY_PAIRS = 1.1, 20, 1
 PIN = re.compile(r'pub const CATALLAX_REVISION: &str = "([0-9a-f]{40})";')
 PIN_SOURCE = "crates/soliddraft-kernel-catallax/src/lib.rs"
 
@@ -75,129 +78,20 @@ def truncated(source, targets):
     return {**source, "steps": steps}
 
 
-def pin_moved(kernels):
-    return kernels["baseline"] != kernels["candidate"]
-
-
-def answer_group(name, revision, kernels):
-    """Which runs must give one answer: every run of a scenario, or each kernel's own."""
-    return (name, revision) if pin_moved(kernels) else name
-
-
-def comparison(kernels):
-    if pin_moved(kernels):
-        return "pin move: part files, recipes, kernel questions, views and command answers identical within each revision"
-    return "identical part files, recipes, kernel questions, views and command answers in every run"
-
-
 def heading(pins, kernels, pairs):
     line = f"Base `{pins[0]}`, head `{pins[1]}`, {pairs} measured pairs.\n\n"
-    if not pin_moved(kernels):
+    if kernels["baseline"] == kernels["candidate"]:
         return line
-    return (f"**Pin move, not a same-kernel comparison.** Base runs Catallax `{kernels['baseline']}`, head runs "
-            f"Catallax `{kernels['candidate']}`. Each revision's answers are compared only with its own runs. "
-            "These figures show the pin and the application change together.\n\n" + line)
+    return (f"Base runs Catallax `{kernels['baseline']}`, head runs Catallax `{kernels['candidate']}`. "
+            "These figures show the engine and the application change together.\n\n" + line)
 
 
-# Answers the comparator reads as values, not bytes. A field may be new or gone in them.
-PARSED = re.compile(r"\d{4}/(?:command\.json|part\.dwprt:manifest\.json)|protocol\.json")
-ABSENT = object()
-
-
-def opened(value):
-    """The value with every text that is a JSON object read as one, so that a pointer goes on into it."""
-    if isinstance(value, dict):
-        return {key: opened(inner) for key, inner in value.items()}
-    if isinstance(value, list):
-        return [opened(inner) for inner in value]
-    if isinstance(value, str) and value.startswith("{"):
-        try:
-            return opened(json.loads(value))
-        except json.JSONDecodeError:
-            pass
-    return value
-
-
-def load_expected_differences(path):
-    """Read exact, reviewable JSON differences for this PR's baseline/candidate pair."""
-    expected = {}
-    for entry in json.loads(path.read_bytes()):
-        scenario, file, pointer = (entry[key] for key in ("scenario", "file", "pointer"))
-        before, after = entry.get("baseline", ABSENT), entry.get("candidate", ABSENT)
-        scalars = all(type(value) in (str, int, float, bool, type(None)) for value in (before, after))
-        added_or_gone = (before is ABSENT) != (after is ABSENT)
-        if (scenario not in TARGETS
-                or not (PARSED.fullmatch(file) or re.fullmatch(r"\d{4}/(?:question-\d+|recipe)\.json", file))
-                or not re.fullmatch(r"(?:/(?:[^~/]|~[01])*)+", pointer)
-                or not (scalars or (added_or_gone and PARSED.fullmatch(file)))
-                or (scalars and json.dumps(before) == json.dumps(after))
-                or not entry["reason"].strip()):
-            raise ValueError(f"invalid expected edit difference: {entry}")
-        fields = expected.setdefault(scenario, {}).setdefault(file, {})
-        if pointer in fields:
-            raise ValueError(f"duplicate expected edit difference: {scenario}/{file}{pointer}")
-        fields[pointer] = before, after
-    return expected
-
-
-# Keep the JSON token spans so every byte outside a listed scalar still has to match.
-JSON_TOKEN = re.compile(r'"(?:[^"\\]|\\.)*"|[{}\[\]:,]|[^ \t\r\n{}\[\]:,]+', re.DOTALL)
-
-
-def json_scalars(text):
-    tokens = iter(JSON_TOKEN.finditer(text))
-
-    def walk(token, pointer):
-        if token[0] not in ("{", "["):
-            yield pointer, token
-            return
-        obj = token[0] == "{"
-        end = "}" if obj else "]"
-        token = next(tokens)
-        index = 0
-        while token[0] != end:
-            if obj:
-                key = json.loads(token[0]).replace("~", "~0").replace("/", "~1")
-                next(tokens)  # colon
-                token = next(tokens)
-            else:
-                key = str(index)
-                index += 1
-            yield from walk(token, f"{pointer}/{key}")
-            if next(tokens)[0] == end:
-                return
-            token = next(tokens)
-
-    yield from walk(next(tokens), "")
-
-
-def mask_expected(text, expected, side, label):
-    text = text.decode()
-    # These paths point to JSON scalars, not arbitrary substrings or whole subtrees.
-    json.loads(text)
-    pending = expected.copy()
-    chunks, end = [], 0
-    for pointer, token in json_scalars(text):
-        if pointer not in pending:
-            continue
-        value = pending.pop(pointer)[side]
-        if json.dumps(json.loads(token[0])) != json.dumps(value):
-            raise AssertionError(f"unexpected value in {label}: {pointer}")
-        chunks.extend((text[end:token.start()], "\0"))
-        end = token.end()
-    if pending:
-        raise AssertionError(f"expected difference missing in {label}: {min(pending)}")
-    return "".join((*chunks, text[end:]))
-
-
-def parsed_answer(comparator, bundle, name, pins):
-    """The protocol, a command answer or a saved part's manifest, without what may differ in every run."""
-    if name == "protocol.json":
-        return opened(json.loads(comparator.text(bundle / name, bundle, pins))), None
+def answer(comparator, bundle, name, pins):
+    """A command's answer or a saved part's manifest, without what differs in every run."""
     if name.endswith("/command.json"):
         value = json.loads(comparator.text(bundle / "commands" / name, bundle, pins))
         value["rebuild"].pop("background_meshes_rebuilt", None)
-        return opened(value), None
+        return value, None
     file, entry = name.split(":")
     written, data = comparator.zip_entries(bundle / "commands" / file)[entry]
     value = json.loads(comparator.normalise(data, pins))
@@ -205,48 +99,12 @@ def parsed_answer(comparator, bundle, name, pins):
     return value, written
 
 
-def take_expected(value, expected, side, label):
-    """Removes each listed field from a parsed answer, after checking what it holds."""
-    for pointer, sides in expected.items():
-        *parents, last = [key.replace("~1", "/").replace("~0", "~") for key in pointer.split("/")[1:]]
-        holder = value
-        for key in parents:
-            holder = holder[int(key)] if isinstance(holder, list) else holder.get(key, {})
-        last = int(last) if isinstance(holder, list) else last
-        there = isinstance(last, int) or last in holder
-        found = holder[last] if there else ABSENT
-        same = found is sides[side] if ABSENT in (found, sides[side]) else json.dumps(found) == json.dumps(sides[side])
-        if not same:
-            raise AssertionError(f"unexpected value in {label}: {pointer}")
-        if isinstance(holder, dict):
-            holder.pop(last, None)
-        else:
-            holder[last] = None
-
-
-def compare_answers(comparator, left, right, pins, expected=None):
-    """Accept only exact listed field changes and differences in background mesh delivery."""
-    pending = {} if expected is None else expected.copy()
+def compare_answers(comparator, left, right, pins):
+    """Two runs of one revision may differ only in names made anew and in background meshes."""
     for difference in comparator.problems(left, right, pins):
-        fields = pending.pop(difference, {})
-        # Every byte of the protocol counts unless a field of it is listed.
-        if PARSED.fullmatch(difference) and (fields or difference != "protocol.json"):
-            answers = [parsed_answer(comparator, root, difference, pins) for root in (left, right)]
-            for side, (value, _) in enumerate(answers):
-                take_expected(value, fields, side, f"{(left, right)[side]}: {difference}")
-            if answers[0] == answers[1]:
-                continue
-        elif fields:
-            masked = [
-                mask_expected(comparator.normalise((root / "commands" / difference).read_bytes(), pins),
-                              fields, side, f"{root}: {difference}")
-                for side, root in enumerate((left, right))
-            ]
-            if masked[0] == masked[1]:
-                continue
-        raise AssertionError(f"application answers differ in {right}: {difference}")
-    if pending:
-        raise AssertionError(f"expected difference missing in {right}: {min(pending)}{min(pending[min(pending)])}")
+        read = re.fullmatch(r"\d{4}/(?:command\.json|part\.dwprt:manifest\.json)", difference)
+        if not (read and answer(comparator, left, difference, pins) == answer(comparator, right, difference, pins)):
+            raise AssertionError(f"two runs of one revision answer differently in {right}: {difference}")
 
 
 def sample(folder, step):
@@ -282,6 +140,13 @@ def medians(samples):
                         faster_pairs=sum(rows["candidate"][pair]["click_ms"] < rows["baseline"][pair]["click_ms"]
                                          for pair in rows["candidate"])))
     return out
+
+
+def slower(rows):
+    """The edits a person has to wait longer for."""
+    waits = [(row, row["baseline"]["click_ms"], row["candidate"]["click_ms"]) for row in rows]
+    return [(row["label"], before, after) for row, before, after in waits
+            if after > LONGER * before and after - before > NOTICED_MS and row["faster_pairs"] <= LUCKY_PAIRS]
 
 
 def table(rows):
@@ -350,9 +215,6 @@ def run(args):
     comparator = load(args.app / "ci/compare-scenario-bundles.py", "compare_bundles")
     pins = os.environ["BASE_SHA"], os.environ["HEAD_SHA"]
     kernels = json.loads((args.binaries / "kernels.json").read_text())
-    expected = load_expected_differences(args.expected_differences) if args.expected_differences else {}
-    if expected and pin_moved(kernels):
-        raise ValueError("expected edit differences require the same Catallax pin")
     scenarios = args.out / "inputs"
     scenarios.mkdir()
     for name, targets in TARGETS.items():
@@ -376,13 +238,9 @@ def run(args):
                 assert result.returncode == 0, f"scenario failed: {dest.parent / (name + '.log')}"
                 report = json.loads((dest / "result.json").read_text())
                 assert report["pass"], f"incomplete or failed scenario: {dest}"
-                group = answer_group(name, revision, kernels)
-                if group in references:
-                    first_revision, first = references[group]
-                    allowed = expected.get(name) if (first_revision, revision) == ("baseline", "candidate") else None
-                    compare_answers(comparator, first, dest, pins, allowed)
-                else:
-                    references[group] = revision, dest
+                first = references.setdefault((name, revision), dest)
+                if first != dest:
+                    compare_answers(comparator, first, dest, pins)
                 for number in targets:
                     row = dict(pair=pair, warmup=pair == 0, revision=revision, scenario=name, step=number,
                                load_before=load_before, load_after=os.getloadavg(),
@@ -394,8 +252,7 @@ def run(args):
     report = dict(base=pins[0], head=pins[1], core=core, host=host, measured_pairs=MEASURED_PAIRS,
                   binary_sha256={r: hashlib.sha256((args.binaries / r).read_bytes()).hexdigest()
                                  for r in ("baseline", "candidate")},
-                  catallax=kernels, pin_move=pin_moved(kernels), comparison=comparison(kernels),
-                  medians=rows, samples=samples)
+                  catallax=kernels, medians=rows, samples=samples)
     (args.out / "report.json").write_text(json.dumps(report, indent=2) + "\n")
     title = heading(pins, kernels, MEASURED_PAIRS)
     print(title + host_line(host) + "\n" + table(rows))
@@ -403,6 +260,11 @@ def run(args):
     if summary:
         with open(summary, "a") as out:
             out.write(title + host_line(host) + "\n" + table(rows))
+    waits = slower(rows)
+    for label, before, after in waits:
+        # ci/nightly-report.py reads these lines.
+        print(f"slower: {label}, {before:.0f} to {after:.0f} ms", flush=True)
+    return int(bool(waits))
 
 
 if __name__ == "__main__":
@@ -412,6 +274,5 @@ if __name__ == "__main__":
     parser.add_argument("--binaries", type=lambda value: Path(value).resolve(), required=True)
     parser.add_argument("--verifier", type=lambda value: Path(value).resolve())
     parser.add_argument("--out", type=lambda value: Path(value).resolve())
-    parser.add_argument("--expected-differences", type=Path, help="JSON field changes declared for this PR")
     arguments = parser.parse_args()
-    {"build": build, "run": run}[arguments.mode](arguments)
+    sys.exit({"build": build, "run": run}[arguments.mode](arguments))

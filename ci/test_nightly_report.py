@@ -33,6 +33,15 @@ class NightlyReport(unittest.TestCase):
         self.assertIn('The night of 2026-12-02 did not have it', text)
         self.assertIn('- abcdefabc Batch 7', text)
 
+    def test_each_run_that_is_read_has_its_own_issue(self):
+        titles = {watched[1] for watched in REPORT['WATCHED'].values()}
+        self.assertEqual(len(titles), len(REPORT['WATCHED']))
+        for name, (workflow, _, what) in REPORT['WATCHED'].items():
+            text = pathlib.Path(__file__).parent.parent.joinpath('.github/workflows', workflow).read_text()
+            self.assertTrue(text.startswith(f'name: {name}\n'))
+            report, _ = REPORT['report'](Nights(), {**night(4), 'name': name}, [night(3), night(2), night(1)])
+            self.assertIn(f'The nightly {what} of 2026-12-04', report)
+
     def test_each_kind_of_log_names_its_failures(self):
         log = '\n'.join([
             '2026-12-28T04:00:00.0Z \x1b[31m        FAIL\x1b[0m [ 123.646s] ( 293/1887) app::ai_settings a_window_test',
@@ -44,6 +53,9 @@ class NightlyReport(unittest.TestCase):
         self.assertEqual(REPORT['failures'](log, 'A job', 'A step'), {
             'app::ai_settings a_window_test': 'failed', 'model::plastic a_slow_test': 'ran out of time',
             'tests::a_unit_test': 'failed', 'test_a_script': 'failed', 'scenario bracket': 'failed'})
+        # A slower edit keeps its name from night to night, whatever its times are.
+        self.assertEqual(REPORT['failures']('slower: Bracket value, 120 to 310 ms', 'Paired edit timing', 'Pair'),
+                         {'Bracket value': 'went from 120 to 310 ms'})
         self.assertEqual(REPORT['failures']('nothing', 'A job', 'A step'), {'A job: A step': 'failed'})
 
 

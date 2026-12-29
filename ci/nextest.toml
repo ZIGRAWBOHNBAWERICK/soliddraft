@@ -1,9 +1,11 @@
 [profile.ci]
 fail-fast = false
-slow-timeout = { period = "60s", terminate-after = 10 }
+# It is there for a test that hangs. The slowest take seven minutes, and half as long again on
+# GitHub's slower machines.
+slow-timeout = { period = "60s", terminate-after = 15 }
 
 # Windows CI renders on Direct3D 12's software adapter, which takes the rendered app tests
-# past ten minutes; Linux and macOS keep the ten-minute limit.
+# past that.
 [[profile.ci.overrides]]
 platform = 'cfg(windows)'
 slow-timeout = { period = "60s", terminate-after = 30 }

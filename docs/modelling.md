@@ -129,7 +129,8 @@ An extrusion or cut has these choices besides its end and depth:
   nearest solid feature above it.
 - Direction 2 also goes against the first direction from the same start, blind, through
   all, up to the next face or up to a face. With a length both ways the extrusion is one
-  sweep through its start. With a face limit or a sharp taper it is one sweep each way.
+  sweep through its start. With a face limit, a draft or a sharp taper it is one sweep each
+  way.
 - Thin feature sweeps a wall along the sketch's lines, arcs and circles instead of the
   closed regions: on one side (outside a closed contour unless reversed), centred, or on
   both sides with two thicknesses. An open chain's wall gets a straight end at each end.
@@ -138,8 +139,12 @@ An extrusion or cut has these choices besides its end and depth:
   region. A contour is named by the sketch curves around it, so moving them keeps it and
   deleting one loses it.
 
-The Draft option works without Direction 2 and Thin feature. With either on, the box is
-grey and says which to turn off.
+Draft slopes the sides by its angle from where the extrusion starts, inward as it goes, or
+outward. The shape is sloped first and then joins or cuts the part, so a boss that starts on
+a face, a cut that starts in the air and a cut from inside the part all keep the profile's
+size at their start. With Direction 2 each way slopes from the start. It is refused from a
+curved start, with a thin feature and beside a sharp taper, with what to use instead, and
+when the sides meet before the extrusion reaches its end.
 
 Sharp taper narrows the sides by its angle as they leave the start, with sharp corners
 where they meet; a negative angle widens them, and each hole in the profile widens as

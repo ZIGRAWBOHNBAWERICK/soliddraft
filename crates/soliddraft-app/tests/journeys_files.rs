@@ -2,23 +2,25 @@
 //! assembly files, robot files, imports in each unit, mass and Measure, against sums done by hand.
 
 use std::collections::BTreeSet;
-use std::f64::consts::PI;
+use std::f64::consts::{PI, TAU};
 use std::io::Read;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use egui_kittest::Harness;
-use glam::{DMat3, DQuat, DVec3};
+use glam::{DMat3, DQuat, DVec2, DVec3};
 use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
-use soliddraft_app::document::Selection;
+use soliddraft_app::document::{Command, Selection};
 use soliddraft_app::measure::{self, Pick};
 use soliddraft_app::state::{AppState, DisplayUnit};
 use soliddraft_app::viewport::ViewportEvents;
 use soliddraft_assembly::{AssemblyDocument, OccurrencePath};
 use soliddraft_assistant::{Caller, tools::call_checked};
+use soliddraft_drawing::ViewKind;
 use soliddraft_materials::{Appearance, Srgb};
 use soliddraft_model::AppearanceTarget;
+use soliddraft_model::configs::Edit;
 
 struct Shop {
     state: AppState,
@@ -1489,6 +1491,468 @@ fn measure_says_sizes_distances_and_centres_in_the_unit_shown() {
                     misses.push(what);
                 }
             }
+        }
+    }
+    assert!(misses.is_empty(), "{}", misses.join("\n"));
+}
+
+/// A straight piece of an outline, or an arc that runs counter-clockwise from the first end to the
+/// second. A circle has both ends in one place.
+#[derive(Clone, Copy, Debug)]
+struct Curve {
+    ends: [DVec2; 2],
+    round: Option<(DVec2, f64)>,
+}
+
+impl Curve {
+    fn line(from: [f64; 2], to: [f64; 2]) -> Self {
+        Self { ends: [from.into(), to.into()], round: None }
+    }
+
+    fn arc(centre: [f64; 2], radius: f64, from: [f64; 2], to: [f64; 2]) -> Self {
+        Self { ends: [from.into(), to.into()], round: Some((centre.into(), radius)) }
+    }
+
+    /// How far an arc turns, a whole turn when it ends where it starts.
+    fn sweep(&self, centre: DVec2) -> f64 {
+        let [from, to] = self.ends.map(|p| (p - centre).to_angle());
+        let turn = (to - from).rem_euclid(TAU);
+        if turn < 1e-9 || turn > TAU - 1e-9 { TAU } else { turn }
+    }
+
+    fn length(&self) -> f64 {
+        self.round.map_or(self.ends[0].distance(self.ends[1]), |(centre, radius)| radius * self.sweep(centre))
+    }
+
+    fn holds(&self, p: DVec2, off: f64) -> bool {
+        let [from, to] = self.ends;
+        if let Some((centre, radius)) = self.round {
+            let past = ((p - centre).to_angle() - (from - centre).to_angle()).rem_euclid(TAU);
+            let spare = off / radius;
+            return (p.distance(centre) - radius).abs() <= off
+                && (past <= self.sweep(centre) + spare || past >= TAU - spare);
+        }
+        let along = ((p - from).dot(to - from) / (to - from).length_squared()).clamp(0.0, 1.0);
+        p.distance(from + (to - from) * along) <= off
+    }
+
+    /// Points along it, close enough together to add up to its length. A line has its middle too,
+    /// which tells it from an arc between the same two ends.
+    fn points(&self) -> Vec<DVec2> {
+        let [from, to] = self.ends;
+        let Some((centre, radius)) = self.round else { return vec![from, (from + to) / 2.0, to] };
+        let (start, sweep) = ((from - centre).to_angle(), self.sweep(centre));
+        (0..=256).map(|i| centre + radius * DVec2::from_angle(start + sweep * f64::from(i) / 256.0)).collect()
+    }
+}
+
+/// A plate with every way an arc can run round it. The outline goes counter-clockwise:
+/// - a knob below the bottom edge and a bump on the right one, which it goes round
+///   counter-clockwise, more and less than half a turn, and a round corner at the top right;
+/// - a bite in the bottom edge and one in the left, which it goes round clockwise, less and more
+///   than half a turn, and a notch in the top with both of its inner corners round.
+///
+/// Each arc is given counter-clockwise, so one the outline goes round clockwise has its ends
+/// swapped. Every end is square to its centre or on a 3-4-5 triangle from it.
+fn plate_outline() -> Vec<Curve> {
+    vec![
+        Curve::line([0.0, 0.0], [11.0, 0.0]),
+        Curve::arc([15.0, -3.0], 5.0, [11.0, 0.0], [19.0, 0.0]),
+        Curve::line([19.0, 0.0], [37.0, 0.0]),
+        Curve::arc([45.0, -6.0], 10.0, [53.0, 0.0], [37.0, 0.0]),
+        Curve::line([53.0, 0.0], [60.0, 0.0]),
+        Curve::line([60.0, 0.0], [60.0, 12.0]),
+        Curve::arc([54.0, 20.0], 10.0, [60.0, 12.0], [60.0, 28.0]),
+        Curve::line([60.0, 28.0], [60.0, 35.0]),
+        Curve::arc([55.0, 35.0], 5.0, [60.0, 35.0], [55.0, 40.0]),
+        Curve::line([55.0, 40.0], [40.0, 40.0]),
+        Curve::line([40.0, 40.0], [40.0, 33.0]),
+        Curve::arc([37.0, 33.0], 3.0, [37.0, 30.0], [40.0, 33.0]),
+        Curve::line([37.0, 30.0], [31.0, 30.0]),
+        Curve::arc([31.0, 33.0], 3.0, [28.0, 33.0], [31.0, 30.0]),
+        Curve::line([28.0, 33.0], [28.0, 40.0]),
+        Curve::line([28.0, 40.0], [0.0, 40.0]),
+        Curve::line([0.0, 40.0], [0.0, 24.0]),
+        Curve::arc([3.0, 20.0], 5.0, [0.0, 16.0], [0.0, 24.0]),
+        Curve::line([0.0, 16.0], [0.0, 0.0]),
+    ]
+}
+
+/// A round hole, a hole that is more than half of a circle closed by its chord, one that is less
+/// than half, and a slot with a half turn at each end.
+fn plate_holes() -> Vec<Curve> {
+    vec![
+        Curve::arc([50.0, 22.0], 2.5, [52.5, 22.0], [52.5, 22.0]),
+        Curve::arc([20.0, 20.0], 5.0, [17.0, 16.0], [17.0, 24.0]),
+        Curve::line([17.0, 24.0], [17.0, 16.0]),
+        Curve::arc([33.0, 16.0], 5.0, [36.0, 20.0], [30.0, 20.0]),
+        Curve::line([30.0, 20.0], [36.0, 20.0]),
+        Curve::arc([30.0, 10.0], 2.0, [30.0, 12.0], [30.0, 8.0]),
+        Curve::line([30.0, 8.0], [36.0, 8.0]),
+        Curve::arc([36.0, 10.0], 2.0, [36.0, 8.0], [36.0, 12.0]),
+        Curve::line([36.0, 12.0], [30.0, 12.0]),
+    ]
+}
+
+fn sketched(curves: &[Curve]) -> Vec<Value> {
+    let at = |p: DVec2| json!({ "u": p.x, "v": p.y });
+    let add = |curve: &Curve| {
+        let [from, to] = curve.ends;
+        let kind = match curve.round {
+            None => json!({ "type": "line", "a": at(from), "b": at(to) }),
+            Some((centre, radius)) if from == to => json!({ "type": "circle", "center": at(centre), "radius": radius }),
+            Some((centre, _)) => json!({ "type": "arc", "center": at(centre), "start": at(from), "end": at(to) }),
+        };
+        json!({ "tool": "add", "kind": kind, "construction": false })
+    };
+    curves.iter().map(add).collect()
+}
+
+/// What is wrong with the lines a file has, each as the points along it: every one is on one of the
+/// curves, each curve is covered once from end to end, and each open line's end meets one other.
+fn drawing_faults(drawn: &[Vec<DVec2>], wanted: &[Curve], off: f64) -> Vec<String> {
+    let mut faults = Vec::new();
+    let mut covered = vec![0.0; wanted.len()];
+    let mut ends = Vec::new();
+    for points in drawn {
+        let [first, last] = [points[0], points[points.len() - 1]];
+        match wanted.iter().position(|curve| points.iter().all(|p| curve.holds(*p, off))) {
+            Some(i) => covered[i] += points.windows(2).map(|p| p[0].distance(p[1])).sum::<f64>(),
+            None => {
+                faults.push(format!("a line from {first} by {} to {last} is not the plate's", points[points.len() / 2]))
+            }
+        }
+        if first.distance(last) > off {
+            ends.extend([first, last]);
+        }
+    }
+    for (curve, covered) in wanted.iter().zip(covered) {
+        // Short chords along an arc are a little shorter than it is.
+        if (curve.length() - covered).abs() > 2e-3 + 4.0 * off {
+            faults.push(format!("{covered} mm of the {} of {curve:?}", curve.length()));
+        }
+    }
+    for end in &ends {
+        let met = ends.iter().filter(|other| other.distance(*end) <= 2.0 * off).count();
+        if met != 2 {
+            faults.push(format!("{met} ends at {end}, where the outline has two"));
+        }
+    }
+    faults
+}
+
+/// The lines, arcs and circles of a DXF file with their layers. An arc runs counter-clockwise from
+/// its start angle (50) to its end angle (51), in degrees.
+fn dxf_lines(text: &str) -> Vec<(String, Vec<DVec2>)> {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let mut pairs = lines.as_chunks::<2>().0.iter().map(|[code, value]| (code.parse::<i32>().unwrap(), *value));
+    assert!(pairs.any(|pair| pair == (2, "ENTITIES")));
+    let mut entities: Vec<Vec<(i32, &str)>> = Vec::new();
+    for pair in pairs.take_while(|pair| *pair != (0, "ENDSEC")) {
+        if pair.0 == 0 {
+            entities.push(Vec::new());
+        }
+        entities.last_mut().unwrap().push(pair);
+    }
+    entities
+        .iter()
+        .map(|entity| {
+            let said =
+                |code: i32| entity.iter().find(|(c, _)| *c == code).unwrap_or_else(|| panic!("{code}: {entity:?}")).1;
+            let number = |code: i32| said(code).parse::<f64>().unwrap();
+            let at = |code: i32| DVec2::new(number(code), number(code + 10));
+            let on = |degrees: f64| at(10) + number(40) * DVec2::from_angle(degrees.to_radians());
+            let curve = match said(0) {
+                "LINE" => Curve { ends: [at(10), at(11)], round: None },
+                "ARC" => Curve { ends: [on(number(50)), on(number(51))], round: Some((at(10), number(40))) },
+                "CIRCLE" => Curve { ends: [on(0.0); 2], round: Some((at(10), number(40))) },
+                other => panic!("a {other} in the flat pattern"),
+            };
+            (said(8).to_owned(), curve.points())
+        })
+        .collect()
+}
+
+/// The strokes of an SVG path, each as the points along it: M moves, L is a line, C a cubic curve
+/// with two handles and Z goes back to where the stroke began. A line has its middle too.
+fn svg_strokes(d: &str) -> Vec<Vec<DVec2>> {
+    let mut spaced = String::new();
+    for c in d.chars() {
+        if c.is_ascii_alphabetic() {
+            spaced.extend([' ', c, ' ']);
+        } else {
+            spaced.push(c);
+        }
+    }
+    let line_to = |stroke: &mut Vec<DVec2>, to: DVec2| {
+        let from = stroke[stroke.len() - 1];
+        stroke.extend([(from + to) / 2.0, to]);
+    };
+    let mut words = spaced.split_whitespace();
+    let mut strokes: Vec<Vec<DVec2>> = Vec::new();
+    while let Some(word) = words.next() {
+        let mut next = || {
+            let mut number = || words.next().unwrap().parse::<f64>().unwrap();
+            DVec2::new(number(), number())
+        };
+        match word {
+            "M" => strokes.push(vec![next()]),
+            "L" => {
+                let to = next();
+                line_to(strokes.last_mut().unwrap(), to);
+            }
+            "C" => {
+                let [b, c, d] = [next(), next(), next()];
+                let stroke = strokes.last_mut().unwrap();
+                let a = stroke[stroke.len() - 1];
+                stroke.extend((1..=128).map(|i| {
+                    let t = f64::from(i) / 128.0;
+                    let s = 1.0 - t;
+                    a * s * s * s + b * 3.0 * s * s * t + c * 3.0 * s * t * t + d * t * t * t
+                }));
+            }
+            "Z" => {
+                let stroke = strokes.last_mut().unwrap();
+                if stroke[0].distance(stroke[stroke.len() - 1]) > 1e-9 {
+                    let start = stroke[0];
+                    line_to(stroke, start);
+                }
+            }
+            other => panic!("{other} in the path {d}"),
+        }
+    }
+    strokes
+}
+
+#[test]
+fn a_flat_pattern_has_each_arc_and_hole_where_it_was_drawn_in_dxf_and_svg() {
+    let mut s = Shop::new("flat");
+    s.call("sketch_geometry", json!({ "plane": "top", "operations": sketched(&plate_outline()) }));
+    s.call("base_flange", json!({ "sketch": "Sketch1", "thickness": 2, "radius": 2 }));
+    s.call("sketch_geometry", json!({ "plane": "top", "operations": sketched(&plate_holes()) }));
+    s.call("cut", json!({ "sketch": "Sketch2", "through_all": true, "depth": 1, "flip": true }));
+    s.save("plate.dwprt");
+
+    // The pattern is measured from its lower left corner: the knob goes down to -3 - 5 = -8, and the
+    // bump out to 54 + 10 = 64.
+    let mut wanted = plate_outline();
+    wanted.extend(plate_holes());
+    for curve in &mut wanted {
+        let up = DVec2::new(0.0, 8.0);
+        curve.ends = curve.ends.map(|p| p + up);
+        curve.round = curve.round.map(|(centre, radius)| (centre + up, radius));
+    }
+    let (across, high) = (64.0, 48.0);
+    let said = s.call("export_flat_dxf", json!({ "path": s.path("plate.dxf") }));
+    for (i, wanted) in [across, high].into_iter().enumerate() {
+        close(said["size"][i].as_f64().unwrap(), wanted, 1e-6, "size");
+    }
+    let mut faults = Vec::new();
+    let mut lines = Vec::new();
+    for (layer, points) in dxf_lines(&s.text("plate.dxf")) {
+        if layer != "OUTLINE" {
+            faults.push(format!("DXF: a line on {layer} in a plate without a bend"));
+        }
+        lines.push(points);
+    }
+    faults.extend(drawing_faults(&lines, &wanted, 1e-6).into_iter().map(|fault| format!("DXF: {fault}")));
+
+    // On a sheet, with the views of the formed plate taken away.
+    s.call("make_drawing", json!({ "template": "iso-a3" }));
+    let views = |s: &Shop| {
+        let views = &s.state.drawing.session.as_ref().unwrap().doc.drawing.sheets[0].views;
+        views.iter().map(|v| (v.id.0, matches!(v.kind, ViewKind::Flat { .. }))).collect::<Vec<_>>()
+    };
+    // A view made from another comes after it on the sheet and has to go before it.
+    for (id, flat) in views(&s).into_iter().rev() {
+        if !flat {
+            s.call("drawing_delete", json!({ "view": id, "annotation": null }));
+        }
+    }
+    assert!(matches!(views(&s)[..], [(_, true)]), "the flat pattern alone is left");
+    s.call("drawing_export_svg", json!({ "path": s.path("plate.svg") }));
+    let svg = s.text("plate.svg");
+    // Only the lines of a view say how accurate they are.
+    let paths = pieces(&svg, "<path", "/>").into_iter().filter(|p| p.contains("data-accuracy="));
+    let mut lines: Vec<Vec<DVec2>> = paths.flat_map(|p| svg_strokes(attr(p, "d").unwrap())).collect();
+    let all = || lines.iter().flatten().copied();
+    let (low, top) = (all().reduce(DVec2::min).unwrap(), all().reduce(DVec2::max).unwrap());
+    // The sheet's y runs down, and the view has a scale of its own.
+    let scale = (top.x - low.x) / across;
+    for p in lines.iter_mut().flatten() {
+        *p = DVec2::new(p.x - low.x, top.y - p.y) / scale;
+    }
+    // The cubic curves come within a few thousandths of an arc, and the file has three decimals.
+    let off = 0.01 * (1.0 / scale).max(1.0);
+    close((top.y - low.y) / scale, high, off, "height in SVG");
+    faults.extend(drawing_faults(&lines, &wanted, off).into_iter().map(|fault| format!("SVG: {fault}")));
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
+/// The block with a window right through it, a tower on its top and a pit in the tower's top. The
+/// pit's sketch is on the tower, so it goes where the tower goes.
+fn towered(s: &mut Shop) {
+    s.part(&[block()], 4.0);
+    let mut cut = |sketch: &str, plane: &str, shape: Value, through: bool| {
+        s.call("sketch", json!({ "plane": plane, "shapes": [shape] }));
+        if sketch == "Sketch3" {
+            s.call("extrude", json!({ "sketch": sketch, "depth": 5, "flip": false }));
+        } else {
+            s.call("cut", json!({ "sketch": sketch, "through_all": through, "depth": 2, "flip": through }));
+        }
+    };
+    let on = |x: f64, y: f64, z: f64, width: f64, height: f64| json!({ "shape": "rectangle", "center": [x, y, z], "width": width, "height": height });
+    cut("Sketch2", "top", on(14.0, -6.0, 0.0, 2.0, 2.0), true);
+    cut("Sketch3", "Boss-Extrude1 · End cap", on(10.0, -8.0, 4.0, 4.0, 2.0), false);
+    cut("Sketch4", "Boss-Extrude2 · End cap", on(10.0, -8.0, 9.0, 2.0, 1.0), false);
+}
+
+/// Which of the window, the tower and the pit there are.
+type Has = [bool; 3];
+const WHOLE: Has = [true; 3];
+
+/// What is wrong with the part's volume and middle, for what it should have.
+fn towered_fault(s: &Shop, [window, tower, pit]: Has) -> Option<String> {
+    // The block, less 2 x 2 x 4 for the window, more 4 x 2 x 5 for the tower, less 2 x 1 x 2.
+    let mut parts = vec![(240.0, BLOCK_MIDDLE)];
+    if window {
+        parts.push((-16.0, DVec3::new(14.0, -6.0, 2.0)));
+    }
+    if tower {
+        parts.push((40.0, DVec3::new(10.0, -8.0, 6.5)));
+    }
+    if pit {
+        parts.push((-4.0, DVec3::new(10.0, -8.0, 8.0)));
+    }
+    let volume: f64 = parts.iter().map(|(v, _)| v).sum();
+    let middle = parts.iter().map(|(v, at)| *at * *v).sum::<DVec3>() / volume;
+    let doc = &s.state.doc;
+    let Some(body) = doc.display_body() else { return Some("no body".into()) };
+    let mass = doc.kernel().mass_properties(body).unwrap();
+    let (found, at) = (mass.volume.without_mark(), DVec3::new(mass.centroid.x, mass.centroid.y, mass.centroid.z));
+    ((found - volume).abs() > 1e-6 || at.distance(middle) > 1e-6)
+        .then(|| format!("{found} mm3 about {at}, not {volume} about {middle}"))
+}
+
+fn suppressed(s: &Shop) -> BTreeSet<String> {
+    s.state.doc.features.iter().filter(|f| f.suppressed).map(|f| f.name.clone()).collect()
+}
+
+#[test]
+fn a_suppressed_feature_stays_out_after_reopening_and_comes_back_when_asked() {
+    let mut s = Shop::new("suppressed");
+    towered(&mut s);
+    let base = s.save("base.dwprt");
+    assert_eq!(towered_fault(&s, WHOLE), None);
+    let mut misses = Vec::new();
+    // What is suppressed, what is then marked so, and what the part still has.
+    let cases: [(&[&str], &[&str], Has); 6] = [
+        (&["Cut-Extrude1"], &["Cut-Extrude1"], [false, true, true]),
+        (&["Cut-Extrude2"], &["Cut-Extrude2"], [true, true, false]),
+        // The pit is not suppressed itself, but has nothing left to be in.
+        (&["Boss-Extrude2"], &["Boss-Extrude2"], [true, false, false]),
+        (&["Boss-Extrude2", "Cut-Extrude2"], &["Boss-Extrude2", "Cut-Extrude2"], [true, false, false]),
+        (&["Cut-Extrude1", "Cut-Extrude2"], &["Cut-Extrude1", "Cut-Extrude2"], [false, true, false]),
+        // What is made from a sketch goes with it.
+        (&["Sketch2"], &["Cut-Extrude1", "Sketch2"], [false, true, true]),
+    ];
+    for (n, (names, marked, has)) in cases.into_iter().enumerate() {
+        let marked: BTreeSet<String> = marked.iter().map(|m| (*m).to_owned()).collect();
+        let mut check = |s: &Shop, when: &str, marked: &BTreeSet<String>, has: Has| {
+            if suppressed(s) != *marked {
+                misses.push(format!("{names:?} {when}: marked {:?}, not {marked:?}", suppressed(s)));
+            }
+            misses.extend(towered_fault(s, has).map(|fault| format!("{names:?} {when}: {fault}")));
+        };
+        s.call("open", json!({ "path": base }));
+        for name in names {
+            s.call("suppress", json!({ "feature": name, "suppressed": true }));
+        }
+        check(&s, "suppressed", &marked, has);
+        let file = s.save(&format!("without-{n}.dwprt"));
+
+        let mut again = Shop::new("suppressed-again");
+        again.call("open", json!({ "path": file }));
+        check(&again, "reopened", &marked, has);
+        for name in names {
+            again.call("suppress", json!({ "feature": name, "suppressed": false }));
+        }
+        check(&again, "brought back", &BTreeSet::new(), WHOLE);
+        let whole = again.save("whole.dwprt");
+        let mut last = Shop::new("suppressed-last");
+        last.call("open", json!({ "path": whole }));
+        check(&last, "brought back and reopened", &BTreeSet::new(), WHOLE);
+    }
+    assert!(misses.is_empty(), "{}", misses.join("\n"));
+}
+
+/// Suppresses the feature in one configuration, brings it back there, or with `None` lets it do as
+/// it does in Default.
+fn suppress_in(s: &mut Shop, configuration: &str, name: &str, suppressed: Option<bool>) {
+    let feature = s.state.doc.model().features().iter().find(|f| f.name == name).unwrap().id;
+    let edit = Edit::Suppress { configuration: configuration.into(), feature, suppressed };
+    s.state.doc.apply(Command::EditParameters(edit)).unwrap();
+}
+
+#[test]
+fn each_configuration_keeps_its_own_suppressed_features_after_reopening() {
+    let mut s = Shop::new("configured");
+    towered(&mut s);
+    for name in ["Bare", "Windowed", "Plain"] {
+        s.call("add_configuration", json!({ "name": name }));
+    }
+    // Default has no window, and so has every configuration that does not say otherwise. Windowed
+    // says it has one. Bare has no tower either.
+    suppress_in(&mut s, "Default", "Cut-Extrude1", Some(true));
+    suppress_in(&mut s, "Windowed", "Cut-Extrude1", Some(false));
+    suppress_in(&mut s, "Bare", "Boss-Extrude2", Some(true));
+    // The pit would have nothing to stand on, so Bare is refused by name and Default stays as it was.
+    let why = s.attempt("activate_configuration", json!({ "name": "Bare" })).unwrap_err();
+    assert!(why.contains("Sketch4") && why.contains("Cut-Extrude2"), "{why}");
+    assert!(s.state.doc.model().active_configuration().is_none(), "Default is still the one shown");
+    assert_eq!(towered_fault(&s, [false, true, true]), None, "after a refused switch");
+    // With the pit and its sketch left out too, Bare can be shown.
+    for name in ["Sketch4", "Cut-Extrude2"] {
+        suppress_in(&mut s, "Bare", name, Some(true));
+    }
+    let mut wanted: [(&str, Has); 4] = [
+        ("Default", [false, true, true]),
+        ("Bare", [false, false, false]),
+        ("Windowed", WHOLE),
+        ("Plain", [false, true, true]),
+    ];
+    let mut misses = Vec::new();
+    let mut check = |s: &mut Shop, when: &str, wanted: &[(&str, Has)]| {
+        for (name, has) in wanted {
+            s.call("activate_configuration", json!({ "name": name }));
+            misses.extend(towered_fault(s, *has).map(|fault| format!("{name} {when}: {fault}")));
+        }
+    };
+    check(&mut s, "as made", &wanted);
+    // Saved with each of two shown, which is the one that opens.
+    for (shown, has) in [wanted[1], wanted[0]] {
+        s.call("activate_configuration", json!({ "name": shown }));
+        let file = s.save(&format!("{shown}.dwprt"));
+        let mut again = Shop::new("configured-again");
+        again.call("open", json!({ "path": file }));
+        assert_eq!(towered_fault(&again, has), None, "{shown} is what was saved and what opens");
+        check(&mut again, "reopened", &wanted);
+        if shown == "Default" {
+            // Bare does as Default again, and Default gets its window back, which Plain follows.
+            for name in ["Boss-Extrude2", "Sketch4", "Cut-Extrude2"] {
+                suppress_in(&mut again, "Bare", name, None);
+            }
+            suppress_in(&mut again, "Default", "Cut-Extrude1", Some(false));
+            for (_, has) in &mut wanted {
+                *has = WHOLE;
+            }
+            suppress_in(&mut again, "Plain", "Cut-Extrude2", Some(true));
+            wanted[3].1 = [true, true, false];
+            check(&mut again, "changed", &wanted);
+            let file = again.save("changed.dwprt");
+            let mut last = Shop::new("configured-last");
+            last.call("open", json!({ "path": file }));
+            check(&mut last, "changed and reopened", &wanted);
         }
     }
     assert!(misses.is_empty(), "{}", misses.join("\n"));

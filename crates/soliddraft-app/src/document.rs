@@ -4154,7 +4154,7 @@ impl Document {
             let commands = self.to_model(command)?;
             // A freeform shape is built first too, to choose the body it goes in.
             let apart = self.own_body(&commands);
-            let reshaped = apart.as_ref().and_then(|_| match commands.as_slice() {
+            let reshaped = apart.as_ref().and(match commands.as_slice() {
                 [model::Command::EditFeature { id, .. }] => Some(*id),
                 _ => None,
             });

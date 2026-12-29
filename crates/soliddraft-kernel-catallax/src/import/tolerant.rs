@@ -1,8 +1,5 @@
 //! STEP files: every body is read once, and is exact where that takes little or was asked for.
 
-use std::collections::BTreeSet;
-
-use catallax_import::geometry_source::ModelDeclarationKind;
 use catallax_import::tolerant::ToleranceOptions;
 use catallax_import::tolerant::admission::NativeStage;
 use catallax_import::tolerant::healing::HealingChange;
@@ -131,13 +128,13 @@ fn held(opened: &OpenedStep, index: usize) -> bool {
 /// The solids and surfaces of a file, by their place in its read. The curves drawn for its notes,
 /// and any other loose set of curves or points, are no bodies.
 pub(super) fn shapes(opened: &OpenedStep) -> Vec<usize> {
-    let declared = opened.parsed_source().and_then(|source| source.model_declarations(&mut Decider::default()).ok());
-    let loose: BTreeSet<String> = (declared.iter().flatten())
-        .filter(|body| body.kind == ModelDeclarationKind::Geometry)
-        .map(|body| format!("#{}", body.entity))
-        .collect();
+    let loose = |name: &str| {
+        let id = name.strip_prefix('#').and_then(|id| id.parse().ok());
+        let kinds = opened.parsed_source().zip(id).and_then(|(source, id)| source.entity_types(id).ok());
+        kinds.is_some_and(|kinds| kinds.iter().any(|kind| matches!(*kind, "GEOMETRIC_SET" | "GEOMETRIC_CURVE_SET")))
+    };
     let bodies = opened.source().bodies().iter().enumerate();
-    bodies.filter(|(_, body)| !loose.contains(body.name())).map(|(index, _)| index).collect()
+    bodies.filter(|(_, body)| !loose(body.name())).map(|(index, _)| index).collect()
 }
 
 /// The body of a file that has one.
@@ -214,23 +211,28 @@ impl CatallaxKernel {
         {
             return Ok(opened.clone());
         }
-        let (opened, share) = crate::request::within_share(READ_WORK, || {
-            let step = catallax_recipe::StepId::new("import_source").expect("constant step id");
-            let read =
-                |options| opened::open_step_placed(source, &sha256, &step, options, &pose, &mut Decider::default());
-            let first = read(ToleranceOptions::default())?;
-            let open = left_open(&first);
-            if open == 0 {
-                return Ok(first);
-            }
-            // Its gaps are told with the body, however wide.
-            let maximum_mm = Rational::parse(WIDEST_GAP_MM).expect("constant");
-            let wide = read(ToleranceOptions { maximum_mm, ..Default::default() });
-            Ok(wide.ok().filter(|wide| left_open(wide) < open).unwrap_or(first))
-        });
+        let read = |options| {
+            crate::request::within_share(READ_WORK, || {
+                let step = catallax_recipe::StepId::new("import_source").expect("constant step id");
+                opened::open_step_placed(source, &sha256, &step, options, &pose, &mut Decider::default())
+            })
+        };
+        let (opened, share) = read(ToleranceOptions::default());
         // Out of work before every body had its solid, or stopped by the user.
         let opened = opened.ok_or_else(|| KernelError::InvalidInput(TOO_COMPLEX.into()))?;
-        let opened = Arc::new(opened.map_err(admission_error)?);
+        let mut opened = opened.map_err(admission_error)?;
+        let open = left_open(&opened);
+        if open > 0 {
+            // Its gaps are told with the body, however wide.
+            let maximum_mm = Rational::parse(WIDEST_GAP_MM).expect("constant");
+            let (wide, _) = read(ToleranceOptions { maximum_mm, ..Default::default() });
+            if let Some(Ok(wide)) = wide
+                && left_open(&wide) < open
+            {
+                opened = wide;
+            }
+        }
+        let opened = Arc::new(opened);
         let answers = if all_exact(&opened) { u64::MAX } else { share };
         self.state()?.tolerant_imports.insert(key, (opened.clone(), answers));
         Ok(opened)
@@ -270,6 +272,15 @@ impl CatallaxKernel {
             let mut proven = opened.clone();
             if !exact(opened, index) {
                 if !wanted {
+                    let body = &opened.bodies()[index];
+                    eprintln!(
+                        "ZZ {} left {} {:?} changes {:?} why {:?}",
+                        request.name,
+                        body.proof_left(),
+                        body.tier(),
+                        body.changes(),
+                        body.checked_refusal()
+                    );
                     return Ok(None);
                 }
                 let mut own = OpenedStep::clone(opened);
@@ -411,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    fn healed_checked_storage_beside_a_tolerant_body_stays_tolerant() {
+    fn a_healed_body_beside_a_tolerant_one_is_exact_where_nothing_moved() {
         let source: &[u8] = include_bytes!("../../../../ci/fixtures/import/healed-and-tolerant.step");
         let kernel = CatallaxKernel::new();
         let opened = kernel.opened_step(source).unwrap();
@@ -434,14 +445,13 @@ mod tests {
         };
         let imported = kernel.import_step(&OpTag::new("healed"), &request).unwrap();
         let body = imported.bodies[0].result.body;
-        assert_eq!(kernel.body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
-        assert!(imported.record.derivative.is_none());
+        assert_eq!(kernel.body_accuracy(body).unwrap(), BodyAccuracy::Exact);
+        assert!(imported.record.derivative.is_none() && imported.record.tolerant.is_none());
         assert_eq!(kernel.topology(body).unwrap().faces.len(), 6);
         assert!(!kernel.tessellate(body, &Default::default()).unwrap().indices.is_empty());
         assert!((kernel.mass_properties(body).unwrap().volume - 10004.0).abs() < 0.001);
         let exported = kernel.export_step(body, &StepOptions::default()).unwrap();
-        assert!(exported.report.tolerant);
-        assert!(!exported.report.within_tolerance);
+        assert!(!exported.report.tolerant && exported.report.within_tolerance);
         let replay = kernel
             .import_step(&OpTag::new("healed_replay"), &ImportStepRequest { was_exact: Some(false), ..request })
             .unwrap();
@@ -464,8 +474,7 @@ mod tests {
             assert!(matches!(refused, Err(KernelError::InvalidInput(reason)) if reason == TOO_COMPLEX));
         }
         let (partial, work) = short(2 * solids);
-        let proof = measured.checked_upgrade_work_used();
-        assert!(!work.exhausted && work.used <= solids + proof, "half is left for drawing: {work:?}");
+        assert!(!work.exhausted && work.used <= solids, "half is left for drawing: {work:?}");
         assert!(partial.unwrap().bodies().iter().all(|body| body.tier() != Tier::SurfaceBody));
         let retried = kernel.opened_step(&source).unwrap();
         assert!(matches!(retried.body(0), Some(BodyView::Certified { .. })));

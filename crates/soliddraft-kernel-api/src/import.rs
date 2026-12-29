@@ -234,7 +234,8 @@ pub struct FileReplacementRequest<'a> {
 /// What one import of the old file becomes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct ReplacedImport {
-    /// The new file's solid with the same complete faces, when the import selects one.
+    /// The new file's solid that has faces of the selected one and of no other, when the import
+    /// selects one.
     pub source_solid: Option<String>,
     /// Old face key to new face key, for each face whose complete definition matches
     /// exactly one face of the new file.
@@ -246,9 +247,9 @@ pub struct ReplacedImport {
 /// The outcome of a [`FileReplacementRequest`]. Nothing is built into the part.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileReplacement {
-    /// Each import's solid was verified and the whole file rebuilt.
+    /// Each import that selects a solid has its partner in the new file.
     Verified {
-        /// The digest of the old imports' canonical recipe the correspondence was made on.
+        /// The digest of the old file.
         old_recipe_sha256: String,
         /// One entry for each request import, in order.
         imports: Vec<ReplacedImport>,

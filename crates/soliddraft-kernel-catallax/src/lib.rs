@@ -65,7 +65,7 @@ use request::RequestPolicy;
 pub use request::{APP_REQUEST_WORK, APP_WORK_TARGET, EDIT_STOPGAP_WORK, RequestWork, with_request_allowance};
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "2ea17f1ec762f773bc9e180c2f1fb37dc855e702";
+pub const CATALLAX_REVISION: &str = "577bfcd49b6cf1ac5d1238e157d93c211aa2ff02";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -2371,7 +2371,7 @@ impl Kernel for CatallaxKernel {
     }
 
     fn replace_import_file(&self, request: &FileReplacementRequest<'_>) -> KernelResult<FileReplacement> {
-        import::replace_file(request)
+        import::replace_file(self, request)
     }
 
     fn keep_builds(&self) -> KernelResult<()> {

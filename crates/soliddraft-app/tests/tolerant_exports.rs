@@ -9,7 +9,7 @@ use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::document::Document;
 use soliddraft_app::state::AppState;
 use soliddraft_assistant::{Caller, ToolHost};
-use soliddraft_kernel_api::{BodyAccuracy, StepOptions, Vec3};
+use soliddraft_kernel_api::{BodyAccuracy, StepOptions, SurfaceKind, Vec3};
 
 /// A 20 x 16 x 6 mm block with a 6 mm bore down its middle, one corner written 0.003 mm high.
 const BLOCK: &str = include_str!("data/bored-block.step");
@@ -315,5 +315,43 @@ fn the_feature_finder_reads_a_hollow_opened_part() {
         opened.import("step", off_corner(&walls.step(), [10.0, 8.0, 0.0], 0.02).as_bytes());
         opened.tolerant();
         assert_eq!(found(&mut opened), expected, "opened hollow, open: {open}");
+    }
+}
+
+/// A lofted vase with corners 0.003 mm off its faces, hollowed to a wall of 0.8 mm with its
+/// curved side open, by the command and by a script. Only the two end plates can be left. It is
+/// refused and the part stays as it was, or the plates come out whole, also in the files.
+#[test]
+fn a_loose_lofted_part_is_hollowed_whole_or_not_at_all() {
+    const PLATES: f64 = 832.0;
+    soliddraft_app::script::use_engine(env!("CARGO_BIN_EXE_soliddraft-app"));
+    for way in ["command", "script"] {
+        let mut part = Part::new(&format!("loft-{way}"));
+        part.import("step", include_bytes!("data/loose-loft.step"));
+        let doc = &part.state.doc;
+        let faces = doc.kernel().topology(doc.display_body().unwrap()).unwrap().faces;
+        let side: Vec<_> = faces.iter().filter(|face| face.surface != SurfaceKind::Plane).collect();
+        assert_eq!((faces.len(), side.len()), (3, 1));
+        let side = doc.any_face_ref(side[0].id).unwrap().label;
+        let before = doc.model().part_json();
+        let hollow = json!({ "open_faces": [side], "thickness": 0.8 });
+        let made = if way == "command" {
+            part.call("shell", hollow).map(drop)
+        } else {
+            let source = format!("part.shell({hollow});");
+            soliddraft_app::script::run(&mut part.state.doc, &source, "").map(drop).map_err(|why| why.to_string())
+        };
+        if let Err(why) = made {
+            println!("{way}: refused: {why}");
+            assert_eq!(part.state.doc.model().part_json(), before, "{way}: a refusal changes nothing");
+            continue;
+        }
+        println!("{way}: made, {} mm³", part.volume());
+        assert!((part.volume() - PLATES).abs() < 1.0, "{way}: {} of {PLATES}", part.volume());
+        part.meshes_hold(PLATES);
+        let (step, _) = part.export("step");
+        let mut read = Part::new(&format!("loft-{way}-read"));
+        read.import("step", &step);
+        assert!((read.volume() - PLATES).abs() < 1.0, "{way}: STEP holds {} of {PLATES}", read.volume());
     }
 }

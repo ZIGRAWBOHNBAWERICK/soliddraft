@@ -11,7 +11,9 @@ use soliddraft_kernel_api::cannot;
 /// could not be done, and no cause: a cause the kernel did not give may be wrong. A message that
 /// something was done is not a refusal and does not come here.
 pub fn for_user(message: &str) -> String {
-    eprintln!("ZZ raw {message}");
+    if message.contains(": ") {
+        eprintln!("ZZ raw {message}");
+    }
     let plain = translate(message);
     let own = unquoted(&plain);
     let raw = says_internals(&own) || shows_code(&own) || names_kernel(&own) || own.contains(" failed (status ");

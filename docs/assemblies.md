@@ -1157,6 +1157,10 @@ The places are read again on Update, on Replace and when the component shows ano
 configuration. Each place keeps its number, so a member is known by its place: the sketch
 point, the row and column of a part's own pattern, or the position of a hole. With as many
 holes as before, the ones elsewhere are the same holes moved. In another part, put in the followed one's place, the feature is found by its name.
+When some or all of as many holes have moved, they are paired with the ones before in the order
+the feature has them, which each place records (`order`). The numbers do not say it, since the
+seed's place is number 0 wherever it comes. A seed that mates hold goes with its hole by that
+order too, so its copies do as well, also when a hole is now where another was.
 If the feature is gone, or the place the seed sits at, the copies stay where they were and
 the result says so; it also says when a place left out is gone.
 A place the part does not have any more stays in the rule, marked `"gone": true`: no

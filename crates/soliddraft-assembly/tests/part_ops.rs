@@ -804,6 +804,70 @@ fn a_followed_member_is_its_place_not_its_index() {
     assert_eq!(pins(&mut doc, last), [(10.0, 30.0), (40.0, 10.0)]);
 }
 
+/// Every hole of a plate moves, by hand from (35, 20) and the rest to (30, 20) and the rest, or
+/// each to where the next one was. A pin stands in one of them, held by a mate or by nothing, and
+/// its copies in the others. The held pin goes with its hole and the copies are in the others.
+/// One that nothing holds stays, and its copies lie from it as the holes lie from its own.
+#[test]
+fn copies_stay_in_their_holes_when_every_hole_moves() {
+    let dir = folder("all-move");
+    let (plate, pin) = (dir.join("plate.dwprt"), dir.join("pin.dwprt"));
+    cylinder(&pin, 4.0, 12.0);
+    let square = |x: f64, y: f64| [(-x, -y), (x, -y), (x, y), (-x, y)].map(|(a, b)| (30.0 + a, 25.0 + b));
+    let row = |from: f64| [0.0, 10.0, 20.0, 30.0].map(|x| (from + x, 25.0));
+    for (what, was, now) in [("inwards", square(25.0, 20.0), square(20.0, 15.0)), ("one along", row(10.0), row(20.0))] {
+        for (seed, held) in [(0, true), (2, true), (2, false), (3, true)] {
+            let what = format!("{what}, pin in hole {seed}, held: {held}");
+            let holes = plate_with_holes(&plate, &was);
+            let root = dir.join("rig.dwasm");
+            let _ = std::fs::remove_file(&root);
+            let mut doc = assembly(&root);
+            let p = doc.insert(reference(&root, &plate), Placement::IDENTITY).unwrap();
+            let s = doc.insert(reference(&root, &pin), at(was[seed].0, was[seed].1, 0.0)).unwrap();
+            doc.finish_loading();
+            if held {
+                // The wall of its own hole, and the pin's side.
+                let part = Document::open(&plate, kernel()).unwrap();
+                let body = part.body().unwrap();
+                let wall =
+                    part.kernel().face_carriers(body).unwrap().into_iter().find(|f| {
+                        f.axis.is_some_and(|a| (a.point.x - was[seed].0).hypot(a.point.y - was[seed].1) < 1e-6)
+                    });
+                let wall = FaceSelector::Picked(part.face_ref(wall.unwrap().id).unwrap());
+                let hole = EndpointSelector { path: path(p), face: wall };
+                doc.mate_concentric(
+                    "in",
+                    &hole,
+                    &face(s, GeneratorChoice::Side, None),
+                    Alignment::Aligned,
+                    false,
+                    false,
+                )
+                .unwrap();
+            }
+            let rule = doc.follow_rule(p, "Hole1", &[s], None).unwrap();
+            doc.put_pattern(None, vec![s], rule, Vec::new()).unwrap();
+            let in_order = |at: &[(f64, f64)]| {
+                let mut at = at.to_vec();
+                at.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                at
+            };
+            assert_eq!(pins(&mut doc, s), in_order(&was), "{what}");
+            move_holes(&plate, holes, &now);
+            let report = doc.rebuild();
+            assert_eq!((report.refusal, report.notes), (None, Vec::<String>::new()), "{what}");
+            // Not held, the pin is where it was: with holes one along, that is where a hole is.
+            let own = if held || what.starts_with("one along") {
+                (0.0, 0.0)
+            } else {
+                (was[seed].0 - now[seed].0, was[seed].1 - now[seed].1)
+            };
+            let wanted: Vec<_> = now.iter().map(|(x, y)| (x + own.0, y + own.1)).collect();
+            assert_eq!(pins(&mut doc, s), in_order(&wanted), "{what}");
+        }
+    }
+}
+
 /// Review 9: a 3 x 2 grid at 20 mm without its member at (20, 20), given a fourth column;
 /// and a part's own pattern that skips an instance the assembly's pattern follows.
 #[test]

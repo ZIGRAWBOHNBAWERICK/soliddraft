@@ -212,7 +212,7 @@ impl Approximate {
         let definition = body.definition();
         let on_curve = |edge: usize, parameters: &[Rational]| -> Option<Vec3> {
             let curve: &catallax_shapes::Curve = &definition.edges[edge].curve;
-            let point = curve.sample(parameters.first()?, 64, &mut Decider::default()).ok()??;
+            let point = curve.sample(parameters.first()?, 64, &Decider::default()).ok()??;
             Some(Vec3::from(point.each_ref().map(|along| along.mid().to_f64_nearest())))
         };
         let mut found: Vec<Found> = definition.edges.iter().map(|_| Found::default()).collect();

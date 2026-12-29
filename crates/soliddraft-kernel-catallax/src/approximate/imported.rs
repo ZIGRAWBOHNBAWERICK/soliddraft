@@ -153,14 +153,6 @@ pub(super) fn written_surface(import: &TolerantImport, face: &str, dec: &mut Dec
     }
 }
 
-/// The file's number for the curve of the edge it numbers `edge`.
-pub(super) fn written_curve(import: &TolerantImport, edge: &str, dec: &mut Decider) -> Option<EntityId> {
-    match import.parsed_source().topology(edge.strip_prefix('#')?.parse().ok()?, dec) {
-        Ok(Source::Edge { curve, .. }) => curve,
-        _ => None,
-    }
-}
-
 /// Every face's surface, to carry the body's display onto. A face without one is left out.
 pub(super) fn surfaces<'a>(opened: &'a Opened, dec: &mut Decider) -> Result<mesh::Surfaces<'a>, Refusal> {
     let mut surfaces = mesh::Surfaces::new();

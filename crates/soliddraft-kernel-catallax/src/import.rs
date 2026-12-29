@@ -100,8 +100,8 @@ pub(super) fn source_solids(kernel: &CatallaxKernel, format: ImportFormat, sourc
     // keyed by its entity like a solid, so a file of several is imported body by body.
     if format == ImportFormat::Step {
         let opened = kernel.opened_step(source)?;
-        tolerant::require_bodies(&opened)?;
-        return Ok(opened.source().bodies().iter().map(|body| body.name().to_owned()).collect());
+        let bodies = opened.source().bodies();
+        return Ok(tolerant::required_shapes(&opened)?.iter().map(|index| bodies[*index].name().to_owned()).collect());
     }
     source_format(format).solid_entities(source).map_err(|error| refusal(format, error))
 }
@@ -429,7 +429,7 @@ impl CatallaxKernel {
                 let index = selected
                     .as_ref()
                     .map_or_else(
-                        || (bodies.len() == 1).then_some(0),
+                        || tolerant::only_shape(opened),
                         |name| bodies.iter().position(|body| body.name() == name),
                     )
                     .ok_or_else(|| KernelError::InvalidInput("Choose one solid from the STEP file".into()))?;

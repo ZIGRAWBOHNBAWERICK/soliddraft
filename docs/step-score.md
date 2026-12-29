@@ -59,15 +59,19 @@ The run adds one line a file, so a run that was stopped goes on where it was. Ea
 
 ## Known causes
 
-Found with the engine pinned at Catallax 016de28c7, largest first. The [recorded results](evidence/step-score.md) name every file.
+Found with the engine pinned at Catallax 3d8a779e6. The [recorded results](evidence/step-score.md) name every file, and what each one loses.
 
 | Cause | What it is | Where |
 | --- | --- | --- |
-| A hole also cuts what stands in front of its face | The drill is made to start above the whole body, so a hole in a pocket floor also goes through the wall behind the drill. An exact part does it too. | engine |
-| A face is left out of the drawing | The outline is drawn as straight chords, and a face is given up when two of them cross, often beside a corner of almost no angle. Some spline faces never come within the chord asked for. A body with such a gap has no volume either. | engine |
-| Opening takes minutes or gigabytes | While opening, the engine also tries to prove the part exact, in very long exact numbers. In 87 of 101 slow files that is at least half of the time, and it is where the memory goes. | engine |
+| Opening takes minutes or gigabytes | While opening, the engine also tries to prove the part exact, in very long exact numbers. That is where most of the time and the memory go. | engine |
 | A loose surface is left out | Beside its solids the file holds a surface that closes nothing. It opens as a surface body where the engine's exact or numerical builder takes it. Where only a tolerance would, the engine keeps no more than the file's own words of it, and the import report says that it did not open. | engine |
-| This hole could not be made | The hole is refused on a body that is not exact. | engine |
+| An edge has no measured gap | The part opens and draws, but the engine cannot say of every edge how far apart its two faces are there. | engine |
+| A drawn face is folded | The mesh of a curved face turns back on itself over a small area. | engine |
+| The part cannot be written as STEP | A face lies on a surface that the engine cannot write, such as some tori. | engine |
 | A flat face is not known as flat | It is written as a spline, so no hole can start on it. | engine |
 
-OpenCASCADE is not always right. In `HEAD_BACK` it reads half of an inner dome as the rest of the ball: SolidDraft's volume of 23,631 mm³ is the part's, and OpenCASCADE's 880,933 mm³ is not.
+A hole that also cut what stood in front of its face was the largest cause before this engine. The drill starts at the face now.
+
+Why a drilled part is not valid in OpenCASCADE has not been looked into.
+
+OpenCASCADE is not always right. In `HEAD_BACK` it reads half of an inner dome as the rest of the ball: SolidDraft's volume of 23,631 mm³ is the part's, and OpenCASCADE's 880,933 mm³ is not. In census file `00000421` its two answers are 350.9 and 344.2 mm³. The faces as the file trims them hold 357.3 mm³, and SolidDraft says 357.0. Both files are without full marks for it.

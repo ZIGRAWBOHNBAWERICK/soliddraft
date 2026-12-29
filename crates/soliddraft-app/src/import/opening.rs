@@ -204,7 +204,8 @@ pub(super) fn window(ctx: &egui::Context, state: &mut AppState) -> bool {
             if state.doc.proof_pending() {
                 return true;
             }
-            show_exact(state, &pending.name, prepared.and_then(|prepared| prepared.commit(&mut state.doc)).map(drop));
+            let made = prepared.and_then(|prepared| prepared.commit(&mut state.doc)).map(drop);
+            show_exact(state, &pending.name, made);
         }
     }
     ctx.request_repaint();

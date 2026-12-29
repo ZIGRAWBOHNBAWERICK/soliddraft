@@ -360,7 +360,6 @@ mod tests {
             area: 1.0,
             centroid: soliddraft_kernel_api::Vec3::new(0.0, 0.0, 0.0),
             inertia: None,
-            inertia_enclosure: None,
         }
     }
 

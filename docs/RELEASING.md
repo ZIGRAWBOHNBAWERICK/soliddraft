@@ -35,7 +35,7 @@ Generated notes compare document formats with the highest published version belo
 Verify a download with `sha256sum -c SHA256SUMS` after downloading the complete set, or check its individual entry. Verify provenance with:
 
 ```sh
-gh attestation verify soliddraft-0.1.0-linux-x86_64.AppImage --repo BohnBawerick/soliddraft
+gh attestation verify soliddraft-0.1.0-linux-x86_64.AppImage --repo ZIGRAWBOHNBAWERICK/soliddraft
 ```
 
 ## Dry run, without publishing
@@ -68,7 +68,7 @@ Use an existing tag and an empty output location. On a Linux coordinator with `g
 bash ci/local-release.sh --dry-run v0.9.1 /tmp/soliddraft-v0.9.1
 ```
 
-The script builds the tagged source, not your current branch. It uses `sd-offload` on `bm-dsk-037-wsl` (Linux desktop and browser) and `mac-air` (universal DMG). Both hosts need Rust, the workflow's native packaging prerequisites, and Python 3.11 or newer available as `python3` or discoverable by `uv` without downloading it. Install the `file` package inside the Linux build environment (inside the chroot if using one); AppImage packaging requires it. The script installs the tool versions pinned by the current workflow checkout, including when rebuilding an older tag. Set `SOLIDDRAFT_LINUX_HOST` to a prepared Linux SSH host or an admitted `oci-build target` alias to override the work PC. Set `SOLIDDRAFT_MAC_HOST` to override the Mac. `GH_CLI=gh-axi` selects the alternate forge CLI.
+The script builds the tagged source, not your current branch. It builds on two hosts reached over SSH, one for Linux (desktop and browser) and one Mac (universal DMG). Name them in `SOLIDDRAFT_LINUX_HOST` and `SOLIDDRAFT_MAC_HOST`; the script has no defaults and stops without them. Each host needs a bare repository at `offload-sd/soliddraft.git` and a `bin/sd-offload` runner that checks out the pushed branch and sets `CARGO_TARGET_DIR` under `offload-sd/target/<lane>`. Both hosts need Rust, the workflow's native packaging prerequisites, and Python 3.11 or newer available as `python3` or discoverable by `uv` without downloading it. Install the `file` package inside the Linux build environment (inside the chroot if using one); AppImage packaging requires it. The script installs the tool versions pinned by the current workflow checkout, including when rebuilding an older tag. If the Linux host takes work only through a guard command, set `SOLIDDRAFT_LINUX_GUARD` to it; the script then calls `GUARD ssh HOST ...` and `GUARD run HOST sd LANE COMMIT -- COMMAND`. `GH_CLI=gh-axi` selects the alternate forge CLI.
 
 Linux must match the workflow's Ubuntu 22.04 ABI. On a newer host, set `SOLIDDRAFT_LINUX_WRAPPER` to the absolute path of a host-side launcher for a prepared compatible environment. It must preserve the offload checkout, `CARGO_TARGET_DIR`, arguments and stdin. `SOLIDDRAFT_LINUX_TOOLCHAIN` selects an installed stable version when the host uses versioned Rust toolchains.
 
@@ -80,7 +80,7 @@ With Bun 1.4.3, Node, and Wrangler authentication for the Cloudflare account:
 bash ci/deploy-pages.sh v0.9.1
 ```
 
-Set `CLOUDFLARE_ACCOUNT_ID` and use a scoped Pages token from the credential store or Wrangler OAuth. The script deploys to the existing `soliddraft` Pages project for `soliddraft.zigrawbohnbawerick.org`. It uses the published tag's browser zip and has no AI assistant. The browser decompresses WASM files that exceed Pages' 25 MiB asset limit back to the original module bytes. A module still over the limit after gzip is served as 24 MiB parts, which the loader joins before decompressing. Custom-domain and DNS setup are separate, one-time operations. This does not deploy to GitHub Pages or the private `sd` host.
+Set `CLOUDFLARE_ACCOUNT_ID` and use a scoped Pages token from the credential store or Wrangler OAuth. The script deploys to the existing `soliddraft` Pages project for `soliddraft.zigrawbohnbawerick.org`. It uses the published tag's browser zip and has no AI assistant. The browser decompresses WASM files that exceed Pages' 25 MiB asset limit back to the original module bytes. A module still over the limit after gzip is served as 24 MiB parts, which the loader joins before decompressing. Custom-domain and DNS setup are separate, one-time operations. This does not deploy to GitHub Pages or to any private host.
 
 ## Release checklist
 

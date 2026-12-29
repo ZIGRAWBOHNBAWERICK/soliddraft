@@ -5,9 +5,9 @@ max_score: 32
 na_heuristics: 7,10
 p0_count: 0
 p1_count: 2
-target_identity: "file:/home/bohn/labs/axi-sandbox/firstmate/projects/zigrawbohnbawerick-org/app/src/routes/index.tsx"
+target_identity: "file:app/src/routes/index.tsx"
 target_fingerprint: "sha256:46dd1bdeabcb45a061c180c18bc791d61414beee9285c87d9de182d0a89d28ae"
-target_path: /home/bohn/labs/axi-sandbox/firstmate/projects/zigrawbohnbawerick-org/app/src/routes/index.tsx
+target_path: app/src/routes/index.tsx
 timestamp: 2026-09-21T05-25-09Z
 slug: app-src-routes-index-tsx
 ---

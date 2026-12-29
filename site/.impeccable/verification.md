@@ -27,23 +27,18 @@ Source changes are confined to the scroll-scrub composition and CSS. No controll
 - Browser checks passed at 1440x900, 390x844, 320x568 and 844x390: product heading below the header, product copy above navigation, chapter controls receive pointer input, inactive-label contrast 7.60:1, keyboard activation and focus visibility, complete resolution heading after jumps.
 - Reduced motion rendered no video and no heading mask. A missing route rendered the existing not-found page.
 
-The browser wrapper twice lost selection during the second pass. Failed attempts are not evidence. Firstmate authorized the direct-browser fallback; fresh Puppeteer captures and checks replaced those attempts. This was a tool recovery within pass 2, not another critique.
+The browser wrapper twice lost selection during the second pass. Failed attempts are not evidence. The direct-browser fallback was approved; fresh Puppeteer captures and checks replaced those attempts. This was a tool recovery within pass 2, not another critique.
 
 ## Review and remaining scope
 
-Lavish review: http://blade-omarchy.carp-trout.ts.net:4387/session/d9631893524fb635
+The review ran on a private host. It uses the site's own palette and self-hosted Satoshi fonts. Its rendered page was checked. It remains available; no live feedback monitoring is claimed.
 
-The review uses the site's own palette and self-hosted Satoshi fonts. Its rendered page was checked. It remains available; no live feedback monitoring is claimed.
-
-No unresolved product or visual-direction decision needs the captain's judgment. The review says so instead of inventing decision cards. The mobile rail still scrolls horizontally; its final label may be partially outside the viewport until swiped or focused. This minor discoverability issue remains outside the three selected corrections.
+No unresolved product or visual-direction decision needs the owner's judgment. The review says so instead of inventing decision cards. The mobile rail still scrolls horizontally; its final label may be partially outside the viewport until swiped or focused. This minor discoverability issue remains outside the three selected corrections.
 
 No unmerged code was deployed. Merge and the scoped-credential Cloudflare production cutover remain separate operations.
 
 ## Evidence and rerun
 
-Task evidence root:
-`/home/bohn/labs/axi-sandbox/firstmate/data/zbb-site-impeccable-three-pass/`
-
-It contains the frozen assessments, before/after screenshots, detector logs, build logs, `final-browser-check.json`, and the Lavish artifact in `review/`. The runnable `check-mask.mjs` and `verify-final.mjs` use the installed Puppeteer package without adding a project dependency.
+The task evidence is kept outside the repository. It contains the frozen assessments, before/after screenshots, detector logs, build logs, `final-browser-check.json`, and the Lavish artifact in `review/`. The runnable `check-mask.mjs` and `verify-final.mjs` use the installed Puppeteer package without adding a project dependency.
 
 To repeat those browser checks, build the Pages artifact, serve it with `cd app && PORT=4273 node scripts/serve-static.mjs`, launch isolated Chromium with remote debugging on port 9337, and run the evidence scripts with Node. The temporary site and task browser were stopped after verification. The Lavish review stays available separately.

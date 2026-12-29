@@ -10,7 +10,7 @@ use catallax_import::{Curve, Surface};
 use super::*;
 
 /// A face of a file: its body, its key, and all that the file states of it but the names. A face
-/// with a surface or an edge that is read only as a reference into its file has no definition.
+/// with a surface or an edge of a kind that has no form of its own here has no definition.
 struct Stated {
     solid: String,
     face: String,
@@ -18,20 +18,23 @@ struct Stated {
 }
 
 fn definition(body: &TolerantBody, face: &TolerantFace) -> Option<String> {
-    if matches!(face.surface, Surface::Retained(_)) {
-        return None;
-    }
-    let mut text = format!("{:?} {}", face.surface, face.same_sense);
+    let dec = Decider::default();
+    let surface = match &face.surface {
+        Surface::Retained(kept) => kept.plain_surface(&dec)?,
+        surface => (surface.clone(), false),
+    };
+    let mut text = format!("{surface:?} {}", face.same_sense);
     let point = |vertex: usize| &body.vertices()[vertex].source.point;
     for bound in &face.loops {
         write!(text, "\n{} {} {:?}", bound.outer, bound.orientation, bound.vertex.map(point)).ok()?;
         for usage in &bound.edges {
             let edge = &body.edges()[usage.edge];
-            if matches!(edge.curve, Curve::Retained(_)) {
-                return None;
-            }
+            let curve = match &edge.curve {
+                Curve::Retained(kept) => kept.plain_curve(&dec)?,
+                curve => curve.clone(),
+            };
             let ends = edge.vertices.map(point);
-            write!(text, "\n{:?} {} {} {ends:?}", edge.curve, edge.curve_same_sense, usage.forward).ok()?;
+            write!(text, "\n{curve:?} {} {} {ends:?}", edge.curve_same_sense, usage.forward).ok()?;
         }
     }
     Some(catallax_import::sha256_hex(text.as_bytes()))

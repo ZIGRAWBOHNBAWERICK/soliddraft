@@ -375,9 +375,13 @@ fn restore_assembly(root: &Path) -> App {
     let offers = &app.state().state.recovery.as_ref().unwrap().offers;
     let copy = offers.iter().find(|copy| copy.record.kind == DocKind::Assembly).expect("the assembly is offered");
     let file = copy.file.clone();
-    app.state_mut().state.push(AppAction::RestoreRecovery(file));
-    app.run_steps(4);
-    ribbon::until(&mut app, "the assembly", |app| !session(app).doc.is_loading());
+    // Drawn at each step, so that the parts reach the picture, until the view has come to them.
+    ribbon::render_steps::rendered(&mut app, |app| {
+        app.state_mut().state.push(AppAction::RestoreRecovery(file));
+        app.run_steps(4);
+        ribbon::until(app, "the assembly", |app| !session(app).doc.is_loading());
+        app.run_steps(60);
+    });
     assert!(app.state().state.start.is_none(), "the restored assembly shows");
     assert!(session(&app).doc.is_unsaved(), "restored work is still unsaved");
     app
@@ -397,6 +401,9 @@ fn an_app_killed_with_an_unsaved_assembly_brings_it_back_with_its_parts() {
         let kinds: Vec<DocKind> = left.iter().map(|copy| copy.record.kind).collect();
         assert_eq!(kinds, [DocKind::Part, DocKind::Part], "the parts in the other tabs are offered beside it");
         case.frame(app, "restored");
+        let seen = session(app).doc.table().bounds(OccurrenceIndex::ROOT);
+        let near = |a: glam::DVec3, b: [f64; 3]| (a - glam::DVec3::from_array(b)).abs().max_element() < 0.1;
+        assert!(near(seen.min, [2.0, 12.0, 30.0]) && near(seen.max, [18.0, 28.0, 31.6]), "it is drawn there: {seen:?}");
         let doc = &session(app).doc;
         assert_eq!(doc.path(), None);
         let washer = session(app).components()[0];

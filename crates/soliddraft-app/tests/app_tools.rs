@@ -1043,6 +1043,15 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     assert_eq!(s.call("model_summary", json!({}))["body"]["estimate"], mass["estimate"]);
 
     s.call("new_part", json!({}));
+    let source = s.path("rounded.step");
+    std::fs::write(s.dir.join("rounded.step"), crate::command_reachability::rounded_block()).unwrap();
+    let preview = s.call("preview_import", json!({"path": source}));
+    s.call("import_step", json!({"path": source, "preview_token": preview["token"]}));
+    assert!(s.call("mass_properties", json!({"name": "Import1"})).get("estimate").is_some());
+    s.call("make_exact", json!({"feature": "Import1"}));
+    assert!(s.call("mass_properties", json!({"name": "Import1"})).get("estimate").is_none());
+
+    s.call("new_part", json!({}));
     std::fs::write(s.dir.join("source.igs"), include_bytes!("../../../ci/fixtures/import/occt-box.igs")).unwrap();
     let source = s.path("source.igs");
     let preview = s.call("preview_import", json!({"path": source, "format": "iges"}));

@@ -81,8 +81,6 @@ fn a_refused_file_is_listed_after_the_imports() {
 fn a_body_refused_at_admission_is_a_report_row_and_a_review_error_is_not() {
     let doc = imported("occt-box.igs", ImportFormat::Iges, include_bytes!("../../../ci/fixtures/import/occt-box.igs"));
     let mut state = AppState::new(doc);
-    let block = include_bytes!("../../../ci/fixtures/import/block-seam-4um.step").to_vec();
-    let preview = Preview::from_source(&state.doc, "block.step", block, ImportFormat::Step).unwrap();
 
     let older = Preview::from_source(
         &Document::new("Other", soliddraft_app::startup::kernel()),
@@ -94,13 +92,19 @@ fn a_body_refused_at_admission_is_a_report_row_and_a_review_error_is_not() {
     assert!(matches!(commit_in(&mut state, &older), Err(CommitError::Review(_))));
     assert_eq!(rows(&state.doc, &state.import_refusals).len(), 1, "a review error is not a refusal");
 
+    // A part with no number left for one more body.
+    let full = crate::multisolid_import::saved_stock_with_body_counter(u32::MAX);
+    let full = soliddraft_app::file::open_bytes("full.dwprt", &full, soliddraft_app::startup::kernel(), None).unwrap();
+    let mut state = AppState::new(full);
+    let block = include_bytes!("../../../ci/fixtures/import/block-seam-4um.step").to_vec();
+    let preview = Preview::from_source(&state.doc, "block.step", block, ImportFormat::Step).unwrap();
     let refused = commit_in(&mut state, &preview);
-    let reason = "an imported body must come first in the part";
+    let reason = "This part cannot hold more bodies. Import the file into a new part.";
     assert_eq!(refused, Err(CommitError::Refused(reason.into())));
     let report = rows(&state.doc, &state.import_refusals);
-    assert_eq!(report.len(), 2);
+    assert_eq!(report.len(), 1);
     assert_eq!(
-        (report[1].file.as_str(), report[1].tier, report[1].why.as_str()),
+        (report[0].file.as_str(), report[0].tier, report[0].why.as_str()),
         ("block.step", Tier::Refused, reason)
     );
 }

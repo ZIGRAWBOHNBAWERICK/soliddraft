@@ -110,7 +110,8 @@ fn oblique_fillet_mass_properties_appear_in_the_window() {
     let mass = app.state().state.doc.mass_properties(id).unwrap();
     assert!(mass.volume > 600.0 && mass.volume < 200.0 * std::f64::consts::PI);
     assert!(mass.inertia.is_some());
-    app.get_by_label(&format!("{:.0} mm³", mass.volume));
+    let hundredths = (mass.volume.without_mark() * 100.0).round() / 100.0;
+    app.get_by_label(&format!("{hundredths} mm³"));
     app.get_by_label("Mass");
     let kg = mass.volume * 2700e-9;
     app.get_by_label(&format!("{kg:.6} kg"));

@@ -77,7 +77,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         )
         .on(Tab::Assembly, "Component", Rank::Often)
         .run(|_| AppAction::Assembly(AssemblyAction::Configure(ConfigureAction::Toggle)))
-        .lit(|s| s.assembly.configure.open)
+        .lit(|s| s.assembly.configure.open && s.properties_shown())
         .agents(
             Agents::Mcp,
             "Lists the configurations, the active one and the exploded view's steps; changes nothing. The panel \

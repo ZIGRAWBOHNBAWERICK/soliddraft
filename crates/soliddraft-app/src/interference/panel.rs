@@ -69,14 +69,14 @@ pub enum InterferenceAction {
 pub fn apply(state: &mut AppState, action: InterferenceAction) {
     match action {
         InterferenceAction::Toggle => {
-            let d = &mut state.assembly.interference;
-            d.open = !d.open;
-            if d.open {
-                state.assembly.mate.open = false;
-                state.assembly.configure.open = false;
+            let open = !(state.assembly.interference.open && state.properties_shown());
+            state.assembly.close_panels();
+            state.assembly.interference.open = open;
+            if open {
+                state.show_properties();
+            } else {
+                state.options_details = false;
             }
-
-            state.options_details = d.open;
         }
         InterferenceAction::Check => {
             if let Err(why) = check(state) {

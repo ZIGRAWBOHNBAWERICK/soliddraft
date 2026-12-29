@@ -127,13 +127,17 @@ impl Part {
         bytes
     }
 
-    /// The part's IGES, read back into a new part, holds `volume`. The reader takes a file
-    /// whose faces close, so not one with a corner written off them.
+    /// The part's IGES, read back into a new part, holds `volume`, and still does once that part
+    /// was saved and opened again.
     fn iges_holds(&mut self, volume: f64) {
         let bytes = self.iges();
         let mut read = Self::new(&format!("{}-read", self.dir.file_name().unwrap().to_str().unwrap()));
         read.import("iges", &bytes);
         assert!((read.volume() - volume).abs() < 2e-3, "IGES holds {} of {volume}", read.volume());
+        let path = read.dir.join("read.dwprt");
+        soliddraft_app::file::save(&mut read.state.doc, &path).unwrap();
+        read.state = AppState::new(soliddraft_app::file::open(&path, soliddraft_app::startup::kernel(), None).unwrap());
+        assert!((read.volume() - volume).abs() < 2e-3, "reopened, IGES holds {} of {volume}", read.volume());
     }
 
     /// The STL and the 3D PDF hold closed meshes of `volume`, within their chords.
@@ -213,18 +217,13 @@ fn a_hollow_opened_part_goes_into_iges_stl_and_3d_pdf() {
         part.tolerant();
         assert!((part.volume() - volume).abs() < 2e-3, "{name}: {} of {volume}", part.volume());
         part.meshes_hold(volume);
-        // The reader of IGES does not take a solid with a hollow inside it.
-        if open {
-            part.iges_holds(volume);
-        } else {
-            part.iges();
-        }
+        part.iges_holds(volume);
         let mut opened = Part::new(&format!("{name}-file"));
         opened.import("step", off_corner(&part.step(), [10.0, 8.0, 0.0], 0.003).as_bytes());
         opened.tolerant();
         assert!((opened.volume() - volume).abs() < 2e-3, "{name} opened: {} of {volume}", opened.volume());
         opened.meshes_hold(volume);
-        opened.iges();
+        opened.iges_holds(volume);
     }
 }
 

@@ -5,6 +5,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use crate::approximate::on_request_allowance;
 use crate::{CatallaxKernel, Outcome, RequestPolicy, build, numerical, query_error, step_assembly};
 use catallax_iges::{IgesAppearance, IgesError};
+use catallax_import::tolerant::Error as ImportError;
 use catallax_import::tolerant::edit::write_iges;
 use catallax_import::tolerant::opened::{BodyView, OpenedStep, open_step};
 use catallax_numbers::{Answer, Rational, Refusal};
@@ -175,7 +176,9 @@ fn one_file(kernel: &CatallaxKernel, bodies: &[BodyId]) -> KernelResult<Arc<Open
             return Ok(first.clone());
         }
     }
-    let written = |body: BodyId| Ok(kernel.export_step(body, &StepOptions::default())?.text.into_bytes());
+    let written = |body: BodyId| -> KernelResult<Vec<u8>> {
+        Ok(kernel.export_step(body, &StepOptions::default())?.text.into_bytes())
+    };
     let bytes: Vec<u8> = match bodies {
         [body] => written(*body)?,
         _ => {
@@ -199,9 +202,12 @@ fn one_file(kernel: &CatallaxKernel, bodies: &[BodyId]) -> KernelResult<Arc<Open
     };
     let step = StepId::new("part").expect("a step name");
     on_request_allowance(RequestPolicy::Export, "export_iges", |dec| {
-        open_step(&bytes, &catallax_import::sha256_hex(&bytes), &step, Default::default(), dec)
-            .map(Arc::new)
-            .map_err(|e| Refusal::new("iges.unwritten-body", e.to_string()))
+        open_step(&bytes, &catallax_import::sha256_hex(&bytes), &step, Default::default(), dec).map(Arc::new).map_err(
+            |error| match error {
+                ImportError::Numerical(refusal) => refusal,
+                source => Refusal::new("iges.unwritten-body", format!("{source:?}")),
+            },
+        )
     })
     .map_err(|refusal| query_error("export_iges", refusal))
 }

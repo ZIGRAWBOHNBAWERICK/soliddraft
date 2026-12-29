@@ -1914,9 +1914,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
             if let Some(AnnotationKind::Note { text, .. }) = s.doc.drawing.annotation(id).map(|a| &a.body) {
                 s.selection = Some(DrawingSel::Annotation(id));
                 s.note_edit = Some(NoteEdit { annotation: id, text: text.clone(), focus: true });
-                if !state.pane_shown(crate::panels::Pane::Props) {
-                    state.options_details = true;
-                }
+                state.show_properties();
             }
         }
         DrawingAction::ZoomFit => {

@@ -37,6 +37,9 @@ pub enum FormAction {
 pub(crate) const BROWSER: &str =
     "Form subassembly writes a new assembly file beside this one, which works in the desktop app";
 
+/// What the panel says while no part is chosen.
+const CHOOSE: &str = "Choose the parts in the tree, then Form subassembly again";
+
 /// Whether the occurrence at `path` is a subassembly that can be made flexible or rigid. A
 /// pattern's copies are always rigid.
 pub(crate) fn switchable(s: &AssemblySession, path: &OccurrencePath) -> bool {
@@ -59,13 +62,23 @@ pub fn apply(state: &mut AppState, action: FormAction) {
             }
             let Some(s) = state.assembly.session.as_ref() else { return };
             let chosen = if s.chosen.is_empty() { s.selected.iter().cloned().collect() } else { s.chosen.clone() };
-            state.assembly.form = Draft { open: true, document: Some(s.doc.id()), paths: chosen, ..Draft::default() };
-            state.assembly.mate.open = false;
+            let error = chosen.is_empty().then(|| CHOOSE.to_owned());
+            let document = Some(s.doc.id());
+            state.assembly.close_panels();
+            state.assembly.form = Draft { open: true, document, paths: chosen, error, ..Draft::default() };
+            state.show_properties();
         }
-        FormAction::Cancel => state.assembly.form.open = false,
+        FormAction::Cancel => {
+            state.assembly.form.open = false;
+            state.options_details = false;
+        }
         FormAction::Apply => {
             let d = &state.assembly.form;
-            let (Some(origin), Some(s)) = (d.paths.first(), state.assembly.session.as_ref()) else { return };
+            let Some(s) = state.assembly.session.as_ref() else { return };
+            let Some(origin) = d.paths.first() else {
+                state.assembly.form.error = Some(CHOOSE.into());
+                return;
+            };
             if d.document != Some(s.doc.id()) {
                 state.assembly.form = Draft::default();
                 state.note("The assembly changed; choose the parts again", NoteKind::Info);
@@ -80,6 +93,7 @@ pub fn apply(state: &mut AppState, action: FormAction) {
             match super::tools::form(state, &request) {
                 Ok(formed) => {
                     state.assembly.form = Draft::default();
+                    state.options_details = false;
                     let name = formed.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     state.note(format!("Formed {name}"), NoteKind::Ok);
                 }

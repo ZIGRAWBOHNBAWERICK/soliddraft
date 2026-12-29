@@ -2466,16 +2466,17 @@ fn registry() -> Vec<CommandSpec> {
             "mass_properties",
             "Mass props",
             Icon::Cad("mass"),
-            "Calculate mass properties of the selected feature",
+            "Volume, area, mass and centre of mass of what is selected, or of the part",
         )
         .on(Inspect, "Measure", Core)
         .run(|_| AppAction::MeasureMassProperties)
 .agents(
             Agents::Tool,
-            "Calculate volume in mm³, surface area in mm² and centre of mass after the named feature. An `estimate` \
+            "Calculate volume in mm³, surface area in mm² and centre of mass after the named feature, or of the part's \
+             body without a name. `mass_error` says how far off the volume and mass may be, and an `estimate` \
              field marks an approximate part: tell the user the numbers are estimates. \
              Editing and model_summary report previously requested body properties. Tracked rows are standing requests for their own entity proofs.",
-            tools::feature_params,
+            tools::mass_params,
         ),
         cmd("material", "Material", Icon::Material, "Assign a part material and calculate mass from its density")
             .on(Inspect, "Measure", Often)

@@ -2771,6 +2771,7 @@ impl Document {
             shown_revision: self.shown_revision,
             quality: self.quality.fork(self.kernel().clone()),
             assistant_mark: self.assistant_mark,
+            kept_apart: self.kept_apart,
             headless: self.headless,
             unbuilt: self.unbuilt,
         }

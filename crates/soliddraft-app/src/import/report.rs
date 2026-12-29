@@ -296,7 +296,7 @@ fn change_text(change: &soliddraft_kernel_api::RepairChange) -> String {
     }
 }
 
-pub(crate) fn capitalised(text: &str) -> String {
+fn capitalised(text: &str) -> String {
     let mut chars = text.chars();
     chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
 }

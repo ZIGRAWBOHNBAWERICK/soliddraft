@@ -39,10 +39,8 @@ pub(crate) fn target(doc: &Document) -> Option<(Selection, FeatureId)> {
 /// How far off the volume and the mass may be, in words: what the panel and the tools say.
 pub(crate) fn error_words(properties: &MassProperties) -> String {
     match properties.estimate() {
-        None => "None, the shape is exact".into(),
-        Some(estimate) => {
-            estimate.within().map_or("Not known".into(), |within| crate::import::report::capitalised(&within))
-        }
+        None => "none, the shape is exact".into(),
+        Some(estimate) => estimate.within().unwrap_or_else(|| "not known".into()),
     }
 }
 

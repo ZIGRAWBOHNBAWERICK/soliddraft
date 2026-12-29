@@ -488,13 +488,13 @@ fn mass_props_shows_what_it_measured_of_the_part_its_body_or_a_feature() {
             _ => Some(Selection::Feature(feature)),
         };
         shown(&mut app, what);
-        for row in ["48000 mm³", "8800 mm²", "0, 0, 10 mm", "None, the shape is exact"] {
+        for row in ["48000 mm³", "8800 mm²", "0, 0, 10 mm", "none, the shape is exact"] {
             assert!(app.query_by_label(row).is_some(), "{what}: {row}");
         }
         let read = call(&mut app, "mass_properties", json!({}));
         assert_eq!((&read["volume_mm3"], &read["area_mm2"]), (&json!(48000.0), &json!(8800.0)));
         assert_eq!(read["centre_of_mass"], json!([0.0, 0.0, 10.0]));
-        assert_eq!(read["mass_error"], "None, the shape is exact");
+        assert_eq!(read["mass_error"], "none, the shape is exact");
     }
 
     // A disc whose rim is 0.1 mm off its wall: 600 pi mm³, as near as it says.
@@ -511,7 +511,7 @@ fn mass_props_shows_what_it_measured_of_the_part_its_body_or_a_feature() {
     shown(&mut app, "opened");
     let read = call(&mut app, "mass_properties", json!({}));
     let error = read["mass_error"].as_str().unwrap();
-    let percent: f64 = error.trim_start_matches("Within about ").trim_end_matches('%').parse().unwrap();
+    let percent: f64 = error.trim_start_matches("within about ").trim_end_matches('%').parse().unwrap();
     let volume = read["volume_mm3"].as_f64().unwrap();
     let true_volume = 600.0 * std::f64::consts::PI;
     assert!((volume - true_volume).abs() <= percent / 100.0 * true_volume, "{volume} within {percent}%");
@@ -558,7 +558,7 @@ fn an_assembly_command_brings_its_panel_into_view() {
     }
     // The sheet ends above the Motion panel, whose controls stay in reach.
     ribbon::run_command(&mut app, "assembly_bom");
-    ribbon::run_command(&mut app, "assembly_timeline");
+    ribbon::run_command(&mut app, "assembly_motion");
     app.run_steps(4);
     case.frame(&mut app, "motion");
     let motion = egui::PanelState::load(&app.ctx, "motion_panel".into()).expect("the Motion panel").outer_rect;

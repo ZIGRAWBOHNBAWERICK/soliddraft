@@ -52,7 +52,6 @@ fn keep(document: DocumentId, body: BodyId, properties: MassProperties) {
     });
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy, PartialEq)]
 struct Request {
     /// The open document, not the part's saved id: two opens of one file have different

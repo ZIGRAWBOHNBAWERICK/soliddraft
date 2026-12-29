@@ -670,7 +670,7 @@ WRITTEN_MOVED = 'the written STEP file has a body in another place'
 WRITTEN_VOLUME = 'the written STEP file has another volume'
 SIZE = 'the hole does not have the size OpenCASCADE drills'
 NOT_WHOLE = 'OpenCASCADE does not read the file whole'
-NO_PLACE = 'OpenCASCADE puts a body elsewhere, and its mesh, which could say otherwise, ran out of time'
+NO_MESH = 'OpenCASCADE reads a body otherwise, and its mesh, which could say which is right, ran out of time'
 NO_VOLUME = "OpenCASCADE's volume moves with the point it is summed about by more than the two differ"
 
 
@@ -965,15 +965,13 @@ def judge(facts):
         for item in ('shape', 'draws', 'tolerance'):
             lose(item, halted or 'a part was not reached')
 
-    def elsewhere(ours, theirs):
-        """Whether a body is astray. Where the mesh that could say it is not ran out of time, that
-        is no verdict."""
-        if not astray(ours, theirs):
-            return False
-        if not second.get('fine_stopped') or theirs.get('settled'):
+    def believed(solid):
+        """Whether a body that differs from this solid is at fault. Where the mesh that could say it
+        is not ran out of time, that is no verdict."""
+        if solid is None or not second.get('fine_stopped') or solid.get('settled'):
             return True
         if points['shape']:
-            unjudged('shape', NO_PLACE)
+            unjudged('shape', NO_MESH)
         return False
 
     def holds(volume, solid):
@@ -1005,7 +1003,7 @@ def judge(facts):
             # no witness either.
             if (same or unsure) and not near(body.get('area'), (mesh if mesh and not near(solid['volume'], mesh['volume']) else solid)['area'], 5 * CLOSE):
                 lose('shape', 'area differs from OpenCASCADE')
-            elif same and elsewhere(body, solid):
+            elif same and astray(body, solid) and believed(solid):
                 lose('shape', MOVED)
         if len(solids) < len(known):
             lose('shape', 'a solid is missing')
@@ -1030,9 +1028,9 @@ def judge(facts):
             elif back['loose_faces'] < min(source['loose_faces'], sum(b.get('faces', 0) for b in part['bodies'] if not b['solid'])):
                 lose('shape', 'the written STEP file leaves a loose surface out')
             # Its reading of our file beside its reading of the source, so that both are off alike.
-            elif any(not holds(a['volume'], b) for a, b in pairs(back['solids'], known)):
+            elif any([not holds(a['volume'], b) and believed(b) for a, b in pairs(back['solids'], known)]):
                 lose('shape', WRITTEN_VOLUME)
-            elif any([elsewhere(a, b) for a, b in pairs(back['solids'], known)]):
+            elif any([astray(a, b) and believed(b) for a, b in pairs(back['solids'], known)]):
                 lose('shape', WRITTEN_MOVED)
         whole = by['whole'].get(None)
         if whole and points['shape']:

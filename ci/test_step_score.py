@@ -211,8 +211,8 @@ class Judgement(unittest.TestCase):
         self.assertEqual(judged({'meshed': mesh | off, 'settled': True}), (False, {'shape': score.MOVED}))
         self.assertEqual(judged({'meshed': mesh, 'settled': True}), (True, {}))
         # A mesh stopped short of its answer is no verdict.
-        self.assertEqual(judged({}, 'takes over 300 s'), (None, {'unjudged': score.NO_PLACE}))
-        self.assertEqual(judged({'meshed': mesh | off}, 'takes over 300 s'), (None, {'unjudged': score.NO_PLACE}))
+        self.assertEqual(judged({}, 'takes over 300 s'), (None, {'unjudged': score.NO_MESH}))
+        self.assertEqual(judged({'meshed': mesh | off}, 'takes over 300 s'), (None, {'unjudged': score.NO_MESH}))
 
     def test_a_written_volume_is_held_to_any_reading_of_the_source(self):
         def judged(shown, **source):
@@ -224,6 +224,13 @@ class Judgement(unittest.TestCase):
         self.assertEqual(judged(1010.0, volume=1010.0), score.WRITTEN_VOLUME)
         self.assertIsNone(judged(1010.0, volume=1010.0, meshed={'volume': 1000.0, 'area': 600.0}))
         self.assertEqual(judged(-1000.0), 'a volume is below zero')
+        # Stopped short of its answer, the mesh that could tell is no verdict either.
+        facts = good()
+        facts['occ']['source']['solids'] = [SOLID | {'volume': 1010.0}]
+        facts['occ']['fine_stopped'] = 'takes over 300 s'
+        stage(facts, 'measured')['bodies'][0]['volume'] = 1010.0
+        points, why = score.judge(facts)
+        self.assertEqual((points['shape'], why['unjudged']), (None, score.NO_MESH))
 
     def test_a_body_with_no_edge_has_no_gap_to_state(self):
         facts = good()

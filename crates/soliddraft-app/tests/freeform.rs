@@ -561,3 +561,34 @@ fn a_pick_goes_with_the_edge_it_was_on() {
     assert!(form(&mut app).refusal().is_none());
     assert_ne!(form(&mut app).cage(), &cage, "the face is pulled");
 }
+
+/// The box Freeform starts from cannot be joined to this plate today. Finish still keeps it,
+/// beside the plate, and says so.
+#[test]
+fn finish_keeps_a_shape_that_cannot_be_joined_to_the_part() {
+    use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
+    use soliddraft_assistant::{Caller, ToolHost};
+
+    let mut doc = ribbon::blank();
+    let rectangle = serde_json::json!({"shape":"rectangle","center":[0,0,0],"width":80,"height":50});
+    for (tool, input) in [
+        ("sketch", serde_json::json!({"plane":"top","shapes":[rectangle]})),
+        ("extrude", serde_json::json!({"sketch":"Sketch1","depth":10,"flip":false})),
+    ] {
+        let mut book = ProposalBook::default();
+        let mut tools = CommandTools { doc: &mut doc, book: &mut book, surface: Surface::Mcp, drawing: None };
+        let result = tools.call(tool, input, &Caller::Mcp { client: "form test".into() });
+        assert!(!result.is_error, "{tool}: {}", result.content);
+    }
+    let mut app = launch(doc, STANDARD);
+    ribbon::run_command(&mut app, "freeform");
+    settle(&mut app);
+    let panel = ribbon::feature_panel(&app);
+    ribbon::click_button(&mut app, "Finish", panel);
+    settle(&mut app);
+    assert!(app.state_mut().state.form().is_none(), "Finish closes the shape");
+    let state = &app.state().state;
+    assert_eq!(state.doc.features.last().unwrap().name, "Form1");
+    assert_eq!(state.doc.model().live_bodies().len(), 2);
+    assert_eq!(state.note.as_ref().expect("a note").text, soliddraft_app::document::KEPT_APART);
+}

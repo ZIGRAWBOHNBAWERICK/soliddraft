@@ -653,7 +653,9 @@ it. Use it for handles, shells, bottles and other shapes that no sketch describe
 2. Pull the cage. Drag a point, an edge or a face, or use the handle to move, turn or scale
    what is picked, or type the number. Hold Alt while pulling a face to grow new faces from
    it. **Add loop** makes the cage finer where you point. The mirrors keep two sides the same.
-3. Press **Finish**. The shape is now an ordinary body.
+3. Press **Finish**. The shape is now an ordinary body. In a part that already has one it is
+   joined to it. Where the two cannot be joined, the shape is kept as a body of its own and
+   the app says so.
 
 Then work on it as on any other body. For a flat face, sketch a rectangle on the Top plane at
 the height you want, larger than the shape, and **Cut** through all. **Hole** drills into a

@@ -379,3 +379,73 @@ fn the_planned_bottle_is_cut_hollowed_and_rounded() {
     let held = 714_270.4 - scripted("bottle", include_str!("scripts/form-bottle.ts"));
     assert!((held / 648_600.0 - 1.0).abs() < 5e-4, "{held}");
 }
+
+/// The box Freeform starts from, as far up as `height`: two faces each way, 60 across.
+fn start_cage(doc: &Document, height: i64) -> soliddraft_form::Cage {
+    use soliddraft_form::{Cage, Edit, Num, Selection};
+    let sixty = Num::from(60);
+    let cage = Cage::box_cage([sixty; 3], [2; 3]).unwrap();
+    let body = soliddraft_kernel_api::form_bounds(&doc.kernel().form_surface(&cage).unwrap());
+    let cage = cage.apply(&Edit::Resize { body, to: [Some(sixty); 3] }).unwrap();
+    let select = Selection { faces: cage.face_ids().to_vec(), ..Selection::default() };
+    cage.apply(&Edit::Move { select, by: [0, 0, height].map(Num::from) }).unwrap()
+}
+
+/// Lowered into a plate, the box the app starts from meets faces the engine cannot tell apart
+/// from its own, so it cannot be joined there. It is kept as a body of its own, whether it is
+/// new or was joined while it stood clear, unless a later step builds on the joined body.
+#[test]
+fn a_shape_that_cannot_be_joined_is_kept_as_a_body_of_its_own() {
+    let mut doc = Document::new("Plate", kernel());
+    let rectangle = json!({"shape":"rectangle","center":[0,0,0],"width":80,"height":50});
+    call(&mut doc, "sketch", json!({"plane":"top","shapes":[rectangle]}));
+    call(&mut doc, "extrude", json!({"sketch":"Sketch1","depth":10,"flip":false}));
+    call(&mut doc, "hole", json!({"face":"Boss-Extrude1 · End cap","points":[[0,0,10]],"diameter":12}));
+    let plate = 80.0 * 50.0 * 10.0 - std::f64::consts::PI * 36.0 * 10.0;
+    let volumes = |doc: &Document| -> Vec<f64> {
+        let of = |body| doc.kernel().mass_properties(body).unwrap().volume.without_mark();
+        doc.model().live_bodies().iter().map(|&(_, body)| of(body)).collect()
+    };
+    let alone = {
+        let mut alone = Document::new("Alone", kernel());
+        let cage = start_cage(&alone, 0);
+        call(&mut alone, "form", json!({"cage":cage}));
+        volume(&alone)
+    };
+    let apart = |doc: &Document| {
+        let found = volumes(doc);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!((found[0] - plate).abs() < 1e-3 && (found[1] - alone).abs() < 0.1, "{found:?}");
+    };
+
+    // New, where it cannot be joined.
+    let cage = start_cage(&doc, 0);
+    call(&mut doc, "form", json!({"cage":cage}));
+    assert!(doc.kept_apart());
+    apart(&doc);
+    call(&mut doc, "undo", json!({}));
+
+    // Joined while it stands clear, then lowered into the plate.
+    let cage = start_cage(&doc, 60);
+    let faces = cage.face_ids().to_vec();
+    call(&mut doc, "form", json!({"cage":cage}));
+    assert!(!doc.kept_apart() && volumes(&doc).len() == 1);
+    let lower = json!({"feature":"Form1","changes":[{"action":"move","faces":faces,"by":[0,0,-60]}]});
+    call(&mut doc, "edit_form", lower.clone());
+    assert!(doc.kept_apart());
+    apart(&doc);
+    call(&mut doc, "undo", json!({}));
+
+    // With a step on the joined body after it, moving the shape away would change what that
+    // step works on: the change is refused and the part stays as it was.
+    call(&mut doc, "hole", json!({"face":"Boss-Extrude1 · End cap","points":[[25,0,10]],"diameter":6}));
+    let joined = volumes(&doc);
+    let mut book = ProposalBook::default();
+    let refused = CommandTools { doc: &mut doc, book: &mut book, surface: Surface::Mcp, drawing: None }.call(
+        "edit_form",
+        lower,
+        &Caller::Mcp { client: "form test".into() },
+    );
+    assert!(refused.is_error && refused.content.contains("cannot be joined"), "{}", refused.content);
+    assert_eq!(volumes(&doc), joined);
+}

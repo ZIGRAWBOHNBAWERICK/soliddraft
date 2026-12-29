@@ -165,6 +165,19 @@ class Judgement(unittest.TestCase):
         facts['occ']['source']['solids'][0].update(volume=1005.0, spread=6.0, area=700.0)
         self.assertEqual(score.judge(facts)[1]['shape'], 'area differs from OpenCASCADE')
 
+    def test_a_closed_shell_taken_for_a_solid_is_held_to_it(self):
+        def shell(taken, volume=1000.0):
+            def change(facts):
+                facts['declared'].update(solids=1, surfaces=1)
+                facts['occ']['source'].update(solids=[SOLID, SOLID | {'shell': True}], loose_faces=7)
+                stage(facts, 'opened').update(solids=1 + taken, surfaces=1 - taken)
+                stage(facts, 'measured')['bodies'] = [BODY, BODY | {'body': 1, 'solid': taken, 'volume': volume}]
+                facts['occ']['parts']['0']['part'] = {'solids': [SOLID] * (1 + taken), 'loose_faces': 0 if taken else 7}
+            return change
+        for taken in (True, False):
+            self.assertFalse({'opens', 'shape'} & self.lost(shell(taken)), taken)
+        self.assertIn('shape', self.lost(shell(True, volume=900.0)))
+
     def test_a_body_with_no_edge_has_no_gap_to_state(self):
         facts = good()
         stage(facts, 'measured')['bodies'][0]['tolerance'] = {'exact': False, 'edges': 0, 'unmeasured': 0, 'widest_mm': None}
@@ -237,6 +250,26 @@ class Judgement(unittest.TestCase):
 
     def test_one_cause_reads_one_way(self):
         self.assertEqual(score.worded('Face #12 is 0.5 mm off.'), score.worded('Face #7 is 1.25e-3 mm off'))
+
+
+class Meshes(unittest.TestCase):
+    def answers(self, volumes):
+        """The answers for meshes holding these volumes, and how many meshes were asked for."""
+        asked = []
+
+        def measures():
+            for volume in volumes:
+                asked.append(volume)
+                yield [volume, 600.0, 5.0, 5.0, 5.0]
+        return [answer['volume'] for answer in score.led(measures())], len(asked)
+
+    def test_two_coarse_meshes_that_agree_are_followed_by_a_finer_one(self):
+        # The first two answers agree on 100 and the finer meshes go on to 101.
+        answers, asked = self.answers([100.0, 100.0, 100.0, 100.75, 101.0])
+        self.assertEqual((asked, answers[:2], round(answers[-1], 2)), (5, [100.0, 100.0], 101.08))
+
+    def test_three_answers_that_agree_need_no_finer_mesh(self):
+        self.assertEqual(self.answers([100.0] * 5), ([100.0] * 3, 4))
 
 
 class Lists(unittest.TestCase):

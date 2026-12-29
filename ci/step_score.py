@@ -179,6 +179,26 @@ def unpack(files, folder):
 
 # --- the second reader ---------------------------------------------------------------------
 
+def led(measures):
+    """Where the measures of finer and finer meshes lead. Each mesh is four times as fine as the one
+    before and so four times as near, which tells it, one answer for each mesh after the first. It
+    ends once three answers agree: two from coarse meshes can agree short of where the next goes."""
+    last = told = None
+    agreed = 0
+    for now in measures:
+        if now is None:
+            return
+        if last is not None:
+            volume, area, *centre = (new + (new - old) / 3 for new, old in zip(now, last))
+            before, told = told, {'volume': volume, 'area': area, 'centre': centre}
+            yield told
+            same = before and near(before['volume'], volume, CLOSE / 4) and near(before['area'], area, CLOSE)
+            agreed = agreed + 1 if same else 0
+            if agreed == 2:
+                return
+        last = now
+
+
 def occ(request, say):
     """What OpenCASCADE reads. `request` names the source and the folder step-check wrote. Each
     answer is said at once, so one that takes too long costs only itself."""
@@ -200,7 +220,7 @@ def occ(request, say):
     from OCP.IFSelect import IFSelect_RetDone
     from OCP.ShapeFix import ShapeFix_Shape
     from OCP.STEPControl import STEPControl_Reader
-    from OCP.TopAbs import TopAbs_FACE, TopAbs_IN, TopAbs_REVERSED, TopAbs_SOLID
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_IN, TopAbs_REVERSED, TopAbs_SHELL, TopAbs_SOLID
     from OCP.TopExp import TopExp_Explorer
     from OCP.TopLoc import TopLoc_Location
     from OCP.TopoDS import TopoDS
@@ -218,6 +238,15 @@ def occ(request, say):
             yield explorer.Current()
             explorer.Next()
 
+    def bodies(shape, shells):
+        """The solids, and with `shells` then the closed shells that are in none: a file can write
+        one as a surface, and it bounds a volume all the same. Each with how it is marked."""
+        for one in each(shape, TopAbs_SOLID):
+            yield one, {}
+        for one in each(shape, TopAbs_SHELL, TopAbs_SOLID) if shells else ():
+            if BRep_Tool.IsClosed_s(one):
+                yield one, {'shell': True}
+
     def volume(shape):
         found = GProp_GProps()
         BRepGProp.VolumeProperties_s(shape, found)
@@ -225,24 +254,17 @@ def occ(request, say):
 
     def meshed(shape):
         """The volume inside finer and finer meshes, its centre and its area, where the integral over
-        a face can be off. Each is four times as fine as the one before and so four times as near,
-        which tells where they lead. It ends when two such answers agree."""
+        a face can be off."""
         whole, skin = volume(shape), GProp_GProps()
         BRepGProp.SurfaceProperties_s(shape, skin)
         # At last fine beside the part's thickness, not only its size.
         size = min(abs(whole.Mass()) ** (1 / 3) * 2e-4, abs(whole.Mass() / (skin.Mass() or 1.0)) * 5e-4) or 1e-3
-        last = told = None
-        for coarse in (256, 64, 16, 4, 1):
-            BRepMesh_IncrementalMesh(shape, size * coarse, False, 0.05 * coarse ** 0.5, False)
-            now = summed(shape, whole.CentreOfMass())
-            if now is None:
-                return
-            if last is not None:
-                before, told = told, dict(zip(('volume', 'area', 'x', 'y', 'z'), now + (now - last) / 3))
-                yield {'volume': told['volume'], 'area': told['area'], 'centre': [told[axis] for axis in 'xyz']}
-                if before and near(before['volume'], told['volume'], CLOSE / 4) and near(before['area'], told['area'], CLOSE):
-                    return
-            last = now
+
+        def measures():
+            for coarse in (256, 64, 16, 4, 1):
+                BRepMesh_IncrementalMesh(shape, size * coarse, False, 0.05 * coarse ** 0.5, False)
+                yield summed(shape, whole.CentreOfMass())
+        yield from led(measures())
 
     def moved(shape):
         """How far its integral of the volume moves when the point it is summed about moves by the
@@ -332,7 +354,7 @@ def occ(request, say):
             facts['mended'] = BRepCheck_Analyzer(fixed.Shape()).IsValid()
         return facts | place(shape)
 
-    def read(path):
+    def read(path, shells=False):
         if not pathlib.Path(path).exists():
             return None
         try:
@@ -342,13 +364,13 @@ def occ(request, say):
         if whole is None or whole.IsNull():
             return {'solids': [], 'loose_faces': 0}
         alike, solids = [], []
-        for one in each(whole, TopAbs_SOLID):
+        for one, marked in bodies(whole, shells):
             own = one.Located(TopLoc_Location())
             index = next((i for i, other in enumerate(alike) if own.IsPartner(other)), len(alike))
             if index == len(alike):
                 alike.append(own)
                 # In its part, and where the file puts the first of them.
-                solids.append(solid(own) | {'centres': [], 'placed': place(one)})
+                solids.append(solid(own) | marked | {'centres': [], 'placed': place(one)})
                 say('reading', str(path))
             at = volume(one).CentreOfMass()
             solids[index]['centres'].append([at.X(), at.Y(), at.Z()])
@@ -437,7 +459,7 @@ def occ(request, say):
     solids = lambda path: list(each(shape(path), TopAbs_SOLID))
     if request['fine']:
         alike = []
-        for one in solids(request['source']):
+        for one, _ in bodies(shape(request['source']), True):
             own = one.Located(TopLoc_Location())
             if not any(own.IsPartner(other) for other in alike):
                 alike.append(own)
@@ -456,7 +478,7 @@ def occ(request, say):
             say(name, *index, ask())
         except Exception as error:
             say(name + '_failed', *index, f'{type(error).__name__}: {error}')
-    tell('source', ask=lambda: read(request['source']))
+    tell('source', ask=lambda: read(request['source'], shells=True))
     tell('whole', ask=lambda: read(out / 'whole.step'))
     for index in request['parts']:
         for name in ('part', 'hole'):
@@ -872,6 +894,15 @@ def judge(facts):
     counted = 'solids' in opened
     held = (opened['solids'], opened['surfaces']) if counted else (len(solids), len(bodies) - len(solids))
     whole_count = counted or not unread
+    # SolidDraft takes a closed shell of a surface model for a solid, on purpose. Where it does,
+    # the shell is held to all that a solid is; where it keeps it a surface, it is one.
+    shells = [s for s in source.get('solids') or [] if 'shell' in s]
+    if shells and held[0] == said['solids'] + len(shells):
+        said = said | {'solids': held[0]}
+        source = source | {'loose_faces': source['loose_faces'] - sum(s['faces'] * len(s['centres']) for s in shells)}
+        loose = loose if source['loose_faces'] else 0
+    elif shells:
+        source = source | {'solids': [s for s in source['solids'] if 'shell' not in s]}
     # A part counts its bodies, and names a set of curves it could not read as a body too.
     told = f": {worded(re.split(r'(?:^|(?<=[.]) )Body \d+: ', opened['problems'][0].strip())[-1])}" if opened['problems'] else ''
     if opened['problems'] and not counted:

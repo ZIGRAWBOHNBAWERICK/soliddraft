@@ -20,7 +20,7 @@ Some of it only OpenCASCADE can tell. Where it does not read a file whole, or st
 
 | Item | What earns the point |
 | --- | --- |
-| opens | Every body the file declares opens: each solid as a solid, and each loose surface too. The count comes from the file's text. A loose surface in a set of curves is counted by OpenCASCADE. |
+| opens | Every body the file declares opens: each solid as a solid, and each loose surface too. The count comes from the file's text. A loose surface in a set of curves is counted by OpenCASCADE. A closed shell of a surface model bounds a volume, and SolidDraft takes it for a solid: it then counts as one, here and below. |
 | shape | OpenCASCADE finds the same solids in the file and in the STEP file SolidDraft writes back: as many, all valid, with volume within 0.1%. The volume and area SolidDraft shows agree with the source too. Each body is also where the file has it, in what SolidDraft shows and in what it writes: its centre within 0.1% of its size, its box within 0.5%, and its inertia within 0.5%, which tells of a bore that moved while every size stayed. An assembly's placed volume and places must agree as a whole. |
 | draws | The mesh the window draws is closed, so no face is missing, no face is folded where it could be seen (over a 100,000th of the area), it is where the body is, and it encloses the body's volume within 5%, which is what a coarse mesh of a curved part may lose. |
 | tolerance | Every body is exact, or gives the widest gap between its faces with every edge measured. A body with no edge, a ball in one face, has no gap to give. |
@@ -29,7 +29,7 @@ Some of it only OpenCASCADE can tell. Where it does not read a file whole, or st
 
 For an assembly every part must earn the item, and the shape and reopens items also look at the assembly as a whole.
 
-OpenCASCADE is not always right either. Where the two disagree on a volume or a place, the script asks it for finer and finer meshes of the same solid, because its integral over some threads and splines is off by more than 0.1%. Each mesh is four times as near as the one before, which tells where they lead. Where they disagree on a hole, it counts how many of 600 points in the drill lie in the material. SolidDraft must agree with one of its two answers.
+OpenCASCADE is not always right either. Where the two disagree on a volume or a place, the script asks it for finer and finer meshes of the same solid, because its integral over some threads and splines is off by more than 0.1%. Each mesh is four times as near as the one before, which tells where they lead. It stops once three such answers agree: two from coarse meshes can agree short of the answer. Where they disagree on a hole, it counts how many of 600 points in the drill lie in the material. SolidDraft must agree with one of its two answers.
 
 The time and memory to open and draw are recorded beside the points and cost none. They come from whatever machine ran the score, so they are not a timing measurement.
 

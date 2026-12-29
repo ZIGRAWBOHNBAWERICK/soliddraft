@@ -426,6 +426,9 @@ mod tests {
         assert_eq!(kernel.topology(body).unwrap().faces.len(), 6);
         assert!(!kernel.tessellate(body, &Default::default()).unwrap().indices.is_empty());
         assert!((kernel.mass_properties(body).unwrap().volume - 10004.0).abs() < 0.001);
+        // Its proof may not be narrow enough to show. Then it is measured on its faces.
+        let on_faces = kernel.approximate(body).unwrap().unwrap().walk_faces().unwrap().mass;
+        assert!((on_faces.volume - 10004.0).abs() < 0.001, "{on_faces:?}");
         let exported = kernel.export_step(body, &StepOptions::default()).unwrap();
         assert!(exported.report.tolerant);
         assert!(!exported.report.within_tolerance);

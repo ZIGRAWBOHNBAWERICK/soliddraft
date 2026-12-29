@@ -59,7 +59,7 @@ pub(super) struct Reading {
     place: Place,
     /// The gap is known and not its place: Catallax keeps only how wide it is between stations.
     between: bool,
-    /// The gap is only what Catallax proved it stays under, which can be thousands of times as wide.
+    /// The gap is only known to be no wider than this, and can be thousands of times narrower.
     bound: bool,
 }
 
@@ -80,7 +80,7 @@ struct Found {
     corner: Option<(f64, Place)>,
     /// The largest distance found, where it was sought between the places above too.
     widest: f64,
-    /// One of the distances is a bound too wide to stand for the gap.
+    /// One of the distances may be wider than the gap, by enough to matter.
     bound: bool,
 }
 
@@ -366,7 +366,10 @@ impl Approximate {
     }
 
     /// What was measured of a numerical body as it was made. Its records are in the order of its
-    /// definition: one for the ends of each edge, and one for each use of an edge by a face.
+    /// definition: one for the ends of each edge, and one for each use of an edge by a face. That
+    /// of a use is how far the edge's curve is from its trace on the face at the same parameter.
+    /// Where the two run at different speeds both can be on the face and yet far apart, so it says
+    /// how wide the gap is at most.
     fn of_numerical(&self, body: &NumericalBody) -> Option<Vec<Reading>> {
         let definition = body.definition();
         let mut found: Vec<Found> = definition.edges.iter().map(|_| Found::default()).collect();
@@ -391,12 +394,11 @@ impl Approximate {
                 }
                 NumericalCheck::Samples { name, samples, .. } if name.contains("edge-surface-") => {
                     let (face, edge) = uses.next()?;
-                    let derived = name.ends_with("derived-bound");
-                    let over = if derived { 1.0 } else { STORED_OVER_MEASURED };
+                    let over = if name.ends_with("derived-bound") { 1.0 } else { STORED_OVER_MEASURED };
                     let ends = &definition.edges[edge].parameters;
                     for sample in samples {
                         let gap = sample.distance_upper_mm.to_f64_nearest() / over;
-                        found[edge].bound |= derived && gap > BETWEEN;
+                        found[edge].bound |= gap > BETWEEN;
                         let place = || curve_place(edge, &sample.parameters);
                         // The place kept is where the edge is farthest off. At its end that is the corner.
                         if sample.parameters.first().is_some_and(|at| ends.contains(at)) {
@@ -653,118 +655,32 @@ mod tests {
         let here = widest(&opened.measured_here(None).unwrap());
         assert!((here - 0.002).abs() < 1e-8, "{here}");
     }
-}
 
-/// Temporary: what Catallax says of public parts whose weight or gap reads wrong.
-#[cfg(test)]
-mod zz {
-    use super::*;
-    use std::time::Instant;
-
-    fn look(url: &str) {
-        let name = url.rsplit('/').next().unwrap();
-        let got = std::process::Command::new("curl").args(["-sSfL", "-m", "60", url]).output().unwrap();
-        assert!(got.status.success(), "{}", String::from_utf8_lossy(&got.stderr));
+    /// Where a bore crosses a rod the edge is a spline, and its trace on either face runs at another
+    /// speed. Both are on the faces, so how far apart they are at one parameter is no gap.
+    #[test]
+    fn an_edge_that_runs_at_another_speed_than_its_trace_is_no_gap() {
         let kernel = crate::CatallaxKernel::new();
-        let from = Instant::now();
-        let opened = kernel.opened_step(&got.stdout).unwrap();
-        eprintln!("ZZ {name}: opened in {:.2} s", from.elapsed().as_secs_f64());
-        for (index, outcome) in opened.bodies().iter().enumerate() {
-            let faces = opened.source().bodies()[index].name();
-            let kind = match opened.body(index) {
-                Some(BodyView::Certified { .. }) => "certified",
-                Some(BodyView::Numerical(_)) => "numerical",
-                Some(BodyView::Tolerant { .. }) => "tolerant",
-                _ => "surfaces",
-            };
-            eprintln!(
-                "ZZ {name} body {index} {faces}: {:?} {kind}, approximate {}, repairs {:?}, healed {}",
-                outcome.tier(),
-                outcome.approximate(),
-                outcome.source_repairs(),
-                outcome.healing().is_some()
-            );
-            match opened.body(index) {
-                Some(BodyView::Certified { model, body }) if outcome.approximate() => {
-                    for mark in model.body(body).marks.iter().take(6) {
-                        eprintln!("ZZ {name} body {index} mark {mark:?}");
-                    }
-                    for work in [1_000_000u64, 100_000_000] {
-                        let from = Instant::now();
-                        let (answer, spent) = RequestPolicy::Limited(work).run(|| {
-                            let mut dec = catallax_numbers::Decider::default();
-                            let accuracy = catallax_measure::Accuracy::default();
-                            catallax_measure::mass_properties(model, body, &accuracy, &mut dec)
-                        });
-                        let took = from.elapsed().as_secs_f64();
-                        match answer {
-                            Err(refusal) => eprintln!("ZZ {name} body {index} work {work}: {} in {took:.2} s", refusal.code),
-                            Ok(answer) => {
-                                let show = |e: &catallax_measure::Enclosure| {
-                                    format!("[{:.6e}, {:.6e}]", e.lo.to_f64_nearest(), e.hi.to_f64_nearest())
-                                };
-                                eprintln!(
-                                    "ZZ {name} body {index} work {work}: in {took:.2} s, spent {:?}, volume {}, area {}, inertia {:?}, marks {:?}",
-                                    spent.request.used,
-                                    show(&answer.value.volume),
-                                    show(&answer.value.area),
-                                    answer.value.inertia.as_ref().map(|t| t.each_ref().map(|r| r.each_ref().map(show))),
-                                    answer.marks.iter().map(|m| (m.code, m.detail.clone())).collect::<Vec<_>>()
-                                );
-                            }
-                        }
-                    }
-                }
-                Some(BodyView::Numerical(body)) => {
-                    for check in body.evidence().checks() {
-                        use catallax_numbers::NumericalCheck::{Passed, ProvedRange, Samples};
-                        match check {
-                            Samples { name: own, scope, samples } => {
-                                let most = samples.iter().map(|s| s.distance_upper_mm.to_f64_nearest()).fold(0.0, f64::max);
-                                if most > 1e-7 {
-                                    eprintln!("ZZ {name} body {index} samples {own} {scope}: {} up to {most:.3e}", samples.len());
-                                }
-                            }
-                            ProvedRange { name: own, scope, upper_mm, .. } => {
-                                eprintln!("ZZ {name} body {index} range {own} {scope}: {:.3e}", upper_mm.to_f64_nearest());
-                            }
-                            Passed { .. } => {}
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-        let shown = super::super::cover::tests::open(std::str::from_utf8(&got.stdout).unwrap());
-        let from = Instant::now();
-        let mass = shown.mass_properties();
-        eprintln!("ZZ {name} APP weighed in {:.2} s: {mass:?}", from.elapsed().as_secs_f64());
-        let from = Instant::now();
-        let quick = shown.fit().map(|fit| fit.gap_mm);
-        let measured = shown.measure_gaps().map(|()| shown.fit());
-        eprintln!("ZZ {name} APP gap at once {quick:?}, in {:.2} s {measured:?}", from.elapsed().as_secs_f64());
-    }
-
-    const NIRVANA: &str =
-        "https://raw.githubusercontent.com/Houraiji9/nirvana-phoenix/467b8b9ab4af63ef9c360819c3a9cdc2702caea6/cad/parts/";
-
-    #[test]
-    fn zz_button() {
-        look("https://raw.githubusercontent.com/YiannisBourkelis/autoptis/e80df6249f36489d956e4a683973fff606d60412/hardware/case/step/small_button_print_3.step");
-    }
-
-    #[test]
-    fn zz_wattle() {
-        look(&format!("{NIRVANA}NV-HD-09L_Wattle_L.step"));
-    }
-
-    #[test]
-    fn zz_eye() {
-        look(&format!("{NIRVANA}NV-HD-05L_Eye_base_L.step"));
-    }
-
-    #[test]
-    fn zz_deck() {
-        look("https://raw.githubusercontent.com/matthewyongenwang-coder/fence-without-barriers/f144b2e71330b144dd697f866331652602d22a59/cad/exports/step/deck.step");
+        let profile = Profile::circle(Plane::XY, [0.0, 0.0].into(), 10.0);
+        let profile = kernel.create_body_from_profile(&OpTag::new("p"), &profile).unwrap().body;
+        let rod = kernel.extrude(&OpTag::new("e"), profile, &Extrude { distance: 30.0, direction: None }).unwrap().body;
+        let placement =
+            HolePlacement { point: Vec3::new(10.0, 0.0, 15.0), direction: Vec3::new(-1.0, 0.0, 0.0), on_face: None };
+        let hole = Hole {
+            placements: vec![placement],
+            diameter: 8.0,
+            depth: HoleDepth::Through,
+            tip: HoleTip::Flat,
+            head: None,
+        };
+        let crossed = kernel.hole(&OpTag::new("h"), rod, &hole).unwrap().body;
+        let step = kernel.export_step(crossed, &StepOptions::default()).unwrap().text;
+        let opened = super::super::cover::tests::open_by(Some(ImportRoute::Tolerant), &step);
+        let recorded = opened.measured_by_catallax().unwrap();
+        let most = recorded.iter().filter_map(|own| own.gap).fold(0.0, f64::max);
+        assert!(recorded.iter().any(|own| own.bound), "no record is wide, so this proves nothing: {most}");
+        opened.measure_gaps().unwrap();
+        let fit = opened.fit().unwrap();
+        assert!(fit.gap_mm.unwrap() < 1e-6 && fit.unmeasured == 0, "{fit:?}, recorded {most}");
     }
 }

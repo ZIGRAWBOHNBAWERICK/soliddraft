@@ -779,7 +779,7 @@ impl Approximate {
         self.walk_faces()
     }
 
-    fn walk_faces(&self) -> KernelResult<cover::Measured> {
+    pub(crate) fn walk_faces(&self) -> KernelResult<cover::Measured> {
         self.on_faces(|sample, surfaces, chord, dec| cover::measure(sample, surfaces, chord, cover::WALK_WORK, dec))
     }
 

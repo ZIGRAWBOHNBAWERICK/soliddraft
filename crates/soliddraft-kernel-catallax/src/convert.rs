@@ -1169,3 +1169,28 @@ pub(super) fn triangles(positions: &[[f64; 3]], triangles: impl IntoIterator<Ite
         .collect();
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Catallax answers with the interval it has when it cannot reach the accuracy asked for. The
+    /// middle of a wide one is no weight.
+    #[test]
+    fn only_a_narrow_interval_is_a_weight() {
+        let around = |value: f64, wide: f64| {
+            let at = |value: f64| catallax_numbers::Rational::from_f64_exact(value).unwrap();
+            catallax_measure::Enclosure { lo: at(value - wide / 2.0), hi: at(value + wide / 2.0) }
+        };
+        let measured = |wide: f64| catallax_measure::MassProperties {
+            volume: around(6000.0, 1e-9),
+            area: around(2200.0, 1e-9),
+            centroid: Some([0.0, 0.0, 5.0].map(|at| around(at, 1e-9))),
+            inertia: Some([0, 1, 2].map(|i| [0, 1, 2].map(|j| around(if i == j { 250_000.0 } else { 0.0 }, wide)))),
+        };
+        let known = mass(&measured(1e-3)).unwrap();
+        assert_eq!((known.volume.without_mark(), known.area, known.centroid.z), (6000.0, 2200.0, 5.0));
+        assert_eq!(known.inertia.unwrap()[1], [0.0, 250_000.0, 0.0]);
+        assert!(mass(&measured(100.0)).is_none());
+    }
+}

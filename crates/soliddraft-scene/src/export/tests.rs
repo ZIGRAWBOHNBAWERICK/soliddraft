@@ -49,7 +49,7 @@ fn tie(a: &Articulation, motion: JointMotion, parent: usize, child: usize) -> Ex
 }
 
 /// Links in the order given, each a box of 1 kg moving so on the link of that number.
-fn robot(joints: &[(&str, JointMotion, usize)]) -> Articulation {
+pub(super) fn robot(joints: &[(&str, JointMotion, usize)]) -> Articulation {
     let corners = [[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [0.0, 20.0, 0.0], [0.0, 0.0, 20.0]].map(DVec3::from_array);
     let mesh = ExportMesh {
         name: "wedge".into(),

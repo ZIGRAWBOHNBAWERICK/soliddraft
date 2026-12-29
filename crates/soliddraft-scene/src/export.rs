@@ -1,5 +1,5 @@
 //! Assemblies written for robotics and simulation: URDF, MJCF, SDF and OpenUSD (the
-//! SimReady Robot-Body-Neutral profile), all from one [`Articulation`].
+//! SimReady Robot-Body profile), all from one [`Articulation`].
 //!
 //! - **Links** are the groups of parts the mates let nothing move apart
 //!   ([`AssemblyDocument::kinematics`]). Each shows its parts' display meshes and has its own
@@ -1023,7 +1023,7 @@ pub enum Format {
     Mjcf,
     /// SDFormat.
     Sdf,
-    /// OpenUSD text for the SimReady Robot-Body-Neutral profile.
+    /// OpenUSD text for the SimReady Robot-Body profile.
     Usd,
 }
 

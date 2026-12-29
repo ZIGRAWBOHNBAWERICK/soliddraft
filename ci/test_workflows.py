@@ -547,7 +547,7 @@ class RustCache(unittest.TestCase):
                 self.assertIsNotNone(key, path.name)
                 keys.add(key[1])
                 self.assertNotRegex(block, r"(?m)^          key:")
-        self.assertEqual(count, 23)
+        self.assertEqual(count, 24)
         self.assertEqual(keys, {'native-dev', 'native-test-opt2', 'merge-tests', 'wasm-dev',
                                 'native-release', 'wasm-release'})
 

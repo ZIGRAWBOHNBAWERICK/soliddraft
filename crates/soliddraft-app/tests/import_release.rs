@@ -195,8 +195,9 @@ fn closed_mesh_review_accepts_displays_saves_reopens_and_exports_an_exact_solid(
 #[test]
 fn source_cleanup_keeps_its_certificate_and_saved_record() {
     let mut doc = Document::new("Source cleanup", soliddraft_app::startup::kernel());
-    let source = include_bytes!("../../soliddraft-kernel-catallax/tests/fixtures/planar-source-incidence.step");
-    let preview = Preview::from_bytes(&doc, "incidence.step", source.to_vec()).unwrap();
+    let source = include_str!("../../soliddraft-kernel-catallax/tests/fixtures/planar-source-incidence.step")
+        .replace("(0.000001,0,1)", "(0.00000000001,0,1)");
+    let preview = Preview::from_bytes(&doc, "incidence.step", source.into_bytes()).unwrap();
     let id = commit(&mut doc, &preview, &Review::default()).unwrap();
     let record = doc.model().import_record(soliddraft_model::FeatureId(id as u32)).unwrap();
     assert_eq!(

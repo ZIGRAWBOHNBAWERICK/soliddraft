@@ -7,6 +7,7 @@
 //! triangle takes more than the allowance, a sample of them spread by area stands for all.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use catallax_import::tolerant::native::{NativeLocation, NativeSurface};
 use catallax_numbers::{Decider, Refusal};
@@ -149,10 +150,10 @@ struct Places {
 
 impl Places {
     fn corner(&mut self, surface: &Surface<'_>, id: usize, point: Vec3, dec: &mut Decider) -> Result<(), Refusal> {
-        if !self.corners.contains_key(&id) {
+        if let Entry::Vacant(unknown) = self.corners.entry(id) {
             let foot = surface.foot(point, None, dec)?;
             let off = foot.map_or(f64::INFINITY, |foot| foot.point.distance(point));
-            self.corners.insert(id, Corner { off, foot });
+            unknown.insert(Corner { off, foot });
         }
         Ok(())
     }

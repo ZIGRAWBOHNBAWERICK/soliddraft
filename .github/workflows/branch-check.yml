@@ -27,7 +27,6 @@ jobs:
       - uses: ./.github/actions/runner-disk
       - uses: ./.github/actions/rust-toolchain
         with:
-          channel: stable
           components: rustfmt, clippy
       - run: cargo fmt --all --check
       - name: Install Linux build dependencies

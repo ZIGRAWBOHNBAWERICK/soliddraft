@@ -9,7 +9,7 @@ if [[ ${1:-} == --worker ]]; then
     echo 'Install the file package in the Linux build environment; AppImage packaging requires it.' >&2
     exit 1
   fi
-  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0 RUSTUP_TOOLCHAIN="${4:-stable}"
+  export CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" CARGO_INCREMENTAL=0 CARGO_PROFILE_RELEASE_DEBUG=0 RUSTUP_TOOLCHAIN="$4"
   : "${CARGO_TARGET_DIR:?Run through sd-offload}"
   results=$CARGO_TARGET_DIR/release-assets
   tools=$CARGO_TARGET_DIR/release-tools
@@ -167,11 +167,12 @@ mac=${SOLIDDRAFT_MAC_HOST:-mac-air}
 # Keep the same pins as today's workflow, even when an old tag's rolling
 # upstream asset has since disappeared. The application source stays on the tag.
 tool_manifest=$(base64 -w0 "$root/ci/tools")
+rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$root/rust-toolchain.toml")
 # An OCI alias uses the guarded runner. An SSH host uses bin/sd-offload directly.
 build() {
-  local platform=$1 host=$2 toolchain=stable wrapper=
+  local platform=$1 host=$2 toolchain=$rust wrapper=
   if [[ $platform == linux ]]; then
-    toolchain=${SOLIDDRAFT_LINUX_TOOLCHAIN:-stable}
+    toolchain=${SOLIDDRAFT_LINUX_TOOLCHAIN:-$rust}
     wrapper=${SOLIDDRAFT_LINUX_WRAPPER:-}
   fi
   [[ $toolchain =~ ^[a-zA-Z0-9_.-]+$ && ( -z $wrapper || $wrapper =~ ^/[a-zA-Z0-9_./-]+$ ) ]] || return 2

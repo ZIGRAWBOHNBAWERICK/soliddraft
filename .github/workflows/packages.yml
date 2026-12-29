@@ -66,8 +66,6 @@ jobs:
       - uses: ./.github/actions/runner-disk
         if: runner.os == 'Linux'
       - uses: ./.github/actions/rust-toolchain
-        with:
-          channel: stable
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -240,7 +238,6 @@ jobs:
       - uses: ./.github/actions/runner-disk
       - uses: ./.github/actions/rust-toolchain
         with:
-          channel: stable
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:

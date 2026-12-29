@@ -127,6 +127,7 @@ async function main() {
   check(JSON.stringify(parts(shown)) === '["tray","collar"]', `the components are ${parts(shown)}`);
   check(shown.components.every(c => c.state === 'DisplayReady'), `not every part shows: ${JSON.stringify(shown.components)}`);
   check(JSON.stringify(shown.held) === '["tray.dwprt","collar.dwprt"]', `the page holds ${shown.held}`);
+  check(await v.eval('window.onbeforeunload !== null'), 'leaving the page would lose the unsaved assembly without a question');
   step('insert the tray again');
   await v.choose(tray, () => v.command('Insert component'));
   shown = await v.assembly('inserted again', s => loaded(s) && s.components.length === 3);
@@ -177,6 +178,8 @@ async function main() {
   const trayAssembly = path.join(downloads, 'tray-assembly.dwasm');
   fs.copyFileSync(saved, trayAssembly);
   shown = await v.assembly('saved', s => !s.dirty);
+  await v.settle(300);
+  check(await v.eval('window.onbeforeunload === null'), 'the page asks before it is left, though the assembly is saved');
   step('load the site again and open the saved assembly with its parts');
   await v.load();
   await v.choose([saved, tray, collar], async () => v.click(await startTile(v, 'Open…')));

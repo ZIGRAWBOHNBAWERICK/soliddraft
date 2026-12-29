@@ -81,39 +81,25 @@ fn body_refusal(opened: &OpenedStep, index: usize) -> KernelError {
     KernelError::InvalidInput(message.into())
 }
 
-pub(super) fn require_solids(opened: &OpenedStep) -> KernelResult<()> {
+/// Whether the read has geometry for a body: a solid, or surfaces that close nothing. Of the
+/// others it only keeps what the file says.
+fn held(opened: &OpenedStep, index: usize) -> bool {
+    !matches!(opened.body(index), Some(BodyView::Surfaces { .. }) | None)
+}
+
+pub(super) fn require_bodies(opened: &OpenedStep) -> KernelResult<()> {
     if opened.bodies().is_empty() {
         return Err(KernelError::InvalidInput("This STEP file contains no supported bodies.".into()));
     }
-    if !(0..opened.bodies().len())
-        .any(|index| opened.bodies()[index].tier() != Tier::SurfaceBody && opened.body(index).is_some())
-    {
+    if !(0..opened.bodies().len()).any(|index| held(opened, index)) {
         return Err(body_refusal(opened, 0));
     }
     Ok(())
 }
 
 pub(super) fn has_refused_siblings(opened: &OpenedStep) -> bool {
-    let mut admitted = false;
-    let mut refused = false;
-    for (index, outcome) in opened.bodies().iter().enumerate() {
-        match opened.body(index) {
-            _ if outcome.tier() == Tier::SurfaceBody && opened.source().bodies()[index].declared_solid() => {
-                refused = true;
-            }
-            Some(BodyView::Certified { .. } | BodyView::Numerical(_) | BodyView::Tolerant { .. })
-                if outcome.tier() != Tier::SurfaceBody =>
-            {
-                admitted = true
-            }
-            Some(BodyView::Surfaces { .. }) | None => refused = true,
-            _ => {}
-        }
-        if admitted && refused {
-            return true;
-        }
-    }
-    false
+    let count = (0..opened.bodies().len()).filter(|index| held(opened, *index)).count();
+    count > 0 && count < opened.bodies().len()
 }
 
 /// Whether every body of the file is proven as the file states it, which no further work
@@ -296,7 +282,7 @@ impl CatallaxKernel {
             ));
         }
         let (mut opened, index, mut pose) = self.settled_read(request)?;
-        if opened.bodies()[index].tier() == Tier::SurfaceBody {
+        if !held(&opened, index) {
             return Err(body_refusal(&opened, index));
         }
         // Checked storage certifies its own geometry, not necessarily the original source.
@@ -465,7 +451,7 @@ mod tests {
         let kernel = CatallaxKernel::new();
         let short = |work| crate::with_request_allowance(work, || kernel.opened_step(&source));
         for work in [solids / 2, solids / 8] {
-            let refused = short(work).0.and_then(|opened| require_solids(&opened));
+            let refused = short(work).0.and_then(|opened| require_bodies(&opened));
             assert!(matches!(refused, Err(KernelError::InvalidInput(reason)) if reason == TOO_COMPLEX));
         }
         let (partial, work) = short(2 * solids);

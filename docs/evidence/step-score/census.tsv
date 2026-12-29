@@ -30,11 +30,11 @@ id	opens	shape	draws	tolerance	reopens	hole	seconds	peak_mb	parts	bodies	exact	w
 00000064	1	1	1	1	1	0	28.11	167	1	1	0	0.0005018689456075814	1e-14	hole: This hole could not be made, so try another size or place
 00000069	1	1	1	1	1	1	0.9	73	1	2	2		1e-14	
 00000080	1	1	1	1	1	1	0.62	60	1	2	0	9.080873562001036e-08	1e-14	
-00000081	0	1	1	1	1	0	0.41	68	1	1	0	0.0002944293408887174	1e-14	opens: a loose surface is left out: This STEP body is open surfaces, not a closed solid; hole: This hole could not be made, so try another size or place
+00000081	1	1	1	1	1	0	1.17	68	1	3	0	0.00029443581116800794	1e-14	hole: This hole could not be made, so try another size or place
 00000084	1	1	1	1	0	0	263.05	2721	1	22	1	0.019534557986545024	1e-14	reopens: saving and reopening takes over 4096 MB; hole: saving and reopening takes over 4096 MB
 00000085	1	-	1	1	1	0	67.26	1137	1	14	0	0.004111469839490669	1e-14	unjudged: OpenCASCADE does not read the file whole; hole: after the hole the part has no volume
 00000086	1	0	0	1	1	0	228.56	554	1	2	1	8.484713965907186e-08	1e-14	shape: The approximate display of this body is not closed, so its mass is not estimated; draws: a face is left out of the drawing (source triangle preview refinement limit reached); hole: after the hole the part has no volume
-00000087	0	1	1	1	1	0	101.17	751	1	1	0	9.906919671146529e-08	1e-14	opens: a loose surface is left out: This STEP body is open surfaces, not a closed solid; hole: reopening with the hole takes over 300 s
+00000087	1	1	1	1	1	1	100.38	766	1	2	0	9.605778617696262e-12	1e-14	
 00000090	1	1	1	1	1	1	1.93	75	1	1	0	0.0003945955222615092	1e-14	
 00000091	1	1	1	1	1	1	0.6	66	1	2	0	0.0003356164462827641	1e-14	
 00000092	-	-	-	-	-	-			0	0	0		1e-14	empty: the file holds no body
@@ -43,7 +43,7 @@ id	opens	shape	draws	tolerance	reopens	hole	seconds	peak_mb	parts	bodies	exact	w
 00000097	1	0	1	0	1	0	57.68	481	1	3	0	0.0007204910151759623	1e-14	shape: The mass properties of this body could not be calculated, so try turning off its last feature; tolerance: This could not be done with this shape, so try another size or a simpler shape; hole: after the hole the part has no volume
 00000098	1	1	1	1	1	1	3.34	133	1	1	0	0.0005405051816452001	1e-14	
 00000099	1	1	1	1	1	1	20.74	215	1	17	0	8.065358485730242e-08	1e-14	
-00000101	1	1	1	1	1	1	2.18	80	1	5	0	0.0003034918630181887	1e-14	
+00000101	1	1	1	1	1	1	1.33	79	1	5	0	0.0003046124773356073	1e-14	
 00000113	1	1	1	1	1	0	3.8	98	1	3	0	0.0008456420385315488	1e-14	hole: the hole also cuts what stands in front of its face
 00000116	1	1	1	1	1	1	4.11	78	1	1	0	9.359006896197337e-08	1e-14	
 00000117	1	1	1	1	1	1	2.0	72	1	1	0	7.150485405281432e-08	1e-14	
@@ -111,7 +111,7 @@ id	opens	shape	draws	tolerance	reopens	hole	seconds	peak_mb	parts	bodies	exact	w
 00000329	1	1	1	1	1	1	0.13	54	1	1	0	3.079136031466944e-08	1e-14	
 00000331	1	1	1	1	1	1	0.3	61	1	1	1		1e-14	
 00000333	1	1	1	1	1	1	1.76	78	1	7	0	0.00030296568838449734	1e-14	
-00000341	0	1	1	1	1	0	10.34	404	1	3	0	0.00030521571698914705	1e-14	opens: a loose surface is left out: This STEP body's surfaces or curves could not be read. Export it again as a STEP solid; hole: This hole could not be made, so try another size or place
+00000341	1	1	1	1	1	0	21.33	421	1	4	0	0.0003085971492000001	1e-14	hole: This hole could not be made, so try another size or place
 00000343	1	1	1	1	1	1	6.6	140	1	1	0	1.0000803741108676e-07	1e-14	
 00000345	1	1	1	1	1	1	3.82	92	1	5	1	7.04272666547022e-08	1e-14	
 00000349	1	1	1	1	1	1	1.66	87	1	2	1	7.782954495401399e-08	1e-14	
@@ -140,14 +140,14 @@ id	opens	shape	draws	tolerance	reopens	hole	seconds	peak_mb	parts	bodies	exact	w
 00000445	1	1	1	1	1	0	5.84	67	1	1	0	9.887043017745657e-08	1e-14	hole: after the hole the part has no volume
 00000448	1	1	1	1	1	1	52.85	538	1	11	2	0.01336864125526413	1e-14	
 00000449	1	0	1	1	0	0	384.97	2926	1	30	2	0.0066919957200497785	1e-14	shape: The approximate display of this body is not closed, so its mass is not estimated; reopens: saving and reopening takes over 4096 MB; hole: saving and reopening takes over 4096 MB
-00000454	0	0	0	0	0	0	88.12	1110	1	0	0		1e-14	opens: a loose surface is left out: This STEP body's faces do not form a consistently closed solid; shape: measuring takes over 300 s; draws: measuring takes over 300 s; tolerance: measuring takes over 300 s; reopens: measuring takes over 300 s; hole: measuring takes over 300 s
+00000454	0	0	0	1	1	0	157.59	1114	1	18	0	0.00036957337355807043	1e-14	opens: a loose surface is left out: This STEP body's faces do not form a consistently closed solid; shape: The approximate display of this body is not closed, so its mass is not estimated; draws: a drawn face is folded; hole: after the hole the part has no volume
 00000460	1	0	0	1	1	0	14.91	155	1	2	0	0.0002586183907621712	1e-14	shape: The approximate display of this body is not closed, so its mass is not estimated; draws: a face is left out of the drawing (source triangle preview refinement limit reached); hole: This hole could not be made, so try another size or place
 00000465	1	1	1	1	1	1	14.67	111	1	5	1	0.00028806630720112496	1e-14	
 00000471	1	1	1	1	1	1	10.81	303	1	9	1	0.000535094698715195	1e-14	
 00000472	1	1	1	1	1	1	7.52	141	1	10	1	0.0075455852895085765	1e-14	
 00000474	1	1	1	1	1	1	6.73	132	1	1	0	0.0009107893141782092	1e-14	
 00000478	1	1	1	1	1	1	14.16	206	1	1	0	7.396219323115181e-06	1e-14	
-00000482	1	1	0	0	0	0	195.33	1541	1	24	0	0.001125262033825022	1e-14	draws: a face is left out of the drawing; tolerance: an edge has no measured gap; reopens: saving and reopening takes over 300 s; hole: saving and reopening takes over 300 s
+00000482	1	1	0	0	1	1	293.94	1541	1	24	0	0.0014938079765142872	1e-14	draws: a face is left out of the drawing; tolerance: an edge has no measured gap
 00000483	1	1	1	1	1	1	15.11	258	1	7	0	0.0004158380646142234	1e-14	
 00000489	1	1	1	1	1	0	11.97	159	1	1	0	0.00019353076565103633	1e-14	hole: This hole could not be made, so try another size or place
 00000491	1	1	1	1	1	1	2.04	91	1	5	1	0.0009560248149109225	1e-14	
@@ -159,10 +159,10 @@ id	opens	shape	draws	tolerance	reopens	hole	seconds	peak_mb	parts	bodies	exact	w
 00000511	1	1	1	1	1	1	0.02	52	1	1	1		1e-14	
 00000517	1	1	1	1	1	1	5.92	118	1	3	0	3.518551938463761e-08	1e-14	
 00000518	1	1	1	1	1	1	4.96	254	1	2	0	2.6672592886401473e-08	1e-14	
-00000533	0	-	1	1	1	-	146.22	1220	1	10	1	0.0058930554522484075	1e-14	opens: a loose surface is left out: This STEP body's faces do not form a consistently closed solid; unjudged: OpenCASCADE takes over 300 s
+00000533	0	0	0	0	0	0			0	0	0		1e-14	opens: opening takes over 300 s; shape: it did not open; draws: it did not open; tolerance: it did not open; reopens: it did not open; hole: it did not open
 00000540	1	1	1	1	1	1	4.13	133	1	16	16		1e-14	
 00000546	1	0	0	1	1	0	66.71	491	1	1	0	0.0009888090021071508	1e-14	shape: The approximate display of this body is not closed, so its mass is not estimated; draws: a face is left out of the drawing (native preview trim constraints cross or collapse); hole: after the hole the part has no volume
-00000547	1	1	1	1	1	1	41.36	391	1	4	2	9.902236494486627e-08	1e-14	
+00000547	1	1	1	1	1	1	84.37	409	1	4	2	2.0073469711057207e-08	1e-14	
 00000548	1	1	1	1	1	1	10.05	308	1	9	1	0.000535094698715195	1e-14	
 00000549	1	1	1	1	1	0	0.45	71	1	1	1		1e-14	hole: the hole takes over 300 s
 00000550	1	1	1	1	1	1	6.53	137	1	2	1	9.719228568850339e-08	1e-14	
@@ -177,7 +177,7 @@ id	opens	shape	draws	tolerance	reopens	hole	seconds	peak_mb	parts	bodies	exact	w
 00000579	1	1	1	1	1	1	2.8	77	1	1	0	5.778607135943391e-08	1e-14	
 00000580	1	1	1	1	1	1	3.74	72	1	1	0	7.150485412639635e-08	1e-14	
 00000583	1	1	1	1	1	0	0.64	59	1	1	0	0.0007516235966962771	1e-14	hole: the hole does not have the size OpenCASCADE drills
-00000584	0	1	1	1	1	1	8.19	132	1	3	0	1.4944326348769445e-08	1e-14	opens: a loose surface is left out: This STEP body is open surfaces, not a closed solid
+00000584	0	1	0	1	1	1	8.94	127	1	4	0	9.418618620304288e-13	1e-14	opens: a face of a loose surface is left out; draws: a face is left out of the drawing (vertex X of edge X does not lie exactly on face X)
 00000587	1	1	1	1	1	1	3.56	108	1	1	1		1e-14	
 00000591	1	1	1	1	1	1	0.67	67	1	1	0	8.423454386685714e-08	1e-14	
 00000595	1	1	1	1	1	1	39.99	739	1	3	0	0.007731930580802626	1e-14	
@@ -199,11 +199,11 @@ id	opens	shape	draws	tolerance	reopens	hole	seconds	peak_mb	parts	bodies	exact	w
 00000646	1	1	1	1	1	0	3.54	159	1	1	0	0.0009777477188207706	1e-14	hole: This hole could not be made, so try another size or place
 00000648	1	1	1	1	1	0	33.98	288	1	7	0	0.0007416494147747422	1e-14	hole: The part would touch itself there, with no thickness in between. Move it or change its size
 00000656	1	1	1	1	1	1	12.25	301	1	8	1	0.0003863645723313133	1e-14	
-00000662	0	1	1	1	1	1	8.83	134	1	1	0	3.3715355686640028e-06	1e-14	opens: a loose surface is left out: This STEP body's faces do not form a consistently closed solid
+00000662	0	1	1	1	1	1	8.33	134	1	3	0	0.00040475470593148916	1e-14	opens: a loose surface is left out: This STEP body's faces do not form a consistently closed solid
 00000666	1	1	1	1	1	0	35.83	267	1	1	0	0.00034141608500159846	1e-14	hole: the hole also cuts what stands in front of its face
 00000670	1	1	1	1	1	1	22.28	86	1	10	10		1e-14	
 00000671	1	1	1	1	1	1	2.57	67	1	12	0	9.287714419881381e-08	1e-14	
-00000677	0	1	1	1	1	1	297.7	1733	1	114	0	9.952124356437371e-08	1e-14	opens: a loose surface is left out: This STEP body is open surfaces, not a closed solid
+00000677	1	1	1	1	1	1	286.64	1267	1	116	0	3.828299067550605e-08	1e-14	
 00000690	1	1	1	1	1	1	19.25	297	1	2	0	0.0007908533273794606	1e-14	
 00000694	1	1	1	1	1	1	0.05	55	1	1	1		1e-14	
 00000695	1	1	1	1	1	1	0.01	52	1	1	1		1e-14	
@@ -221,9 +221,9 @@ id	opens	shape	draws	tolerance	reopens	hole	seconds	peak_mb	parts	bodies	exact	w
 00000738	1	1	1	1	1	1	0.86	59	1	1	0	1.001571499992544e-07	1e-14	
 00000740	1	1	1	1	1	1	11.53	122	1	16	0	8.66545778080392e-08	1e-14	
 00000744	1	1	1	1	1	1	4.31	119	1	5	2	8.999988498067658e-08	1e-14	
-00000749	1	1	1	1	1	1	0.38	59	1	1	0	9.694834717056705e-08	1e-14	
+00000749	1	1	1	1	1	1	0.47	59	1	1	0	2.4865602868961728e-08	1e-14	
 00000756	1	0	0	1	1	0	15.9	320	1	10	2	0.000492505648856427	1e-14	shape: The approximate display of this body is not closed, so its mass is not estimated; draws: a face is left out of the drawing (native preview trim constraints cross or collapse); hole: after the hole the part has no volume
-00000761	0	1	1	1	1	1	12.79	154	1	1	0	0.0008819282596649357	1e-14	opens: a loose surface is left out: This STEP body's faces do not form a consistently closed solid
+00000761	0	1	1	1	1	1	14.57	153	1	1	0	0.0008819362081830459	1e-14	opens: a loose surface is left out: This STEP body's faces do not form a consistently closed solid
 00000763	1	1	1	1	1	1	0.25	56	1	1	0	3.774407141990997e-08	1e-14	
 00000764	1	1	1	1	1	1	24.43	139	1	1	0	0.0002216360778623295	1e-14	
 00000765	1	1	1	1	1	1	25.48	139	1	1	0	0.0002216360778623295	1e-14	
@@ -240,7 +240,7 @@ id	opens	shape	draws	tolerance	reopens	hole	seconds	peak_mb	parts	bodies	exact	w
 00000803	1	-	1	1	1	0	39.42	1309	1	1	0	0.17129891859984417	0.001	unjudged: OpenCASCADE does not read the file whole; hole: after the hole the solid is not valid in OpenCASCADE
 00000807	1	1	1	1	1	1	1.8	166	1	1	0	0.0009293662640904837	1e-14	
 00000809	1	1	1	1	1	1	1.97	64	1	1	0	6.192537410728382e-08	1e-14	
-00000810	0	1	1	1	1	1	8.1	126	1	1	0	0.0004763375100944251	1e-14	opens: a loose surface is left out: This STEP body's faces do not form a consistently closed solid
+00000810	0	1	1	1	1	1	7.46	126	1	1	0	0.00048130018319925697	1e-14	opens: a loose surface is left out: This STEP body's faces do not form a consistently closed solid
 00000813	1	1	1	1	1	1	0.03	51	1	1	0	9.455794417093883e-08	1e-14	
 00000814	1	1	1	1	1	1	22.98	239	1	2	1	0.0006420387429719053	1e-14	
 00000817	1	1	1	1	1	1	27.7	84	1	1	0	4.849567118129307e-06	1e-14	
@@ -253,7 +253,7 @@ id	opens	shape	draws	tolerance	reopens	hole	seconds	peak_mb	parts	bodies	exact	w
 00000833	1	1	1	1	1	1	4.03	81	1	4	1	9.478831582973213e-08	1e-14	
 00000835	1	1	1	1	1	1	0.72	55	1	3	0	5.735693456152546e-09	1e-14	
 00000839	1	1	1	1	1	1	12.26	264	1	7	0	0.0007668303643011639	1e-14	
-00000840	1	1	1	1	1	1	1.9	102	1	1	1		0.001	
+00000840	1	1	1	1	1	1	2.1	99	1	1	1		0.001	
 00000841	1	1	1	1	1	1	0.23	62	1	1	1		1e-14	
 00000845	1	1	1	1	1	1	0.95	73	1	1	1		1e-14	
 00000847	1	1	1	1	1	1	0.25	54	1	1	0	1.5360777253725438e-09	1e-14	
@@ -272,7 +272,7 @@ id	opens	shape	draws	tolerance	reopens	hole	seconds	peak_mb	parts	bodies	exact	w
 00000893	1	1	1	1	1	1	5.2	84	1	12	0	3.502151682545142e-08	1e-14	
 00000895	1	1	1	1	1	1	5.53	168	1	11	11		0.001	
 00000898	1	1	1	1	1	1	21.09	400	1	4	0	0.0005873816542695906	1e-14	
-00000899	1	1	1	1	1	1	69.14	756	1	1	0	8.889747535090644e-06	0.001	
+00000899	1	1	1	1	1	-	85.2	744	1	1	0	5.718646460148056e-05	0.001	unjudged: OpenCASCADE takes over 300 s
 00000905	1	1	1	1	1	1	1.18	58	1	1	0	8.417260825353405e-08	1e-14	
 00000906	1	1	1	1	1	1	0.09	48	1	1	0	1.92317628489036e-09	1e-14	
 00000907	1	1	1	1	1	1	5.81	74	1	5	0	8.800054933537719e-08	1e-14	

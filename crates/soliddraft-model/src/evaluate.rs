@@ -979,6 +979,20 @@ impl Document {
                 );
             }
         }
+        if let Some(angle) = e.options.draft {
+            if !(angle.is_finite() && angle != 0.0 && angle.abs() < 90.0) {
+                return Built::failed(current, "Choose a draft angle above 0° and below 90°");
+            }
+            if e.options.taper.is_some() {
+                return Built::failed(
+                    current,
+                    cannot("An extrusion takes either a draft or a sharp taper", "turn one of them off"),
+                );
+            }
+            if e.options.thin.is_some() {
+                return Built::failed(current, cannot("A thin feature cannot take a draft", "turn one of them off"));
+            }
+        }
         let shape_sketch;
         let sk = match &e.profile {
             ProfileSource::Sketch { feature } => match self.sketch_input(*feature, current, e.options.thin.is_some()) {
@@ -1140,6 +1154,12 @@ impl Document {
                 cannot("A sharp taper cannot start from a tilted or curved face", "start it from the sketch plane"),
             );
         }
+        if e.options.draft.is_some() && curved.is_some() {
+            return Built::failed(
+                current,
+                cannot("A draft cannot start from a curved face", "start it from the sketch plane or an offset"),
+            );
+        }
         let start = sk.plane.with_origin(sk.plane.origin + normal * shift);
         // The box of the body a curved start face lies on: no point of the face lies
         // behind it.
@@ -1244,9 +1264,11 @@ impl Document {
         // Each is (start offset along the normal, direction sense, extent, which names).
         let sweeps: Vec<(f64, f64, Extent, Caps)> = match (&first, &second) {
             (_, None) => vec![(shift, sense, first.clone(), Caps::Both)],
-            // From a curved start each direction is its own sweep from the face, and a taper
-            // narrows each direction from the start.
-            (Extent::Length(d1), Some(Extent::Length(d2))) if curved.is_none() && e.options.taper.is_none() => {
+            // From a curved start each direction is its own sweep from the face, and a taper or
+            // a draft narrows each direction from the start.
+            (Extent::Length(d1), Some(Extent::Length(d2)))
+                if curved.is_none() && e.options.taper.is_none() && e.options.draft.is_none() =>
+            {
                 vec![(shift - d2 * sense, sense, Extent::Length(d1 + d2), Caps::Both)]
             }
             (_, Some(other)) => {
@@ -1275,6 +1297,13 @@ impl Document {
                         let start = p.with_origin(p.origin + normal * *offset);
                         let (tool, named) =
                             self.tilted_sweep(&tag, region, names, sk.plane, start, along, reach, *caps)?;
+                        let tool = match e.options.draft {
+                            Some(angle) => {
+                                let own = named.iter().map(|(origin, _)| origin.clone()).collect();
+                                self.sloped(&tag("draft"), tool, own, &start, along, angle)?
+                            }
+                            None => tool,
+                        };
                         faces.extend(named.into_iter().map(|(origin, generator)| (origin, generator, i)));
                         let next = self
                             .join_tool(e.operation, body, tool, &tag)
@@ -1351,23 +1380,19 @@ impl Document {
                             faces.push((Origin { tag: tool.record.tag.clone(), role: o.role.clone() }, generator, i));
                         }
                     }
-                    let next = match (e.operation, body) {
-                        (ExtrudeOp::Boss, None) => tool.body,
-                        (ExtrudeOp::Cut, None) => {
-                            let _ = k.release(tool.body);
-                            return Err(KernelError::InvalidInput("there is no body to cut".into()));
+                    // The walls slope before the shape meets the part: the join would swallow
+                    // the face they slope from, and split the walls themselves.
+                    let shape = match e.options.draft {
+                        Some(angle) => {
+                            let origin = |role: &FaceRole| Origin { tag: tool.record.tag.clone(), role: role.clone() };
+                            let own = tool.record.face_roles.iter().map(|o| origin(&o.role)).collect();
+                            self.sloped(&tag("draft"), tool.body, own, &start, along, angle)?
                         }
-                        (op, Some(b)) => {
-                            let (kind, step) = if op == ExtrudeOp::Boss {
-                                (BooleanOp::Union, "union")
-                            } else {
-                                (BooleanOp::Subtract, "cut")
-                            };
-                            let joined = k.boolean(&tag(step), kind, b, tool.body);
-                            let _ = k.release(tool.body);
-                            joined.map_err(|error| along_face(error, reach, curved.is_some()))?.body
-                        }
+                        None => tool.body,
                     };
+                    let next = self
+                        .join_tool(e.operation, body, shape, &tag)
+                        .map_err(|error| along_face(error, reach, curved.is_some()))?;
                     if let Some(old) = mine.replace(next) {
                         let _ = k.release(old);
                     }
@@ -1522,6 +1547,47 @@ impl Document {
                 let joined = k.boolean(&tag(step), kind, b, tool);
                 let _ = k.release(tool);
                 Ok(joined?.body)
+            }
+        }
+    }
+
+    /// The body `tool`, whose faces are `named`, with its sides turned by `angle` degrees about
+    /// where they meet `start`: a positive angle narrows it along `along`. It takes the place of
+    /// `tool`. One whose sides meet before its end is refused: it would stop short of the depth.
+    fn sloped(
+        &self,
+        tag: &OpTag,
+        tool: BodyId,
+        named: Vec<Origin>,
+        start: &Plane,
+        along: Vec3,
+        angle: f64,
+    ) -> KernelResult<BodyId> {
+        let k = &self.kernel;
+        let params =
+            Draft { pull: along, neutral_origin: start.origin, neutral_normal: start.normal, angle_deg: angle };
+        let of = |body: BodyId, role: fn(&FaceRole) -> bool| -> KernelResult<Vec<FaceId>> {
+            let t = k.shared_topology(body)?;
+            let is = |o: &Origin| role(&o.role) && named.contains(o);
+            Ok(t.faces.iter().filter(|face| face.origins.iter().any(is)).map(|face| face.id).collect())
+        };
+        let drafted = of(tool, |role| matches!(role, FaceRole::Side { .. }))
+            .and_then(|sides| Ok(k.draft(tag, tool, &sides, &params)?.body));
+        let _ = k.release(tool);
+        let closed = || {
+            KernelError::InvalidInput(
+                "The draft closes the shape before its end. Use a smaller angle or a shorter depth".into(),
+            )
+        };
+        let body = drafted.map_err(|error| match error {
+            KernelError::Unsupported(why) if why == soliddraft_kernel_api::NOTHING_LEFT => closed(),
+            error => error,
+        })?;
+        match of(body, |role| matches!(role, FaceRole::EndCap)) {
+            Ok(ends) if !ends.is_empty() => Ok(body),
+            found => {
+                let _ = k.release(body);
+                Err(found.err().unwrap_or_else(closed))
             }
         }
     }
@@ -2787,6 +2853,8 @@ impl Document {
                 let Some(unit) = direction.normalized() else {
                     return Built::failed(current, "the pattern direction is zero");
                 };
+                // One row is no second direction.
+                let second = second.filter(|row| row.count != 1);
                 if second.is_none() && p.skipped.is_empty() {
                     PatternLayout::Linear { step: unit * spacing, count }
                 } else {

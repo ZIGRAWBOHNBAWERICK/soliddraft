@@ -239,6 +239,26 @@ impl Table {
         }
     }
 
+    /// Moves the table the least that puts it on the paper and off the title block of a sheet with
+    /// `template`, or says that it is too long for one.
+    pub(crate) fn keep_on(&mut self, template: &str) -> Result<(), crate::DrawingError> {
+        self.position =
+            crate::display::nearest_fit(template, self.position, self.size()).ok_or_else(|| self.too_long())?;
+        Ok(())
+    }
+
+    pub(crate) fn too_long(&self) -> crate::DrawingError {
+        let (what, rows) = match self.kind {
+            TableKind::Hole => ("hole table", self.holes.len()),
+            TableKind::Bend => ("bend table", self.bends.len()),
+            TableKind::Bom => ("parts list", self.bom.len()),
+            _ => ("revision table", self.revisions.len()),
+        };
+        crate::DrawingError::BadRequest(format!(
+            "a {what} of {rows} rows does not fit on this sheet; use a larger sheet"
+        ))
+    }
+
     /// A hole table at a sheet position, linked to the view that supplied its rows.
     pub fn hole(position: Point2, view: ViewId, holes: Vec<HoleRow>) -> Table {
         Table {

@@ -3207,7 +3207,6 @@ impl Line {
                     pull: pull.as_deref().map(|p| pull_ref(doc, p)).transpose()?.flatten(),
                     angle: *angle,
                     reverse: *reverse,
-                    of: None,
                 };
                 run.apply(doc, Command::AddFeature(FeatureKind::Draft(draft)))?;
             }
@@ -4755,6 +4754,9 @@ fn params_json(doc: &Document, kind: &FeatureKind) -> Value {
             if let Some(angle) = p.choices.taper {
                 v["taper"] = json!(angle);
             }
+            if let Some(draft) = p.draft {
+                v["draft"] = json!(draft.signed());
+            }
             v
         }
         FeatureKind::Cut(p) => {
@@ -4764,6 +4766,9 @@ fn params_json(doc: &Document, kind: &FeatureKind) -> Value {
             end_json(&mut v, &p.end());
             if let Some(angle) = p.choices.taper {
                 v["taper"] = json!(angle);
+            }
+            if let Some(draft) = p.draft {
+                v["draft"] = json!(draft.signed());
             }
             v
         }

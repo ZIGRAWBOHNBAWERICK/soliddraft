@@ -3,6 +3,7 @@
 //! from the circle, never from line work.
 
 use soliddraft_kernel_api::drawing::Curve3;
+use soliddraft_kernel_api::pmi::signed;
 use soliddraft_kernel_api::{DimensionSide, Point2, Vec3, dimension_side};
 
 use kurbo::{BezPath, ParamCurve, PathEl, Shape};
@@ -735,12 +736,7 @@ pub fn display_text(dim: &Dimension, symbols: &crate::library::Symbols) -> Strin
             format!("{core} ±{}", format_value(value, dim.precision.max(1)))
         }
         crate::Tolerance::Deviation { upper, lower } => {
-            // Each with its own sign, and one of nothing is written 0, with no decimals (ISO 129-1).
-            let deviation = |value: f64| match value {
-                0.0 => "0".to_owned(),
-                v if v > 0.0 => format!("+{}", format_value(v, dim.precision.max(1))),
-                v => format_value(v, dim.precision.max(1)),
-            };
+            let deviation = |value| signed(value, |v| format_value(v, dim.precision.max(1)));
             format!("{core} {}/{}", deviation(upper), deviation(lower))
         }
         crate::Tolerance::Limits { upper, lower } => {

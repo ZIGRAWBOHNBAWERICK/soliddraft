@@ -39,7 +39,8 @@ def main():
     parser.add_argument('--then', default='', help='run these as well when the first tests see nothing')
     parser.add_argument('--only', default='', help='fault names, separated by spaces')
     args = parser.parse_args()
-    faults = [f['name'] for f in json.loads((ROOT / 'ci/faults.json').read_text())['faults']]
+    # Faults of the browser's own code are planted and run by ci/browser-faults.py.
+    faults = [f['name'] for f in json.loads((ROOT / 'ci/faults.json').read_text())['faults'] if f.get('seen_in') != 'browser']
     if args.only:
         faults = [name for name in faults if name in args.only.split()]
     index, count = map(int, args.shard.split('/'))

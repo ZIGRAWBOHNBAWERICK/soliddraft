@@ -1,14 +1,15 @@
 name: Nightly report
 
-# Says in an issue what failed in the nightly full test of main, and since which merge.
+# Says in an issue what failed in the nightly full test of main, or which edit got slower, and
+# since which merge.
 on:
   workflow_run:
-    workflows: [Hosted CI]
+    workflows: [Hosted CI, Edit speed]
     types: [completed]
   workflow_dispatch:
     inputs:
       run:
-        description: The Hosted CI run to report on. Prints the report and changes no issue.
+        description: The Hosted CI or Edit speed run to report on. Prints the report and changes no issue.
         type: string
         required: true
 

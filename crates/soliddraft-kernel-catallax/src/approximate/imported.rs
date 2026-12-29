@@ -3,7 +3,7 @@
 use catallax_import::geometry_source::{AngleUnit, EntityId, ParsedStep, Topology as Source};
 use catallax_import::tolerant::admission::TolerantImport;
 use catallax_import::tolerant::native::NativeSurface;
-use catallax_import::tolerant::opened::{BodyView, OpenedStep};
+use catallax_import::tolerant::opened::{self, BodyView, OpenedStep};
 use catallax_mesh::PreviewOptions;
 use catallax_numbers::{Decider, Refusal};
 
@@ -47,8 +47,19 @@ impl Approximate {
             })
             .collect();
         let file_mm = facts.states_mm;
+        let repairs = opened.bodies()[index].source_repairs().iter();
+        let left_out = repairs.filter_map(|repair| match repair {
+            opened::SourceRepair::LeftOutFace { face, refusal } => {
+                Some((FaceId::from_raw(id()), format!("{face}: {refusal}")))
+            }
+            opened::SourceRepair::SeparatedFace { face, .. } => {
+                Some((FaceId::from_raw(id()), format!("{face}: it closes nothing with the others")))
+            }
+            _ => None,
+        });
+        let left_out = left_out.collect();
         Ok(Self {
-            geometry: Geometry::Opened(Opened { file: opened, bodies: vec![index], written: None }),
+            geometry: Geometry::Opened(Opened { file: opened, bodies: vec![index], written: None, left_out }),
             stated: Some(BodyAccuracy::Tolerant),
             fitted: None,
             faces,
@@ -739,7 +750,7 @@ fn checked_topology(
         })
         .collect();
     Ok(Topology {
-        kind: BodyKind::Solid,
+        kind: this.kind(),
         faces,
         edges,
         vertex_count: vertices.len(),
@@ -797,7 +808,7 @@ pub(super) fn export_step(opened: &Opened, options: &StepOptions) -> KernelResul
             max_deviation_mm: 0.0,
             fit_mm: 0.0,
             within_tolerance: false,
-            solids: opened.bodies.len(),
+            solids: if opened.is_sheet() { 0 } else { opened.bodies.len() },
             faces: counts[0],
             edges: counts[1],
             vertices: counts[2],

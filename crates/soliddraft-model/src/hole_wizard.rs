@@ -527,7 +527,7 @@ impl CalloutTolerance {
         match &self.mode {
             ToleranceMode::None => fmt(nominal),
             ToleranceMode::Bilateral { upper, lower } => {
-                let signed = |v: f64| if v > 0.0 { format!("+{}", fmt(v)) } else { fmt(v) };
+                let signed = |v: f64| soliddraft_kernel_api::pmi::signed(v, fmt);
                 format!("{} {}/{}", fmt(nominal), signed(*upper), signed(*lower))
             }
             ToleranceMode::Symmetric { plus_minus } => format!("{} ±{}", fmt(nominal), fmt(plus_minus.abs())),

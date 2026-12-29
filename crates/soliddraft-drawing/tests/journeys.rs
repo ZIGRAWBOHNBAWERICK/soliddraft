@@ -1760,6 +1760,34 @@ fn a_table_too_long_for_its_sheet_is_refused_or_still_fits() {
                 Ok(()) => {}
             }
         }
+        // Hole and bend tables: too long for the paper is refused; one asked for past the edge is
+        // put on it.
+        let mut d = Drawing::new(model(), &Template::by_id(template).unwrap());
+        let holes = frame_view(&d, 1, (60.0, 120.0), (20.0, 8.0));
+        let mut flat = frame_view(&d, 2, (120.0, 120.0), (20.0, 8.0));
+        flat.kind = ViewKind::Flat { component: String::new() };
+        d.sheets[0].views.extend([holes, flat]);
+        let hole = HoleRow { coordinates: Point2::new(3.0, 1.0), centre: Point2::new(3.0, 1.0), diameter: 2.0 };
+        let bend =
+            BendTableRow { tag_at: Point2::new(3.0, 1.0), up: true, angle_deg: 90.0, radius: 1.0, allowance: 2.0 };
+        let past = Point2::new(5_000.0, -50.0);
+        let of = |rows: usize| {
+            let (holes, bends) = (vec![hole.clone(); rows], vec![bend.clone(); rows]);
+            [Table::hole(past, ViewId(1), holes), Table::bend(past, ViewId(2), bends)]
+        };
+        for table in of(60) {
+            let (before, what) = (d.clone(), table.kind);
+            let refused = apply(&mut d, &Command::AddTable { sheet: 0, table });
+            assert!(refused.is_err_and(|e| e.to_string().contains("larger sheet")), "{template}: {what:?}");
+            assert!(d == before, "a refused table changes nothing");
+        }
+        for table in of(4) {
+            let mut one = d.clone();
+            apply(&mut one, &Command::AddTable { sheet: 0, table }).unwrap();
+            if !crowded(&one).is_empty() {
+                wrong.push(format!("{template}, past the edge: {:?}", crowded(&one)));
+            }
+        }
         let k = BoxKernel::new();
         let reference = assembly();
         let made = assembly_drawing(&k, &reference, template);

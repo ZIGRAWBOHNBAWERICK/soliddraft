@@ -205,6 +205,16 @@ pub enum Tolerance {
     Basic,
 }
 
+/// A deviation as a drawing writes it: with its own sign, and 0 for nothing (ISO 129-1). `text`
+/// writes the number, which has its minus already.
+pub fn signed(value: f64, text: impl Fn(f64) -> String) -> String {
+    match value {
+        0.0 => "0".into(),
+        v if v > 0.0 => format!("+{}", text(v)),
+        v => text(v),
+    }
+}
+
 impl Tolerance {
     /// True when no tolerance is given.
     pub fn is_none(&self) -> bool {
@@ -223,10 +233,7 @@ impl Tolerance {
     /// The tolerance as a callout writes it after the value: ` H7`, ` ±0.1` or
     /// ` +0.1/0`; nothing for none and for basic.
     pub fn suffix(&self) -> String {
-        let signed = |value: f64| {
-            let text = length_text(value);
-            if value > 0.0 { format!("+{text}") } else { text }
-        };
+        let signed = |value: f64| signed(value, length_text);
         match *self {
             Tolerance::None | Tolerance::Basic => String::new(),
             Tolerance::Fit { class } => format!(" {class}"),
@@ -1892,6 +1899,15 @@ pub struct SkippedPmi {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_deviation_has_its_own_sign() {
+        for (value, written) in [(0.021, "+0.021"), (-0.007, "-0.007"), (0.0, "0"), (-0.0, "0")] {
+            assert_eq!(signed(value, |v| v.to_string()), written);
+        }
+        let shaft = Tolerance::Deviation { upper: -0.007, lower: -0.02 };
+        assert_eq!(shaft.suffix(), " -0.007/-0.02");
+    }
 
     #[test]
     fn decimals_read_as_values() {

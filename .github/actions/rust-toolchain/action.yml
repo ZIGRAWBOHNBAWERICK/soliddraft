@@ -2,8 +2,9 @@ name: Bounded Rust toolchain setup
 description: Bootstrap rustup when needed, then reuse or install a toolchain with bounded retries
 inputs:
   channel:
-    required: true
-    description: Rust toolchain channel or version
+    required: false
+    default: ''
+    description: Rust version for a job that must not use the one in rust-toolchain.toml
   components:
     required: false
     default: ''
@@ -21,5 +22,5 @@ runs:
         COMPONENTS: ${{ inputs.components }}
         TARGETS: ${{ inputs.targets }}
       run: |
-        if command -v python3 >/dev/null 2>&1; then python3 ci/install-rust-toolchain.py "$CHANNEL" "$COMPONENTS" "$TARGETS" "Rust toolchain $CHANNEL"
-        else python ci/install-rust-toolchain.py "$CHANNEL" "$COMPONENTS" "$TARGETS" "Rust toolchain $CHANNEL"; fi
+        if command -v python3 >/dev/null 2>&1; then python3 ci/install-rust-toolchain.py "$CHANNEL" "$COMPONENTS" "$TARGETS" "Rust toolchain"
+        else python ci/install-rust-toolchain.py "$CHANNEL" "$COMPONENTS" "$TARGETS" "Rust toolchain"; fi

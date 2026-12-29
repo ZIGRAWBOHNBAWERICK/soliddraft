@@ -16,24 +16,12 @@ import fetch
 ROOT = Path(__file__).resolve().parent.parent
 DEFAULT_TIMEOUT = 120
 DEFAULT_ATTEMPTS = 3
-# These names move to newer releases. A numbered or dated channel is the version the caller asked for.
-ROLLING_CHANNELS = ("stable", "beta", "nightly")
+PIN = ROOT / "rust-toolchain.toml"
 
 
-def version(text):
-    return tuple(int(part) for part in (text.split(".") + ["0", "0"])[:3])
-
-
-def required_rust():
-    """The highest rust-version the workspace declares, so the oldest Rust that builds all of it.
-
-    A test holds this to the highest rust-version of any package in Cargo.lock. It reads the
-    manifests because the installed Cargo may be too old to run `cargo metadata` on them, and
-    it needs no TOML library because Python before 3.11 has none.
-    """
-    manifests = [ROOT / "Cargo.toml", *ROOT.glob("crates/*/Cargo.toml")]
-    return max(version(found) for manifest in manifests for found in re.findall(
-        r'^rust-version\s*=\s*"([0-9.]+)"', manifest.read_text(encoding="utf-8"), re.MULTILINE))
+def pinned_rust():
+    """The version in rust-toolchain.toml. Python before 3.11 has no TOML library to read it with."""
+    return re.search(r'^channel\s*=\s*"([0-9]+\.[0-9]+\.[0-9]+)"$', PIN.read_text(encoding="utf-8"), re.MULTILINE)[1]
 
 
 def bootstrap_rustup():
@@ -92,18 +80,7 @@ def installed_toolchain(rustup, channel, components, targets, step_name):
         ).stdout.split())
         has_components = all(any(item == component or item.startswith(component + "-")
                                  for item in installed_components) for component in components)
-        if not (has_components and set(targets) <= installed_targets):
-            return False
-        if channel not in ROLLING_CHANNELS:
-            return True
-        rustc = run([rustup, "run", channel, "rustc", "--version"], timeout=probe_timeout).stdout
-        installed = version(re.match(r"rustc ([0-9.]+)", rustc)[1])
-        required = required_rust()
-        if installed < required:
-            print(f"{step_name}: installed Rust toolchain {channel} is {'.'.join(map(str, installed))}, "
-                  f"older than the {'.'.join(map(str, required))} this workspace needs; updating it",
-                  flush=True)
-        return installed >= required
+        return has_components and set(targets) <= installed_targets
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
         print(f"::warning::{step_name}: Rustup toolchain probe failed; attempting installation: {error}",
               flush=True)
@@ -200,15 +177,27 @@ def install(rustup, channel, components, targets, step_name):
     return 0
 
 
+def use_in_later_steps(channel):
+    """Makes `channel` win over rust-toolchain.toml for the rest of the job."""
+    if github_env := os.environ.get("GITHUB_ENV"):
+        with Path(github_env).open("a", encoding="utf-8") as env_file:
+            print(f"RUSTUP_TOOLCHAIN={channel}", file=env_file)
+
+
 def main(argv):
     if len(argv) != 5:
-        print("usage: install-rust-toolchain.py CHANNEL COMPONENTS TARGETS STEP_NAME", file=sys.stderr)
+        print("usage: install-rust-toolchain.py CHANNEL COMPONENTS TARGETS STEP_NAME\n"
+              "An empty CHANNEL is the version in rust-toolchain.toml.", file=sys.stderr)
         return 2
-    channel, component_list, target_list, step_name = argv[1:]
+    asked, component_list, target_list, step_name = argv[1:]
+    channel = asked or pinned_rust()
     components = [value.strip() for value in component_list.split(",") if value.strip()]
     targets = [value.strip() for value in target_list.split(",") if value.strip()]
     try:
-        return install(find_rustup(step_name), channel, components, targets, step_name)
+        result = install(find_rustup(step_name), channel, components, targets, step_name)
+        if asked and result == 0:
+            use_in_later_steps(channel)
+        return result
     except ValueError as error:
         print(f"::error::{step_name}: {error}", file=sys.stderr)
         return 2

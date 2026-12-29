@@ -33,7 +33,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          channel: stable
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
@@ -64,8 +63,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-        with:
-          channel: stable
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: merge-tests
@@ -93,7 +90,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          channel: stable
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:

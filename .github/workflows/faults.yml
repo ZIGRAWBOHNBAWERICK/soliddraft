@@ -35,8 +35,6 @@ jobs:
           persist-credentials: false
       - run: python3 ci/plant-faults.py --write
       - uses: ./.github/actions/rust-toolchain
-        with:
-          channel: stable
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: merge-tests
@@ -74,8 +72,6 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
-        with:
-          channel: stable
       - uses: ./.github/actions/pinned-tool
         with:
           tool: cargo-nextest
@@ -116,7 +112,6 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/rust-toolchain
         with:
-          channel: stable
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:

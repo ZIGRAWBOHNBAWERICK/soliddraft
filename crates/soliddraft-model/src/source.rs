@@ -68,6 +68,7 @@ impl fmt::Debug for SourceBytes {
 pub struct Sources(BTreeMap<String, SourceBytes>);
 
 impl Sources {
+    /// Whether it holds no file.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -145,7 +146,8 @@ fn unhex<E: Error>(text: &str) -> Result<SourceBytes, E> {
         return Err(E::custom("source bytes must be lowercase hex"));
     }
     let digit = |b: u8| if b <= b'9' { b - b'0' } else { b - b'a' + 10 };
-    let bytes: Vec<u8> = text.as_bytes().chunks_exact(2).map(|two| digit(two[0]) << 4 | digit(two[1])).collect();
+    let bytes: Vec<u8> =
+        text.as_bytes().as_chunks::<2>().0.iter().map(|two| digit(two[0]) << 4 | digit(two[1])).collect();
     Ok(bytes.into())
 }
 

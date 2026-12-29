@@ -10,6 +10,7 @@ One person or agent owns this list, the test designer. Everyone else proposes te
 |---|---|---|---|
 | Merge test | Every pull request, every push to `main` | Format, lint, every quick test, the `journeys` and the tests in `ci/merge-tests.json` whatever they take, the main journeys in a real browser | `.github/workflows/merge.yml` |
 | Full test | Every night on `main`, every push to a `release/` branch, or by hand | Every test, scenario, browser check, outside reader, package and platform | `.github/workflows/hosted.yml` |
+| Edit speed | Every night on `main`, and by hand on a branch | Five ordinary edits on two builds, turn about on one machine | `.github/workflows/edit-speed.yml` |
 | Planted faults | Every Sunday, and by hand | The merge test once for each fault in `ci/faults.json`; the browser journeys for those marked `browser` | `.github/workflows/faults.yml` |
 
 The merge test has one goal: an answer within 20 minutes of a push. A release needs a green full test on its own commit.

@@ -49,7 +49,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Export the arm and gripper, and every other robot case
         run: |
-          SD_ROBOT_PROOF="$RUNNER_TEMP/robot-files" cargo test --locked -p soliddraft-scene --test suite robot::
+          export SD_ROBOT_PROOF="$RUNNER_TEMP/robot-files"
+          cargo test --locked -p soliddraft-scene --test suite robot::
+          cargo test --locked -p soliddraft-scene --lib export::
       - uses: actions/upload-artifact@v4
         with:
           name: robot-files

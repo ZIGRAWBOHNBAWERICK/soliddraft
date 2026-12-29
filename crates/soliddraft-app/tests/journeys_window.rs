@@ -9,13 +9,20 @@ use egui::{Event, Id, Key, Modifiers, PointerButton, Pos2, Rect, Sense, Vec2, po
 use egui_kittest::Harness;
 use egui_kittest::kittest::{By, NodeT, Queryable};
 use glam::Vec3;
+use serde_json::{Value, json};
+use soliddraft_app::ai::Ai;
+use soliddraft_app::app::Tab;
+use soliddraft_app::app_tools::AppTools;
+use soliddraft_app::assembly::{self, AssemblyAction, AssemblySession};
 use soliddraft_app::commands::{KeyChord, ShortcutPreset, Shortcuts};
 use soliddraft_app::document::{
     AxisKind, Command, DisplayMesh, Document, ExtrudeParams, PlaneKind, ProfileKind, Selection, SketchPlane, ViewItem,
 };
 use soliddraft_app::document::{Direction2, ExtrudeDraft, FeatureKind, StartKind};
+use soliddraft_app::drawing::document::DrawingDoc;
 use soliddraft_app::file;
 use soliddraft_app::graphics::{CurvedSurfaces, Graphics, GraphicsPreset, SectionHatch};
+use soliddraft_app::mates::{self, MateAction};
 use soliddraft_app::navigation::view_keys;
 use soliddraft_app::navigation::{
     Action, Button, Chord, EventKind, Mods, NavEvent, NavigationSettings, Router, ZoomAnchor,
@@ -31,13 +38,21 @@ use soliddraft_app::theme;
 use soliddraft_app::theme::{Appearance, Background, BuiltIn, Selection as ThemeChoice};
 use soliddraft_app::tree_visibility;
 use soliddraft_app::viewport::camera::{Camera, Framing, StandardView};
+use soliddraft_app::viewport::pick;
+use soliddraft_app::viewport::planes::sample_is_current;
 use soliddraft_app::viewport::scenes::Scene;
 use soliddraft_app::viewport::{PickFilter, apply_navigation};
+use soliddraft_assembly::{Alignment, Placement};
+use soliddraft_assistant::key::{self, ApiKey, KeySource, Vault};
+use soliddraft_assistant::tools::call_checked;
+use soliddraft_assistant::{Caller, ProviderKind};
 use soliddraft_document::recovery::file_name;
 use soliddraft_document::{AutosavePolicy, DocKind};
 use soliddraft_kernel_api::Plane;
 use soliddraft_model::{ThinFeature, ThinSide};
-use soliddraft_sketch::{ConstraintKind, DistanceKind, EntityId, EntityKind, P2, Sketch, SolveStatus};
+use soliddraft_sketch::{
+    Align, ConstraintId, ConstraintKind, DistanceKind, EntityId, EntityKind, P2, PointRef, Sketch, SolveStatus,
+};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -998,6 +1013,58 @@ fn copies_are_written_when_due_and_offered_newest_first() {
         session.close();
     }
 
+    // Two parts and a drawing are open. Each edit after the first copy is in the next one, and
+    // the crash offers the last state of all three.
+    let root = dir.join("open");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut session =
+        Recovery::start(&root, AutosavePolicy { enabled: true, interval_seconds: 3600, edits: 1 }).unwrap();
+    let mut front = Document::new("Front", soliddraft_app::startup::kernel());
+    let mut behind = Document::new("Behind", soliddraft_app::startup::kernel());
+    let mut drawing = DrawingDoc::new(soliddraft_drawing::fixture::bracket_a3());
+    // How many blocks each part has after the round, and the drawing's title.
+    for (round, (blocks_front, blocks_behind, title)) in
+        [(1, 1, "One"), (2, 1, "One"), (2, 3, "One"), (2, 3, "Two"), (4, 4, "Three")].into_iter().enumerate()
+    {
+        while front.features.len() < blocks_front {
+            let size = 3.0 + front.features.len() as f64;
+            edit(&mut front, size);
+        }
+        while behind.features.len() < blocks_behind {
+            let size = 3.0 + behind.features.len() as f64;
+            edit(&mut behind, size);
+        }
+        if drawing.drawing.meta.title != title {
+            drawing.drawing.meta.title = title.into();
+            drawing.touch();
+        }
+        session.tick(&[(&front, None), (&behind, None)], Some(&drawing), "test", Instant::now());
+        // Only some copies are on disk before the next edit comes.
+        if round % 2 == 0 {
+            session.flush();
+        }
+    }
+    // Taking a block back is an edit too: the copy has three again.
+    front.undo().unwrap();
+    for _ in 0..2 {
+        session.tick(&[(&front, None), (&behind, None)], Some(&drawing), "test", Instant::now());
+        session.flush();
+    }
+    assert!(session.failures.is_empty(), "{:?}", session.failures);
+    drop(session);
+    let mut session = Recovery::start(&root, AutosavePolicy::default()).unwrap();
+    assert_eq!(session.offers.len(), 3, "one copy of each document");
+    for (id, blocks) in [(front.model().id(), 3), (behind.model().id(), 4)] {
+        let copy = session.offers.iter().find(|c| c.record.id == id).expect("the part is offered").file.clone();
+        let open = |bytes: &[u8]| file::open_bytes("Back", bytes, soliddraft_app::startup::kernel(), None);
+        let (record, back) = session.restore(&copy, |_, bytes| open(bytes)).unwrap();
+        assert_eq!(back.features.len(), blocks, "{} comes back as it was last", record.name);
+    }
+    let copy = session.offers[0].file.clone();
+    let (_, back) = session.restore(&copy, |_, bytes| DrawingDoc::from_bytes(bytes)).unwrap();
+    assert_eq!(back.drawing.meta.title, "Three");
+    session.close();
+
     // Three sessions end without quitting, one after the other.
     let root = dir.join("crashes");
     std::fs::create_dir_all(&root).unwrap();
@@ -1621,4 +1688,493 @@ fn the_first_distance_or_size_offered_is_the_one_drawn() {
             assert_eq!(diameter, what == "a circle", "{what}");
         }
     }
+}
+
+/// Two lines that meet, a circle and a point, with everything that hangs on them.
+struct Drawn {
+    sketch: Sketch,
+    level: EntityId,
+    upright: EntityId,
+    circle: EntityId,
+    point: EntityId,
+    /// Joined, level, upright, the length, the diameter and the distance from circle to point.
+    relations: [ConstraintId; 6],
+}
+
+fn drawn() -> Drawn {
+    let mut sketch = Sketch::new();
+    let level = sketch.add(line((-20.0, -10.0), (10.0, -10.0)), false);
+    let upright = sketch.add(line((10.0, -10.0), (10.0, 15.0)), false);
+    let circle = sketch.add(EntityKind::Circle { center: P2::new(-15.0, 10.0), radius: 4.0 }, false);
+    let point = sketch.add(EntityKind::Point { p: P2::new(20.0, 20.0) }, false);
+    let label = P2::new(0.0, 30.0);
+    let relations = [
+        ConstraintKind::Coincident { a: PointRef::new(level, 1), b: PointRef::new(upright, 0) },
+        ConstraintKind::Horizontal { target: Align::Line(level) },
+        ConstraintKind::Vertical { target: Align::Line(upright) },
+        ConstraintKind::Distance {
+            a: PointRef::new(level, 0),
+            b: PointRef::new(level, 1),
+            kind: DistanceKind::Aligned,
+            value: 30.0,
+            label,
+        },
+        ConstraintKind::Radius { entity: circle, value: 8.0, diameter: true, label },
+        ConstraintKind::Distance {
+            a: PointRef::new(circle, 0),
+            b: PointRef::new(point, 0),
+            kind: DistanceKind::Horizontal,
+            value: 35.0,
+            label,
+        },
+    ]
+    .map(|kind| sketch.constrain(kind));
+    Drawn { sketch, level, upright, circle, point, relations }
+}
+
+/// The real app with the sketch open.
+fn sketching(sketch: &Sketch) -> ribbon::App {
+    let mut doc = Document::new("Delete", soliddraft_app::startup::kernel());
+    let plane = SketchPlane::Reference { plane: PlaneKind::Top, offset: 0.0 };
+    let id = doc.apply(Command::AddSketch { plane }).unwrap().unwrap();
+    doc.apply(Command::EditSketch { id, sketch: sketch.clone() }).unwrap();
+    let mut app = ribbon::app(doc);
+    app.state_mut().state.push(AppAction::EditSketch(id));
+    app.run_steps(10);
+    app
+}
+
+/// What the open sketch holds, by number.
+fn held(app: &ribbon::App) -> (Vec<EntityId>, Vec<ConstraintId>) {
+    let sketch = &app.state().state.sketch.as_ref().expect("the sketch is open").sketch;
+    (sketch.drawn().map(|e| e.id).collect(), sketch.constraints.iter().map(|c| c.id).collect())
+}
+
+#[test]
+fn delete_in_a_sketch_takes_what_is_picked_and_what_hangs_on_it() {
+    let (_guard, dir) = config("sketch-delete");
+    let Drawn { sketch, level, upright, circle, point, relations } = drawn();
+    let [joined, flat, vertical, length, diameter, apart] = relations;
+    let mut app = sketching(&sketch);
+    let all = (vec![level, upright, circle, point], relations.to_vec());
+    assert_eq!(held(&app), all);
+    let (thing, relation) = (SketchSel::Entity, SketchSel::Constraint);
+    // What is picked, and the things and relations that stay.
+    let cases = [
+        (vec![thing(level)], vec![upright, circle, point], vec![vertical, diameter, apart]),
+        (vec![thing(circle)], vec![level, upright, point], vec![joined, flat, vertical, length]),
+        (vec![relation(length)], all.0.clone(), vec![joined, flat, vertical, diameter, apart]),
+        (vec![thing(level), relation(diameter)], vec![upright, circle, point], vec![vertical, apart]),
+        (vec![relation(flat), thing(point), thing(circle)], vec![level, upright], vec![joined, vertical, length]),
+        // The length goes with its line, and is picked as well.
+        (vec![relation(length), thing(level), relation(vertical)], vec![upright, circle, point], vec![diameter, apart]),
+        (relations.map(relation).to_vec(), all.0.clone(), Vec::new()),
+        (all.0.iter().copied().map(thing).collect(), Vec::new(), Vec::new()),
+        (Vec::new(), all.0.clone(), all.1.clone()),
+    ];
+    for (i, (picked, things, hangs)) in cases.into_iter().enumerate() {
+        let depth = app.state().state.doc.undo_depth();
+        app.state_mut().state.sketch.as_mut().unwrap().selection.clone_from(&picked);
+        match i % 3 {
+            0 => press(&mut app, Modifiers::NONE, Key::Delete),
+            1 => press(&mut app, Modifiers::NONE, Key::Backspace),
+            _ => app.state_mut().state.run_command(soliddraft_app::commands::get("delete").unwrap()),
+        }
+        app.run_steps(2);
+        assert_eq!(held(&app), (things, hangs), "case {i}: {picked:?}");
+        if picked.is_empty() {
+            assert_eq!(app.state().state.doc.undo_depth(), depth, "nothing picked is no step");
+            continue;
+        }
+        assert_eq!(app.state().state.doc.undo_depth(), depth + 1, "case {i} is one step");
+        press(&mut app, Modifiers::COMMAND, Key::Z);
+        app.run_steps(2);
+        assert_eq!(held(&app), all, "case {i}: one undo brings all of it back");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_clicked_sketch_point_is_deleted_with_its_distance() {
+    let (_guard, dir) = config("point-delete");
+    let Drawn { sketch, level, upright, circle, relations, .. } = drawn();
+    let mut app = sketching(&sketch);
+    app.run_steps(30);
+    let state = &app.state().state;
+    let frame = Frame { plane: Plane::XY, camera: &state.viewport.camera, rect: state.viewport.rect };
+    let at = frame.screen(P2::new(20.0, 20.0)).unwrap();
+    ribbon::click_at(&mut app, at);
+    assert_eq!(app.state().state.sketch.as_ref().unwrap().selection.len(), 1, "the click picks the point");
+    press(&mut app, Modifiers::NONE, Key::Delete);
+    app.run_steps(2);
+    assert_eq!(held(&app), (vec![level, upright, circle], relations[..5].to_vec()));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn call(state: &mut AppState, name: &str, arguments: Value) {
+    let caller = Caller::Mcp { client: "journeys".into() };
+    let answer = call_checked(&mut AppTools { state }, name, arguments, &caller);
+    assert!(!answer.is_error, "{name}: {}", answer.content);
+}
+
+/// The second part: x -1 to 7, y 0 to 4, z 0 to 12.
+fn post() -> Document {
+    let mut doc = Document::new("Post", soliddraft_app::startup::kernel());
+    add_block(&mut doc, (3.0, 2.0), (8.0, 4.0, 12.0));
+    doc
+}
+
+/// Puts the post beside the block in a new assembly: turned half round about x, so that what
+/// was up looks down, and moved. The block stands on the origin.
+fn put_together(state: &mut AppState, dir: &Path) {
+    let file = dir.join("post.dwprt");
+    file::save(&mut post(), &file).unwrap();
+    call(state, "save", json!({ "path": dir.join("block.dwprt") }));
+    call(state, "make_assembly", json!({}));
+    call(state, "assembly_save", json!({ "path": dir.join("rig.dwasm") }));
+    let placement = json!({ "translation": [40, -20, 9], "rotation": [1, 0, 0, 0] });
+    call(state, "insert_component", json!({ "paths": [file], "placement": placement }));
+    call(state, "assembly_mate_origin", json!({ "name": "O", "component": 2, "align_axes": true }));
+    call(state, "show_assembly", json!({}));
+}
+
+fn session(state: &AppState) -> &AssemblySession {
+    state.assembly.session.as_ref().expect("an open assembly")
+}
+
+/// Where the assembly shows its two parts.
+fn worlds(state: &AppState) -> [Placement; 2] {
+    let s = session(state);
+    let rows = s.components();
+    assert_eq!(rows.len(), 2);
+    [rows[0], rows[1]].map(|row| s.doc.table().world(row))
+}
+
+#[test]
+fn a_face_mate_turns_the_part_the_near_way_until_it_is_flipped() {
+    let (_guard, dir) = config("face-mates");
+    // Each face's lasting name, as a click hands it over.
+    let named = |doc: &Document, towards: [f64; 3]| {
+        let Selection::Face(face) = face_towards(doc, towards) else { panic!("a face") };
+        serde_json::to_string(&doc.any_face_ref(face).expect("the face has a name")).unwrap()
+    };
+    let post_doc = post();
+    let mut state = AppState::new(block());
+    let sides = [[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0]].map(|n| (n, named(&state.doc, n)));
+    let all = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
+    let others = all.map(|n| (n, named(&post_doc, n)));
+    put_together(&mut state, &dir);
+    let mut dock = egui_dock::DockState::new(vec![Tab::Assembly]);
+    let ctx = egui::Context::default();
+    // Frames until the parts are at rest.
+    let mut rest = |state: &mut AppState| {
+        let started = Instant::now();
+        loop {
+            assembly::frame(state, &mut dock, &ctx);
+            let doc = &session(state).doc;
+            if !doc.is_loading() && !doc.reach_pending() {
+                return;
+            }
+            assert!(started.elapsed() < Duration::from_secs(60), "the parts never come to rest");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    rest(&mut state);
+    let start = worlds(&state);
+    let paths = {
+        let s = session(&state);
+        s.components().into_iter().map(|row| s.doc.table().path(row)).collect::<Vec<_>>()
+    };
+    mates::apply(&mut state, MateAction::Toggle);
+
+    // The middles and half sizes of the two parts, in their own frames.
+    let (block_middle, block_half) = (glam::DVec3::new(20.0, 8.0, 2.0), glam::DVec3::new(5.0, 3.0, 2.0));
+    let (post_middle, post_half) = (glam::DVec3::new(3.0, 2.0, 6.0), glam::DVec3::new(4.0, 2.0, 6.0));
+    let mut wrong = Vec::new();
+    for (a, a_name) in &sides {
+        for (b, b_name) in &others {
+            let (a, b) = (glam::DVec3::from_array(*a), glam::DVec3::from_array(*b));
+            // How the faces look at each other now: the post is turned half round about x.
+            let facing = a.dot(glam::DVec3::new(b.x, -b.y, -b.z));
+            for flip in [false, true] {
+                let what = format!("block {a} to post {b}, flip {flip}");
+                mates::apply(&mut state, MateAction::Pick(paths[0].clone(), a_name.clone()));
+                mates::apply(&mut state, MateAction::Pick(paths[1].clone(), b_name.clone()));
+                rest(&mut state);
+                if flip {
+                    // What the Flip button does, after the first way was shown.
+                    let draft = &mut state.assembly.mate;
+                    draft.alignment = match draft.alignment {
+                        Alignment::Aligned => Alignment::Opposed,
+                        Alignment::Opposed => Alignment::Aligned,
+                    };
+                    rest(&mut state);
+                }
+                let shown = worlds(&state);
+                if !session(&state).doc.previewed() {
+                    wrong.push(format!("{what}: nothing is shown before OK: {:?}", state.assembly.mate.error));
+                    mates::apply(&mut state, MateAction::Clear);
+                    continue;
+                }
+                // Faces that look the same way stay so; any others turn to each other.
+                let way = if (facing > 0.5) == flip { -1.0 } else { 1.0 };
+                let [one, two] = shown;
+                let normal = one.rotation * a;
+                let found = normal.dot(two.rotation * b);
+                if (found - way).abs() > 1e-6 {
+                    wrong.push(format!("{what}: the normals meet at {found}, not {way}"));
+                }
+                let on_block = one.rotation * (block_middle + block_half * a) + one.translation;
+                let on_post = two.rotation * (post_middle + post_half * b) + two.translation;
+                let gap = (on_post - on_block).dot(normal);
+                if gap.abs() > 1e-6 {
+                    wrong.push(format!("{what}: the faces are {gap} apart"));
+                }
+                if !flip && facing.abs() > 0.5 && two.rotation.angle_between(start[1].rotation) > 1e-6 {
+                    wrong.push(format!("{what}: the post turned without need"));
+                }
+
+                let depth = session(&state).doc.undo_depth();
+                mates::apply(&mut state, MateAction::Add);
+                assert_eq!(session(&state).doc.undo_depth(), depth + 1, "{what}: OK is one step");
+                rest(&mut state);
+                let made = worlds(&state);
+                for (made, shown) in made.iter().zip(&shown) {
+                    let moved = made.translation.distance(shown.translation);
+                    if moved > 1e-6 || made.rotation.angle_between(shown.rotation) > 1e-6 {
+                        wrong.push(format!("{what}: OK gives another place than was shown, {moved} away"));
+                    }
+                }
+                assert!(state.assembly.session.as_mut().unwrap().doc.undo(), "{what}");
+                rest(&mut state);
+                let back = worlds(&state)[1];
+                assert!(back.translation.distance(start[1].translation) < 1e-9, "{what}: undo puts it back");
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+const SCALES: [f32; 4] = [1.0, 1.25, 1.5, 2.0];
+
+/// Moves the window to a screen of this scale. It keeps its size in points.
+fn rescale(app: &mut ribbon::App, scale: f32) {
+    app.set_pixels_per_point(scale);
+    app.step();
+    app.set_size(vec2(900.0, 640.0));
+    app.run_steps(2);
+    assert_eq!(app.ctx.pixels_per_point().to_bits(), scale.to_bits());
+}
+
+/// The point on screen this many points from the edge's middle toward the face's middle.
+fn inside(camera: &Camera, rect: Rect, edge: Vec3, middle: Vec3, points: f32) -> Pos2 {
+    let (edge, middle) = (camera.project(edge, rect).unwrap(), camera.project(middle, rect).unwrap());
+    edge + (middle - edge).normalized() * points
+}
+
+#[test]
+fn the_part_view_finds_what_is_under_the_pointer_at_every_scale() {
+    let (_guard, dir) = config("part-scales");
+    let mut app = ribbon::app_at(block(), vec2(900.0, 640.0), 1.0);
+    app.state_mut().state.push(AppAction::ZoomFit);
+    app.run_steps(40);
+    let doc = &app.state().state.doc;
+    let (top, right) = (face_towards(doc, [0.0, 0.0, 1.0]), face_towards(doc, [1.0, 0.0, 0.0]));
+    // The top's middle and its front edge; the right face's middle and its back edge.
+    let (top_middle, front) = (Vec3::new(20.0, 8.0, 4.0), Vec3::new(20.0, 5.0, 4.0));
+    let (right_middle, back) = (Vec3::new(25.0, 8.0, 2.0), Vec3::new(25.0, 11.0, 2.0));
+    let mut wrong = Vec::new();
+    for scale in SCALES {
+        rescale(&mut app, scale);
+        let view = &app.state().state.viewport;
+        let (camera, rect) = (view.camera.clone(), view.rect);
+        for (what, at, expected) in [
+            ("the top's middle", camera.project(top_middle, rect).unwrap(), Some(top)),
+            ("the right face near its back edge", inside(&camera, rect, back, right_middle, 14.0), Some(right)),
+            ("the top's front edge", camera.project(front, rect).unwrap(), None),
+        ] {
+            ribbon::render_steps::await_pick(&mut app, at);
+            let state = &app.state().state;
+            let found = state.viewport.hover.and_then(|picked| pick::selection(&state.doc, picked));
+            let right_one = match (expected, found) {
+                (None, Some(Selection::Edge(id))) => near(state.doc.named_edge(id).unwrap().midpoint, front, 0.01),
+                (expected, found) => expected.is_some() && expected == found,
+            };
+            if !right_one {
+                wrong.push(format!("{what} at {scale}: {found:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Rests the pointer on a point of the assembly view until the id buffer has answered for that
+/// pixel of the view as it is now, and the window has read the answer. Every step must draw.
+fn rest_on(app: &mut ribbon::App, at: Pos2) {
+    app.hover_at(at);
+    app.step();
+    let floor = session(&app.state().state).viewport.pick_sample().serial;
+    let started = Instant::now();
+    loop {
+        app.step();
+        let view = &session(&app.state().state).viewport;
+        let (sample, scale) = (view.pick_sample(), app.ctx.pixels_per_point());
+        let pixel = [at.x - view.rect.left(), at.y - view.rect.top()].map(|v| (v * scale) as u32);
+        let seen = view.pick_view(view.rect, scale);
+        if sample.serial > floor && sample_is_current(&sample, None, seen, pixel) {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(60), "the id buffer never answers at {at:?}");
+    }
+    app.step();
+}
+
+#[test]
+fn the_assembly_view_picks_what_is_under_the_pointer_at_every_scale() {
+    let (_guard, dir) = config("assembly-scales");
+    let mut app = ribbon::app_at(block(), vec2(900.0, 640.0), 1.0);
+    // Drawn from the start, as a window is: each part's mesh goes to the GPU with one frame, and
+    // a step that is not drawn would lose it.
+    ribbon::render_steps::set_eager(&mut app, true);
+    put_together(&mut app.state_mut().state, &dir);
+    // The fit is there at once.
+    app.state_mut().state.navigation.camera.transition_seconds = 0.0;
+    app.state_mut().state.assembly.session.as_mut().unwrap().viewport.camera.transition_seconds = 0.0;
+    app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Show));
+    ribbon::until(&mut app, "the assembly", |app| !session(&app.state().state).doc.is_loading());
+    app.run_steps(3);
+    app.state_mut().state.push(AppAction::Assembly(AssemblyAction::ZoomFit));
+    app.run_steps(3);
+    // The top of the block, and of the post, whose foot is up at z = 9 and which reaches
+    // x 39 to 47 and y -24 to -20.
+    let tops = [
+        (Vec3::new(20.0, 8.0, 4.0), Vec3::new(25.0, 8.0, 4.0)),
+        (Vec3::new(43.0, -22.0, 9.0), Vec3::new(39.0, -22.0, 9.0)),
+    ];
+    let mut wrong = Vec::new();
+    for (i, scale) in SCALES.into_iter().enumerate() {
+        rescale(&mut app, scale);
+        // Near an edge of one part and in the middle of the other, turn about.
+        for (part, (middle, edge)) in tops.into_iter().enumerate() {
+            app.state_mut().state.assembly.session.as_mut().unwrap().selected = None;
+            let s = session(&app.state().state);
+            let (camera, rect) = (&s.viewport.camera, s.viewport.rect);
+            let at = if (i + part) % 2 == 0 {
+                inside(camera, rect, edge, middle, 4.0)
+            } else {
+                camera.project(middle, rect).unwrap()
+            };
+            let expected = s.doc.table().path(s.components()[part]);
+            assert!(rect.contains(at), "part {part} is in view at {scale}");
+            rest_on(&mut app, at);
+            for pressed in [true, false] {
+                app.event(Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+                app.step();
+            }
+            // The click asks for the selection, which the next frame makes.
+            app.step();
+            let found = session(&app.state().state).selected.clone();
+            if found.as_ref() != Some(&expected) {
+                wrong.push(format!("part {part} at {scale}: {found:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A fit needs the view's own room, or it cuts the parts off in a narrow window. The part view and
+/// the assembly view each tell their camera, whatever size the window has.
+#[test]
+fn both_views_tell_a_fit_how_much_room_they_have() {
+    let (_guard, dir) = config("fit-room");
+    for size in [vec2(1300.0, 700.0), vec2(760.0, 1000.0)] {
+        let mut app = ribbon::app_at(block(), size, 1.0);
+        app.run_steps(3);
+        let view = &app.state().state.viewport;
+        let room = |view: &soliddraft_app::viewport::ViewportState| {
+            (view.camera.framing().width, view.camera.framing().height)
+        };
+        assert_eq!(room(view), (view.rect.width(), view.rect.height()), "the part view at {size}");
+        put_together(&mut app.state_mut().state, &dir);
+        app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Show));
+        app.run_steps(3);
+        let view = &session(&app.state().state).viewport;
+        assert!(view.rect.width() > 100.0 && view.rect.height() > 100.0, "{:?}", view.rect);
+        assert_eq!(room(view), (view.rect.width(), view.rect.height()), "the assembly view at {size}");
+        for file in std::fs::read_dir(&dir).unwrap() {
+            let _ = std::fs::remove_file(file.unwrap().path());
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A keychain that has an old key and takes no new one.
+struct Locked(Mutex<Option<ApiKey>>);
+
+impl Vault for Locked {
+    fn read(&self, _: ProviderKind) -> Result<Option<ApiKey>, String> {
+        Ok(self.0.lock().unwrap().clone())
+    }
+
+    fn keep(&self, _: ProviderKind, _: &ApiKey) -> Result<(), String> {
+        Err("the keychain is locked".into())
+    }
+
+    fn forget(&self, _: ProviderKind) -> Result<(), String> {
+        *self.0.lock().unwrap() = None;
+        Ok(())
+    }
+}
+
+#[test]
+fn an_assistant_key_outlives_the_app_unless_the_keychain_refuses() {
+    let (_guard, dir) = config("keys");
+    // The app starts again with the same keychain, and what was only in memory is gone.
+    let restart = |keychain: &Arc<dyn Vault>| {
+        key::use_vault(Some(keychain.clone()));
+        let mut ai = Ai::load();
+        ai.look();
+        ai
+    };
+    let services = [
+        (ProviderKind::Anthropic, "sk-ant-0123456789abcdef-aaaa"),
+        (ProviderKind::OpenAi, "sk-proj-0123456789abcdef-bbbb"),
+        (ProviderKind::OpenRouter, "sk-or-v1-0123456789abcdef-cccc"),
+    ];
+    let keychain: Arc<dyn Vault> = Arc::new(key::Memory::default());
+    assert!(restart(&keychain).connected().is_empty());
+    for (kind, text) in services {
+        key::keep(kind, &ApiKey::new(text).unwrap()).unwrap();
+    }
+    for _ in 0..2 {
+        let ai = restart(&keychain);
+        for (kind, text) in services {
+            let (source, tail) = ai.cards[&kind].access.clone().expect("the key is still there");
+            assert_eq!((source, tail.as_str()), (KeySource::Device, &*format!("••••{}", &text[text.len() - 4..])));
+            assert_eq!(key::find(kind, true).unwrap().0.expose(), text, "each service has its own");
+        }
+    }
+    key::forget(ProviderKind::OpenAi).unwrap();
+    assert_eq!(restart(&keychain).connected(), [ProviderKind::Anthropic, ProviderKind::OpenRouter]);
+
+    // Refused: it says why, the new key works until the app closes, and the old one does not
+    // come back in its place.
+    let locked: Arc<dyn Vault> = Arc::new(Locked(Mutex::new(ApiKey::new("sk-ant-an-older-key-0000"))));
+    restart(&locked);
+    let why = key::keep(ProviderKind::Anthropic, &ApiKey::new(services[0].1).unwrap()).unwrap_err();
+    assert_eq!(why, "the keychain is locked");
+    let (found, source) = key::find(ProviderKind::Anthropic, true).expect("it works for now");
+    assert_eq!((found.expose(), source), (services[0].1, KeySource::Session));
+    assert_eq!(source.describe(), "key kept until you close SolidDraft");
+    assert!(restart(&locked).connected().is_empty(), "and is gone after that");
+    key::use_vault(None);
+    let _ = std::fs::remove_dir_all(dir);
 }

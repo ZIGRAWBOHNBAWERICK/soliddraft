@@ -114,6 +114,21 @@ pub fn table_home(sheet: &Sheet, view: &crate::View, (w, h): (f64, f64)) -> Poin
     candidates.iter().copied().find(clear).unwrap_or(below)
 }
 
+/// The place nearest to `at` where a table of `size` is on the paper and off the title block of a
+/// sheet with `template`. `None` when there is none.
+pub(crate) fn nearest_fit(template: &str, at: Point2, (w, h): (f64, f64)) -> Option<Point2> {
+    let f = library::template(template);
+    let [l, b, r, t] = f.frame();
+    let band = f.zones.band;
+    let o = f.title_block_origin();
+    let inside = Point2::new(at.u.min(r - band - w).max(l + band), at.v.max(b + band + h).min(t - band));
+    let above = Point2::new(inside.u, o.v + f.title_block.height + GAP + h);
+    let beside = Point2::new(o.u - GAP - w, inside.v);
+    let far = |p: &Point2| (p.u - at.u).hypot(p.v - at.v);
+    let fits = [at, inside, above, beside].into_iter().filter(|p| fits_sheet(template, *p, (w, h)));
+    fits.min_by(|p, q| far(p).total_cmp(&far(q)))
+}
+
 /// Moves a revision table up when its rows would reach into the title block below it.
 pub(crate) fn keep_above_title_block(sheet: &mut Sheet) {
     let f = library::template(sheet.template.as_str());

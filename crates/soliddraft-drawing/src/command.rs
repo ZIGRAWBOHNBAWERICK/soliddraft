@@ -774,7 +774,9 @@ pub fn apply(drawing: &mut Drawing, command: &Command) -> Result<(), DrawingErro
                     ));
                 }
             }
-            target.tables.push(table.clone());
+            let mut table = table.clone();
+            table.keep_on(target.template.as_str())?;
+            target.tables.push(table);
             Ok(())
         }
         Command::DeleteTable { sheet, table } => {
@@ -807,10 +809,7 @@ pub fn apply(drawing: &mut Drawing, command: &Command) -> Result<(), DrawingErro
             // A table the user put past the edge stays theirs; one that grows past it is refused.
             let fits = |t: &Table| crate::display::fits_sheet(s.template.as_str(), t.position, t.size());
             if s.revision_table().is_none_or(fits) && !fits(t) {
-                return Err(DrawingError::BadRequest(format!(
-                    "a revision table of {} rows does not fit on this sheet; take a row off or use a larger sheet",
-                    t.revisions.len()
-                )));
+                return Err(t.too_long());
             }
             *s = next;
             drawing.meta.revision = row.revision.clone();

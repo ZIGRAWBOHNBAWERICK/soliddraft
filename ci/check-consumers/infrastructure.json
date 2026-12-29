@@ -104,9 +104,6 @@
       "lint",
       "application-loop"
     ],
-    "ci/edit-speed-expected-differences.json": [
-      "lint"
-    ],
     "ci/edit_speed.py": [
       "lint"
     ],
@@ -201,6 +198,9 @@
       "lint"
     ],
     "ci/test_cargo_lock_merge.py": [
+      "lint"
+    ],
+    "ci/browser-faults.py": [
       "lint"
     ],
     "ci/browser-journeys.py": [

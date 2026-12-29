@@ -344,79 +344,98 @@ fn in_assembly(app: &App, world: Vec3) -> Pos2 {
     view.camera.project(world, view.rect).expect("in view")
 }
 
-#[test]
-fn every_mate_is_typed_with_the_same_keys() {
+/// These hold parts to each other and take no number.
+const HELD: [&str; 9] =
+    ["Cam", "Coincident", "Concentric", "Lock", "Parallel", "Perpendicular", "Symmetric", "Tangent", "UniversalJoint"];
+
+/// One of four shares of the mates: all of them in one window take ten minutes on a slow machine.
+fn mates_are_typed_with_the_same_keys(share: usize) {
     use soliddraft_app::mates::{SlotMode, WidthMode};
-    let case = ribbon::case("tool-keys-mates");
+    let both = |family| [(family, false), (family, true)];
+    let by_percent = |family| matches!(family, Family::Width | Family::Slot | Family::Path);
+    let kinds = Family::ALL.into_iter().flat_map(both).filter(|(family, percent)| !percent || by_percent(*family));
+    let case = ribbon::case(&format!("tool-keys-mates-{share}"));
     let file = case.path("block.dwprt");
     soliddraft_app::file::save(&mut ribbon::plate(), &file).unwrap();
     let mut app = ribbon::app_at(ribbon::blank(), vec2(1440.0, 900.0), 1.0);
-    let (mut driven, mut failed, mut plain) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut driven, mut failed) = (Vec::new(), Vec::new());
     case.run(&mut app, |app| {
         assembly(app, file);
-        for family in Family::ALL {
-            for percent in [false, true] {
-                if percent && !matches!(family, Family::Width | Family::Slot | Family::Path) {
-                    continue;
-                }
-                let act = |app: &mut App, action| {
-                    app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Mate(action)));
-                    app.run_steps(4);
-                };
-                let is_open = |app: &App| app.state().state.assembly.mate.open;
-                let close = |app: &mut App| {
-                    if is_open(app) {
-                        act(app, MateAction::Clear);
-                        act(app, MateAction::Toggle);
-                    }
-                };
-                let open = |app: &mut App| {
-                    close(app);
-                    act(app, MateAction::Toggle);
+        for (family, percent) in kinds.skip(share).step_by(4) {
+            let act = |app: &mut App, action| {
+                app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Mate(action)));
+                app.run_steps(4);
+            };
+            let is_open = |app: &App| app.state().state.assembly.mate.open;
+            let close = |app: &mut App| {
+                if is_open(app) {
                     act(app, MateAction::Clear);
-                    let mate = &mut app.state_mut().state.assembly.mate;
-                    mate.hinge_limits = true;
-                    (mate.width_mode, mate.slot_mode) = match percent {
-                        true => (WidthMode::Percent, SlotMode::Percent),
-                        false => (WidthMode::Dimension, SlotMode::Distance),
-                    };
-                    act(app, MateAction::Choose(family));
-                    app.run_steps(4);
-                };
-                open(app);
-                let name = format!("{family:?}{}", if percent { " by percent" } else { "" });
-                if ready(app).is_err() {
-                    plain.push(name);
-                    continue;
+                    act(app, MateAction::Toggle);
                 }
-                driven.push(name.clone());
+            };
+            let open = |app: &mut App| {
                 close(app);
-                let tool = Driven {
-                    open: &open,
-                    is_open: &is_open,
-                    pick: &|app| {
-                        let view = app.state().state.assembly.session.as_ref().unwrap().viewport.rect;
-                        (in_assembly(app, Vec3::new(5.0, 5.0, 20.0)), view.left_bottom() + vec2(60.0, -110.0))
-                    },
-                    placed: false,
-                    entered: &|app| {
-                        let state = &app.state().state;
-                        state.assembly.mate.error.is_some() || state.note.is_some()
-                    },
+                act(app, MateAction::Toggle);
+                act(app, MateAction::Clear);
+                let mate = &mut app.state_mut().state.assembly.mate;
+                mate.hinge_limits = true;
+                (mate.width_mode, mate.slot_mode) = match percent {
+                    true => (WidthMode::Percent, SlotMode::Percent),
+                    false => (WidthMode::Dimension, SlotMode::Distance),
                 };
-                if let Err(why) = drive(app, &tool) {
-                    case.frame(app, &name.replace(' ', "-"));
-                    failed.push(format!("{name}: {why}"));
-                }
-                close(app);
+                act(app, MateAction::Choose(family));
+                app.run_steps(4);
+            };
+            open(app);
+            let name = format!("{family:?}{}", if percent { " by percent" } else { "" });
+            let takes_none = ready(app).is_err();
+            assert_eq!(takes_none, HELD.contains(&name.as_str()), "{name} takes no number: {takes_none}");
+            if takes_none {
+                continue;
             }
+            driven.push(name.clone());
+            close(app);
+            let tool = Driven {
+                open: &open,
+                is_open: &is_open,
+                pick: &|app| {
+                    let view = app.state().state.assembly.session.as_ref().unwrap().viewport.rect;
+                    (in_assembly(app, Vec3::new(5.0, 5.0, 20.0)), view.left_bottom() + vec2(60.0, -110.0))
+                },
+                placed: false,
+                entered: &|app| {
+                    let state = &app.state().state;
+                    state.assembly.mate.error.is_some() || state.note.is_some()
+                },
+            };
+            if let Err(why) = drive(app, &tool) {
+                case.frame(app, &name.replace(' ', "-"));
+                failed.push(format!("{name}: {why}"));
+            }
+            close(app);
         }
     });
-    // These hold parts to each other and take no number.
-    plain.sort_unstable();
-    let held = "Cam Coincident Concentric Lock Parallel Perpendicular Symmetric Tangent UniversalJoint";
-    assert_eq!(plain.join(" "), held);
     report(&driven, &failed);
+}
+
+#[test]
+fn the_first_mates_are_typed_with_the_same_keys() {
+    mates_are_typed_with_the_same_keys(0);
+}
+
+#[test]
+fn the_second_mates_are_typed_with_the_same_keys() {
+    mates_are_typed_with_the_same_keys(1);
+}
+
+#[test]
+fn the_third_mates_are_typed_with_the_same_keys() {
+    mates_are_typed_with_the_same_keys(2);
+}
+
+#[test]
+fn the_last_mates_are_typed_with_the_same_keys() {
+    mates_are_typed_with_the_same_keys(3);
 }
 
 /// Both picks of a mate that takes a number say which part they are on.

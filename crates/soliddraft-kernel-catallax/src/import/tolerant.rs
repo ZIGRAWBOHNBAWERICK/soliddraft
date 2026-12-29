@@ -886,9 +886,10 @@ mod tests {
         assert!((volume - (3840.0 - 24.0)).abs() < 20.0, "{volume}");
     }
 
-    /// A part with a face 1.5 um wide between two edges draws whole and weighs what it should.
+    /// Two edges 1.5 um apart end at the same corners, so the face between them closes to nothing. The
+    /// part draws whole, with no face called missing, and weighs what it should.
     #[test]
-    fn a_face_hardly_wider_than_a_micrometre_is_drawn() {
+    fn a_face_hardly_wider_than_a_micrometre_leaves_nothing_undrawn() {
         let mut text = Text::default();
         let shell = text.shell([0.; 3], [20., 16., 12.], 0.0, true);
         let solid = text.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
@@ -897,7 +898,9 @@ mod tests {
         let topology = kernel.topology(body).unwrap();
         assert_eq!(topology.faces.len(), 7);
         assert_eq!(kernel.undrawn_faces(body).unwrap(), []);
-        assert!(topology.faces.iter().all(|face| face.area > 0.0), "{:?}", topology.faces);
+        let closed: Vec<_> = topology.faces.iter().filter(|face| face.area == 0.0).collect();
+        let [thin] = closed[..] else { panic!("one face: {closed:?}") };
+        assert!(thin.centroid.distance(soliddraft_kernel_api::Vec3::new(10., 0., 0.)) < 0.01, "{thin:?}");
         assert!((kernel.mass_properties(body).unwrap().volume - 3840.0).abs() < 1.0);
     }
 }

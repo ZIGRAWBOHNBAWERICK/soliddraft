@@ -247,6 +247,21 @@ impl SolidDraftApp {
                 {
                     m.plane = soliddraft_model::PlaneRef::Feature { feature: soliddraft_model::FeatureId(id as u32) };
                 }
+                // A clicked boss, cut, hole, chamfer or round is taken, or given back.
+                (EditorParams::Mirror(m), Some(Selection::Feature(id)))
+                    if self.state.doc.feature(id).is_some_and(|f| f.kind.to_model().can_mirror_feature()) =>
+                {
+                    let own = e.target.and_then(|target| self.state.doc.index_of(target));
+                    let earlier = self.state.doc.index_of(id).zip(own).is_none_or(|(at, own)| at < own);
+                    if earlier {
+                        let feature = soliddraft_model::FeatureId(id as u32);
+                        match m.sources.iter().position(|source| *source == feature) {
+                            Some(at) => drop(m.sources.remove(at)),
+                            None => m.sources.push(feature),
+                        }
+                    }
+                    return;
+                }
                 (EditorParams::PickPlane, Some(Selection::Feature(id)))
                     if self.state.doc.model().reference_plane(soliddraft_model::FeatureId(id as u32)).is_some() =>
                 {

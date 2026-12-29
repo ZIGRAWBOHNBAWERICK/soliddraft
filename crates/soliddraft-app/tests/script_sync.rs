@@ -352,6 +352,42 @@ fn features_added_renamed_and_removed_in_the_app_are_lines_of_the_script() {
     check(&state);
 }
 
+/// A script mirrors the whole body and, later, one hole; the app's own mirrors are lines of it.
+#[test]
+fn a_script_mirrors_the_whole_body_and_chosen_features() {
+    let mut state = state();
+    // Half a block mirrored whole, then a second hole mirrored alone.
+    let source = "part.start_over();
+part.sketch({ plane: 'top', shapes: [{ shape: 'rectangle', center: [15, 0, 0], width: 30, height: 40 }] });
+part.extrude({ sketch: 'previous', depth: 20, flip: false });
+part.hole({ face: 'Boss-Extrude1 · End cap', points: [[21, -10, 20]], diameter: 8 });
+part.mirror({ plane: 'right', keep_original: true });
+part.hole({ face: 'Boss-Extrude1 · End cap', points: [[10, 8, 20]], diameter: 6 });
+part.mirror({ plane: 'right', keep_original: true, features: ['Hole2'] });
+";
+    ran(&mut state, source);
+    let pi = std::f64::consts::PI;
+    let expected = 48_000.0 - 2.0 * pi * 16.0 * 20.0 - 2.0 * pi * 9.0 * 20.0;
+    assert_eq!(volume(&state), (expected * 100.0).round() / 100.0);
+    assert_eq!(tool(&mut state, "feature", json!({ "name": "Mirror2" }))["features"], json!(["Hole2"]));
+    // A mirrored feature is added beside its original.
+    let refused = tried(&mut state, "edit_mirror", json!({ "feature": "Mirror2", "keep_original": false }));
+    assert!(refused.unwrap_err().contains("keep_original true"));
+    // An edit made in the app is written back, and the script still makes the part.
+    tool(
+        &mut state,
+        "edit_mirror",
+        json!({ "feature": "Mirror2", "keep_original": true, "features": ["Hole1", "Hole2"] }),
+    );
+    let status = state.doc.features.last().unwrap().status.clone();
+    assert!(matches!(status, soliddraft_app::document::FeatureStatus::Error(_)), "Hole1 has its image: {status:?}");
+    tool(&mut state, "undo", json!({}));
+    tool(&mut state, "mirror", json!({ "plane": "front", "keep_original": true, "features": ["Hole2"] }));
+    assert!(text(&state).contains("features: [\"Hole2\"]"), "{}", text(&state));
+    assert_eq!(volume(&state), ((expected - pi * 9.0 * 20.0) * 100.0).round() / 100.0);
+    check(&state);
+}
+
 /// The window's own way: nothing waits, and the frames bring the two in step.
 #[test]
 fn the_window_keeps_the_two_in_step_while_it_runs() {

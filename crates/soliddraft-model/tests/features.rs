@@ -173,6 +173,7 @@ fn patterns_and_mirrors_build_edit_and_keep_later_references() {
         FeatureKind::Mirror(MirrorFeature {
             plane: PlaneRef::Datum { datum: DatumPlane::Right, offset: 10.0 },
             keep_original: true,
+            sources: Vec::new(),
         }),
     );
     all_ok(&m);
@@ -183,6 +184,7 @@ fn patterns_and_mirrors_build_edit_and_keep_later_references() {
         FeatureKind::Mirror(MirrorFeature {
             plane: PlaneRef::Datum { datum: DatumPlane::Right, offset: 10.0 },
             keep_original: false,
+            sources: Vec::new(),
         }),
     );
     all_ok(&m);

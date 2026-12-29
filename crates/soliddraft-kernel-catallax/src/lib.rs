@@ -1030,6 +1030,7 @@ impl CatallaxKernel {
                     | OpKind::Fillet
                     | OpKind::Chamfer
                     | OpKind::Pattern
+                    | OpKind::Mirror
                     | OpKind::Bend
                     | OpKind::Twist
             )
@@ -3434,6 +3435,8 @@ impl Kernel for CatallaxKernel {
         before: Option<BodyId>,
         layout: &PatternLayout,
     ) -> KernelResult<OpResult> {
+        let mirrored = matches!(layout, PatternLayout::Mirror { .. });
+        let kind = if mirrored { OpKind::Mirror } else { OpKind::Pattern };
         self.observe("pattern_feature", || {
             let state = self.state()?;
             if state.within_tolerance(body).is_none() {
@@ -3464,7 +3467,7 @@ impl Kernel for CatallaxKernel {
                     }
                     let step = json!({"op":"tolerant_cut_pattern", "base":cut["target"],
                         "tool":cut["tool"], "layout":layout});
-                    return self.operation_reading(state, tag, OpKind::Pattern, &[body], &[base], &[], step, way);
+                    return self.operation_reading(state, tag, kind, &[body], &[base], &[], step, way);
                 }
                 let graph = source_body
                     .steps
@@ -3480,12 +3483,15 @@ impl Kernel for CatallaxKernel {
                 context.extend(before);
                 let step = json!({"op":"feature_pattern", "base":state.get(body)?.result,
                     "source":source_body.result, "before":before_body.map(|b| &b.result), "graph":graph, "layout":layout});
-                self.operation_reading(state, tag, OpKind::Pattern, &[body], &context, &[], step, way)
+                self.operation_reading(state, tag, kind, &[body], &context, &[], step, way)
             })
         })
-        .map_err(|error| match error {
-            KernelError::Unavailable(_) => feature_pattern::refusal(""),
-            other => other,
+        .map_err(|error| {
+            let error = match error {
+                KernelError::Unavailable(_) => feature_pattern::refusal(""),
+                other => other,
+            };
+            if mirrored { feature_pattern::of_a_mirror(error) } else { error }
         })
     }
 

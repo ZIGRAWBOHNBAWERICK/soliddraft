@@ -102,6 +102,7 @@ impl Document {
                 kind: FeatureKind::Mirror(MirrorFeature {
                     plane: PlaneRef::Datum { datum: DatumPlane::Right, offset: 0.0 },
                     keep_original: false,
+                    sources: Vec::new(),
                 }),
                 suppressed: false,
                 via_assistant: false,

@@ -341,7 +341,7 @@ arc traversed against its own direction, such as a concave bite out of an edge, 
 | Base flange | a sketch, a thickness, an inside radius, a K factor or bend table, a width for an open sketch, and a side |
 | Edge flange | an edge by persistent name, a length, an angle, an offset and width along the edge, a setback, a relief and a direction |
 | Linear and circular pattern | a direction and spacing, or an axis and angle, and the number of copies; a linear pattern can add a second direction and leave copies out; copies the body and unites the copies with it |
-| Mirror | a reference plane or a planar face, and whether the original stays |
+| Mirror | a reference plane or a planar face, and the features to mirror or none for the whole body; for the whole body, whether the original stays |
 | Draft | faces by persistent name, a neutral plane (reference plane or planar face), an angle and the pull's sense |
 
 The first boss creates a solid in the target body. Later bosses add material to that
@@ -369,6 +369,24 @@ The kernel's coplanar Boolean rules decide the shared face. Boundary-limited ext
 and sketches on separate reference-plane features still use the world-space frame path.
 
 A hole's faces are named by the hole's place in the point list and the part of the hole: entry, counterbore wall and floor, countersink, wall, floor or tip. A stage's faces add the stage: `Hole 1 stage 2 wall`, `Hole 1 far countersink`. A slot's faces are named by the part of the slot they are: floor, left and right wall, left and right round, start end and far end. Left is on the left of the run seen from the side the slot is cut from. A pattern's or mirror's copy faces are named by the copy number and ranked by the names of the faces they copy, so editing the spacing, the count or an earlier feature keeps them. A face merged from several has all of their names, and so do its copies and its shell or offset wall. Parts saved before these names were kept refer to such a face by its number alone. The first edit after opening gives those references the names, so a face that is removed later is asked for again and its reference moves to no other. A part with configurations keeps the numbers, since each configuration counts its faces its own way, and so do features that are not built, mates and drawings. A grid's copy in row `j` is `Copy i,j`; the first row keeps the plain number. A drafted face keeps the name of the face it tilts. An extrusion up to a boundary starts on its sketch face like every other extrusion.
+
+### Mirror
+
+Mirror takes a Source, as the patterns do. A feature selected when the command starts is
+the source, and clicking features in the tree while the form is open adds or removes them.
+A source is a boss, cut, hole, chamfer or round, and each one is added beside its original,
+in the tree's order. A mirrored cut or boss copies the shape the original built. A mirrored
+hole is drilled again at the mirrored place. A mirrored chamfer or round is made on the edges
+that are the images of its own, so a chamfer round a hole needs the hole too, unless the
+part already has that edge. A chamfer with two distances and a round with two radii cannot
+be mirrored.
+
+With no source the whole body is mirrored, and Keep original says whether the two are
+joined. A mirror is refused when an image misses the part, when a mirrored boss does not
+touch it, and when material would go into a hole or a cut.
+
+Scripts and MCP use `mirror` with `plane`, `keep_original` and `features`, a list of feature
+names that is empty for the whole body.
 
 ### Hole stages
 

@@ -2336,14 +2336,18 @@ fn registry() -> Vec<CommandSpec> {
             .hint(|s| after_field(s).or_else(|| (!has_body(s)).then(|| "Pattern needs a body".into())))
             .agents(Agents::Verb, "Repeat the named source feature, or omit source to copy the body.", tools::circular_pattern_params)
             .undo(Undo::Step),
-        cmd("mirror", "Mirror", Icon::Cad("mirror"), "Mirror the part's body in a plane")
+        cmd("mirror", "Mirror", Icon::Cad("mirror"), "Mirror features, or the whole body, in a plane")
             .on(Solid, "Pattern", Core)
             .outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartMirror))
             .when(|s| has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Mirror(_))))
             .hint(|s| after_field(s).or_else(|| (!has_body(s)).then(|| "Mirror needs a body".into())))
-            .agents(Agents::Verb, "", tools::mirror_params)
+            .agents(
+                Agents::Verb,
+                "Mirror the named features, or omit features to mirror the whole body.",
+                tools::mirror_params,
+            )
             .undo(Undo::Step),
         // Reference geometry.
         cmd("reference_plane", "Plane", Icon::Cad("plane"), "Add a reference plane")
@@ -3099,7 +3103,7 @@ fn registry() -> Vec<CommandSpec> {
         cmd("edit_pattern", "Edit pattern", Icon::LinearPattern, "Change a pattern's copies and spacing or angle")
             .agents(Agents::Verb, "Everything after it rebuilds.", tools::edit_pattern_params)
             .undo(Undo::Step),
-        cmd("edit_mirror", "Edit mirror", Icon::Mirror, "Change whether a mirror keeps the original").agents(
+        cmd("edit_mirror", "Edit mirror", Icon::Mirror, "Change what a mirror copies or whether it keeps the original").agents(
             Agents::Verb,
             "",
             tools::edit_mirror_params,

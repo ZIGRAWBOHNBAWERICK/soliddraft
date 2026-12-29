@@ -710,12 +710,15 @@ pub enum Line {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         flip: bool,
     },
-    /// Reflects the part's body in a plane.
+    /// Reflects features, or the part's whole body, in a plane.
     Mirror {
         /// `top`, `front`, `right`, a reusable plane name, or a planar face's name.
         plane: String,
         /// Unite the reflection with the original.
         keep_original: bool,
+        /// Features to mirror; none mirrors the whole body.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        features: Vec<String>,
     },
     /// Replaces the finished body with a terminal lattice.
     Lattice { cell: soliddraft_kernel_api::LatticeCell, cell_size: f64, radius: f64, accuracy: f64, min_detail: f64 },
@@ -947,12 +950,15 @@ pub enum Line {
         #[serde(flatten)]
         grid: GridLine,
     },
-    /// Changes whether a mirror keeps the original.
+    /// Changes whether a mirror keeps the original, or what it mirrors.
     EditMirror {
         /// The feature's name.
         feature: String,
         /// Unite the reflection with the original.
         keep_original: bool,
+        /// Features to mirror; none for the whole body. Left out keeps them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        features: Option<Vec<String>>,
     },
     /// Changes a shell's wall thickness, retaining its openings.
     EditShell {
@@ -1623,7 +1629,16 @@ pub fn mirror_params() -> Vec<(&'static str, Value)> {
     vec![
         ("plane", string("`top`, `front`, `right`, a reusable plane name, or a planar face's name")),
         ("keep_original", boolean("true unites the reflection with the original")),
+        ("features", optional(mirror_features_param())),
     ]
+}
+
+fn mirror_features_param() -> Value {
+    array(
+        string("A feature's tree name, such as Hole1"),
+        "Bosses, cuts, holes, chamfers or rounds to mirror, which needs keep_original true; empty or left out \
+         mirrors the whole body",
+    )
 }
 
 /// The `lattice` verb's parameters.
@@ -1899,7 +1914,11 @@ pub fn edit_pattern_params() -> Vec<(&'static str, Value)> {
 
 /// The `edit_mirror` verb's parameters.
 pub fn edit_mirror_params() -> Vec<(&'static str, Value)> {
-    vec![feature_param(), ("keep_original", boolean("true unites the reflection with the original"))]
+    vec![
+        feature_param(),
+        ("keep_original", boolean("true unites the reflection with the original")),
+        ("features", optional(mirror_features_param())),
+    ]
 }
 
 /// The `edit_draft` verb's parameters.
@@ -2888,9 +2907,12 @@ impl Line {
                     })),
                 )?;
             }
-            Line::Mirror { plane, keep_original } => {
-                let mirror =
-                    soliddraft_model::MirrorFeature { plane: plane_ref(doc, plane)?, keep_original: *keep_original };
+            Line::Mirror { plane, keep_original, features } => {
+                let mirror = soliddraft_model::MirrorFeature {
+                    plane: plane_ref(doc, plane)?,
+                    keep_original: *keep_original,
+                    sources: mirror_sources(doc, features, *keep_original)?,
+                };
                 run.apply(doc, Command::AddFeature(FeatureKind::Mirror(mirror)))?;
             }
             Line::Slot { plane, start, end, width, kind, depth, radius, flip } => {
@@ -3317,12 +3339,15 @@ impl Line {
                 }
                 run.apply(doc, Command::EditFeature { id, kind: FeatureKind::Pattern(p) })?;
             }
-            Line::EditMirror { feature, keep_original } => {
+            Line::EditMirror { feature, keep_original, features } => {
                 let id = feature_by_name(doc, feature)?;
                 let Some(FeatureKind::Mirror(mut m)) = doc.feature(id).map(|f| f.kind.clone()) else {
                     return Err(format!("{feature} is not a mirror"));
                 };
                 m.keep_original = *keep_original;
+                if let Some(features) = features {
+                    m.sources = mirror_sources(doc, features, *keep_original)?;
+                }
                 run.apply(doc, Command::EditFeature { id, kind: FeatureKind::Mirror(m) })?;
             }
             Line::EditShell { feature, thickness } => {
@@ -3673,7 +3698,10 @@ impl Line {
             Line::Boss(line) => line.describe(),
             Line::Lip(line) => line.describe(),
             Line::SnapHook(line) => line.describe(),
-            Line::Mirror { plane, keep_original } => {
+            Line::Mirror { plane, features, .. } if !features.is_empty() => {
+                ("Mirror".into(), format!("{} in {plane}", features.join(", ")))
+            }
+            Line::Mirror { plane, keep_original, .. } => {
                 ("Mirror".into(), format!("in {plane}{}", if *keep_original { ", keeping the original" } else { "" }))
             }
             Line::Slot { plane, width, depth, start, end, .. } => (
@@ -3790,8 +3818,13 @@ impl Line {
                 format!("Edit {feature}"),
                 format!("{}{count} × {}{}", source_prefix(source), fmt_mm(*step), grid.describe()),
             ),
-            Line::EditMirror { feature, keep_original } => {
-                (format!("Edit {feature}"), if *keep_original { "keep the original" } else { "reflection only" }.into())
+            Line::EditMirror { feature, keep_original, features } => {
+                let what = match features {
+                    Some(features) if !features.is_empty() => features.join(", "),
+                    _ if *keep_original => "keep the original".into(),
+                    _ => "reflection only".into(),
+                };
+                (format!("Edit {feature}"), what)
             }
             Line::EditDraft { feature, angle, pull, .. } => (
                 format!("Edit {feature}"),
@@ -4851,7 +4884,8 @@ fn params_json(doc: &Document, kind: &FeatureKind) -> Value {
             }),
         },
         FeatureKind::Mirror(m) => {
-            json!({ "type": "mirror", "plane": match &m.plane { PlaneRef::Feature { feature } => name(feature.0 as _), _ => plane_ref_label(&m.plane) }, "keep_original": m.keep_original })
+            let features: Vec<_> = m.sources.iter().map(|id| name(id.0 as _)).collect();
+            json!({ "type": "mirror", "plane": match &m.plane { PlaneRef::Feature { feature } => name(feature.0 as _), _ => plane_ref_label(&m.plane) }, "keep_original": m.keep_original, "features": features })
         }
         FeatureKind::BaseFlange(b) => sheet::params_json(kind, &name(u64::from(b.sketch.0))),
         FeatureKind::EdgeFlange(_) => sheet::params_json(kind, ""),
@@ -5525,6 +5559,24 @@ fn chamfer_size(distance: f64, other: Option<f64>) -> String {
         Some(other) => format!("{} × {}", fmt_mm(distance), fmt_mm(other)),
         None => fmt_mm(distance),
     }
+}
+
+fn mirror_sources(
+    doc: &Document,
+    features: &[String],
+    keep_original: bool,
+) -> Result<Vec<soliddraft_model::FeatureId>, String> {
+    if !features.is_empty() && !keep_original {
+        return Err("A mirrored feature is added beside its original, so give keep_original true".into());
+    }
+    let source = |name: &String| {
+        let id = feature_by_name(doc, name)?;
+        if !doc.feature(id).is_some_and(|f| f.kind.to_model().can_mirror_feature()) {
+            return Err(format!("{name} cannot be mirrored: select a boss, cut, hole, chamfer or round"));
+        }
+        Ok(soliddraft_model::FeatureId(id as u32))
+    };
+    features.iter().map(source).collect()
 }
 
 fn pattern_source(doc: &Document, source: Option<&str>) -> Result<Option<soliddraft_model::FeatureId>, String> {

@@ -1,9 +1,6 @@
 //! The reviewed import's visible buttons run the shared command on real Catallax.
 
-use egui_kittest::{
-    Harness,
-    kittest::{NodeT, Queryable},
-};
+use egui_kittest::{Harness, kittest::Queryable};
 use soliddraft_app::{document::Document, import::Preview, state::AppState};
 
 #[path = "support/import_open.rs"]
@@ -73,7 +70,7 @@ fn mcp_refuses_source_substitution_after_preview() {
     let mut doc = Document::new("Import binding", soliddraft_app::startup::kernel());
     let mut book = ProposalBook::default();
     let before = (doc.revision(), doc.undo_depth());
-    let mut token = |doc: &mut Document, book: &mut ProposalBook| {
+    let token = |doc: &mut Document, book: &mut ProposalBook| {
         let preview = call(doc, book, "preview_import", json!({"path":path}));
         assert!(!preview.is_error, "{}", preview.content);
         serde_json::from_str::<Value>(&preview.content).unwrap()["token"].clone()

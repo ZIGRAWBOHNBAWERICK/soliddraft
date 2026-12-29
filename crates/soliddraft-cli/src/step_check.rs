@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::document::{DisplayMesh, Document, PickEntry, Selection};
 use soliddraft_app::geometry_message::refusal;
-use soliddraft_app::import::{Preview, Review, commit_in};
+use soliddraft_app::import::{Preview, commit_in};
 use soliddraft_app::startup::kernel;
 use soliddraft_app::state::AppState;
 use soliddraft_assembly::StepImport;

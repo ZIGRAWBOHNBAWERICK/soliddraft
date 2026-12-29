@@ -36,3 +36,5 @@ mod sheet_tools;
 mod shell;
 #[path = "sweep.rs"]
 mod sweep;
+#[path = "zz_probe.rs"]
+mod zz_probe;

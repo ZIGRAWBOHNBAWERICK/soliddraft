@@ -62,6 +62,12 @@ fn refused(state: &mut AppState, tool: &str, arguments: Value) -> String {
 
 fn import(state: &mut AppState, path: &Path) -> Value {
     let preview = call(state, "preview_import", json!({"path": path}));
+    let zz = std::fs::read(path).unwrap();
+    eprintln!(
+        "ZZ {path:?} {:?} features {} preview {preview}",
+        state.doc.kernel().source_solids(soliddraft_kernel_api::ImportFormat::Step, &zz),
+        state.doc.features.len()
+    );
     call(state, "import_step", json!({"path": path, "preview_token": preview["token"]}))
 }
 

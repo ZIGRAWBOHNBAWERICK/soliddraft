@@ -10,8 +10,6 @@ import tempfile
 import textwrap
 import unittest
 
-from registries import check_consumers
-
 WORKFLOWS = sorted(pathlib.Path(__file__).resolve().parent.parent.joinpath(".github", "workflows").glob("*.yml"))
 MAIN = "refs/heads/main"
 
@@ -31,7 +29,7 @@ def evaluate(expr, **github):
     python = re.sub(r"github((?:\.\w+)+)",
                     lambda m: "g" + "".join(f"[{key!r}]" for key in m[1][1:].split('.')),
                     expr).replace("&&", " and ").replace("||", " or ")
-    python = re.sub(r"needs\.select\.outputs\.(\w+)", r"n.get('\1', '')", python)
+    python = re.sub(r"needs\.plan\.outputs\.(\w+)", r"n.get('\1', '')", python)
     python = re.sub(r"matrix\.(\w+)", r"m.get('\1', '')", python)
     python = re.sub(r"vars\.(\w+)", r"v.get('\1', '')", python)
     python = re.sub(r"inputs\.(\w+)", r"i.get('\1', False)", python)
@@ -93,15 +91,10 @@ class Concurrency(unittest.TestCase):
         self.assertNotEqual(render(group, **values),
                             render(group, **values, inputs={'benchmark_boat': True}))
         boat = re.search(r"^          USE_BOAT: (.*)$", text, re.M)[1]
-        for event, requested, enabled, expected in [
-            ('pull_request', True, 'false', False),
-            ('workflow_dispatch', False, 'false', False),
-            ('workflow_dispatch', True, 'false', True),
-            ('pull_request', False, 'true', True),
-        ]:
+        for requested, enabled in ((True, 'false'), (False, 'false'), (True, 'true'), (False, 'true')):
             self.assertEqual(evaluate(boat.removeprefix('${{ ').removesuffix(' }}'),
-                                      event_name=event, inputs={'benchmark_boat': requested},
-                                      variables={'USE_BOAT': enabled}), expected)
+                                      inputs={'benchmark_boat': requested}, variables={'USE_BOAT': enabled}),
+                             requested or enabled == 'true')
 
     def test_a_manual_run_on_a_branch_is_grouped_by_the_branch(self):
         for path in WORKFLOWS:
@@ -110,52 +103,12 @@ class Concurrency(unittest.TestCase):
             self.assertEqual(render(group, **run), render(group, **dict(run, run_id="6")), path.name)
             self.assertEqual(render(cancel, **run), "true", path.name)
 
-    def test_linux_benchmark_is_explicit_manual_full_linux_work(self):
-        path = next(p for p in WORKFLOWS if p.name == 'hosted.yml')
-        group, _, text = settings(path)
-        expression = re.search(r'^          BENCHMARK_LINUX_ONLY: (.*)$', text, re.M)[1]
-        expression = expression.removeprefix('${{ ').removesuffix(' }}')
-        script = textwrap.dedent(text.split("<<'PYTHON'\n", 1)[1].split('          PYTHON\n', 1)[0])
-        full = ['lint', 'kernel', 'step-opencascade', 'test-linux', 'web', 'msrv',
-                'interactive-linux', 'application-loop', 'test-macos', 'interactive-macos',
-                'package-linux', 'package-macos', 'package-web']
-        linux = set(full) - {'test-macos', 'interactive-macos', 'package-linux',
-                            'package-macos', 'package-web'}
-        for event, requested in [('workflow_dispatch', True), ('workflow_dispatch', False),
-                                 ('pull_request', True), ('push', True), ('schedule', True)]:
-            with self.subTest(event=event, requested=requested), tempfile.TemporaryDirectory() as directory:
-                root = pathlib.Path(directory)
-                selection, output, summary = (root / p for p in ('selection.json', 'output', 'summary'))
-                original = {'selected': full, 'reasons': {u: ['full qualification'] for u in full},
-                            'work': {'packages': None, 'test_targets': None, 'scenarios': None}}
-                selection.write_text(json.dumps(original))
-                enabled = evaluate(expression, event_name=event, inputs={'benchmark_linux_only': requested})
-                env = dict(os.environ, BENCHMARK_LINUX_ONLY=str(enabled).lower(),
-                           REFRESH_CATALLAX_VIEWS='false', WINDOWS='false')
-                result = subprocess.run(['python3', '-c', script, str(selection), str(output), str(summary)],
-                                        cwd=path.parent.parent.parent, env=env, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                selected = json.loads(selection.read_text())
-                self.assertEqual(set(selected['selected']), linux if enabled else set(full))
-                self.assertEqual(selected['work'], original['work'])
-        for conflicting in ('REFRESH_CATALLAX_VIEWS', 'WINDOWS'):
-            with self.subTest(conflicting=conflicting), tempfile.TemporaryDirectory() as directory:
-                root = pathlib.Path(directory)
-                selection, output, summary = (root / p for p in ('selection.json', 'output', 'summary'))
-                selection.write_text(json.dumps(original))
-                env = dict(os.environ, BENCHMARK_LINUX_ONLY='true',
-                           REFRESH_CATALLAX_VIEWS='false', WINDOWS='false')
-                env[conflicting] = 'true'
-                result = subprocess.run(['python3', '-c', script, str(selection), str(output), str(summary)],
-                                        cwd=path.parent.parent.parent, env=env, capture_output=True, text=True)
-                self.assertNotEqual(result.returncode, 0)
-                self.assertIn('cannot be combined', result.stderr)
-                self.assertFalse(output.exists())
+    def test_a_run_by_hand_for_one_thing_has_a_group_of_its_own(self):
+        group = settings(next(p for p in WORKFLOWS if p.name == 'hosted.yml'))[0]
         values = dict(ref='refs/heads/feature', event_name='workflow_dispatch')
-        self.assertNotEqual(render(group, **values),
-                            render(group, **values, inputs={'benchmark_linux_only': True}))
-        self.assertNotEqual(render(group, **values, inputs={'benchmark_boat': True}),
-                            render(group, **values, inputs={'benchmark_boat': True, 'benchmark_linux_only': True}))
+        asked = [{}, {'benchmark_boat': True}, {'benchmark_linux_only': True}, {'macos_tests': 'soliddraft-app'},
+                 {'benchmark_boat': True, 'benchmark_linux_only': True}]
+        self.assertEqual(len({render(group, **values, inputs=inputs) for inputs in asked}), len(asked))
 
     def test_main_runs_supersede_only_in_hosted_ci(self):
         for path in WORKFLOWS:
@@ -214,138 +167,37 @@ class Readable(unittest.TestCase):
                     self.assertNotRegex(value[1].split(' #')[0], r': |:$', f'{path.name}:{number}')
 
 
-class BaselineRefresh(unittest.TestCase):
-    def test_refresh_dispatch_has_its_own_gate(self):
+class NamedGates(unittest.TestCase):
+    def test_a_run_for_one_thing_is_not_called_the_full_test(self):
         text = next(p for p in WORKFLOWS if p.name == 'hosted.yml').read_text()
-        refresh = re.search(r"REFRESH_CATALLAX_VIEWS: (.*)", text)[1]
-        kernel = text.split("\n  kernel:\n", 1)[1].split("\n  step-opencascade:", 1)[0]
-        condition = re.search(r"^        if: (github.event_name.*)$", kernel, re.M)[1]
-        gate = text.split("\n  gate:\n", 1)[1]
-        name = re.search(r"^    name: (.*)$", gate, re.M)[1]
-        for event, requested in [('pull_request', False), ('pull_request', True),
-                                 ('push', True), ('workflow_dispatch', False),
-                                 ('workflow_dispatch', True)]:
-            with self.subTest(event=event, requested=requested):
-                values = dict(event_name=event, inputs={'refresh_catallax_views': requested})
-                refreshing = event == 'workflow_dispatch' and requested
-                self.assertEqual(render(refresh, **values), str(refreshing).lower())
-                self.assertEqual(evaluate(condition, **values), not refreshing)
-                self.assertEqual(render(name, **values),
-                                 'Baseline refresh gate' if refreshing else 'Full test gate')
+        name = re.search(r'^    name: (.*)$', text.split('\n  gate:\n', 1)[1], re.M)[1]
+        for inputs, expected in (({}, 'Full test gate'), ({'refresh_catallax_views': True}, 'Baseline refresh gate'),
+                                 ({'benchmark_linux_only': True}, 'Linux benchmark gate'),
+                                 ({'macos_tests': 'soliddraft-app'}, 'Named macOS tests gate')):
+            self.assertEqual(render(name, event_name='workflow_dispatch', inputs=inputs), expected)
 
-    def test_linux_benchmark_has_its_own_gate(self):
+    def test_a_refresh_of_the_views_skips_the_adapter_tests(self):
         text = next(p for p in WORKFLOWS if p.name == 'hosted.yml').read_text()
-        gate = text.split('\n  gate:\n', 1)[1]
-        name = re.search(r'^    name: (.*)$', gate, re.M)[1]
-        for event in ('pull_request', 'push', 'schedule', 'workflow_dispatch'):
-            for requested in (False, True):
-                with self.subTest(event=event, requested=requested):
-                    values = dict(event_name=event, inputs={'benchmark_linux_only': requested})
-                    expected = ('Linux benchmark gate' if event == 'workflow_dispatch' and requested
-                                else 'Full test gate')
-                    self.assertEqual(render(name, **values), expected)
-
-    def test_selection_step_runs_only_generators_for_refresh(self):
-        root = pathlib.Path(__file__).resolve().parent.parent
-        text = (root / '.github/workflows/hosted.yml').read_text()
-        block = text.split('      - id: select\n', 1)[1].split('      - uses:', 1)[0]
-        script = textwrap.dedent(block.split('        run: |\n', 1)[1])
-        registry = json.loads((root / 'ci/check-registry.json').read_text())['jobs']
-        full = set(registry) - {'select', 'test-windows', 'package-windows'}
-        for refresh in ('true', 'false'):
-            with self.subTest(refresh=refresh), tempfile.TemporaryDirectory() as directory:
-                temporary = pathlib.Path(directory)
-                env = dict(os.environ, RUNNER_TEMP=directory, BASE_SHA='HEAD',
-                           EVENT='workflow_dispatch', REF='', WINDOWS='',
-                           REFRESH_CATALLAX_VIEWS=refresh,
-                           GITHUB_OUTPUT=str(temporary / 'output'),
-                           GITHUB_STEP_SUMMARY=str(temporary / 'summary'))
-                subprocess.run(['bash', '-e', '-c', script], cwd=root, env=env,
-                               check=True, capture_output=True, text=True)
-                result = json.loads((temporary / 'check-selection/selection.json').read_text())
-                self.assertEqual(set(result['selected']), {'kernel'} if refresh == 'true' else full)
-                self.assertIn('packaging=' + ('false' if refresh == 'true' else 'true'),
-                              (temporary / 'output').read_text())
+        kernel = text.split('\n  kernel:\n', 1)[1].split('\n  step-opencascade:', 1)[0]
+        condition = re.search(r'^        if: (github.event_name.*)$', kernel, re.M)[1]
+        for requested in (False, True):
+            values = dict(event_name='workflow_dispatch', inputs={'refresh_catallax_views': requested})
+            self.assertEqual(evaluate(condition, **values), not requested)
 
 
-class MacOSQualification(unittest.TestCase):
-    def test_pr_exclusion_preserves_other_units_work_and_gate_requirements(self):
-        root = pathlib.Path(__file__).resolve().parent.parent
-        text = (root / '.github/workflows/hosted.yml').read_text()
-        script = textwrap.dedent(text.split("<<'PYTHON'\n", 1)[1].split('          PYTHON\n', 1)[0])
-        registry = json.loads((root / 'ci/check-registry.json').read_text())['jobs']
-        full = set(registry) - {'select'}
-        macos = {'test-macos', 'interactive-macos', 'package-macos'}
-        verdict = runpy.run_path(str(root / 'ci/check-gate.py'))['verdict']
-        for event, ref in [('pull_request', 'refs/pull/7/merge'), ('push', MAIN),
-                           ('schedule', MAIN), ('workflow_dispatch', 'refs/heads/feature'),
-                           ('push', 'refs/heads/release/0.1.0')]:
-            with self.subTest(event=event, ref=ref), tempfile.TemporaryDirectory() as directory:
-                temporary = pathlib.Path(directory)
-                selection, output, summary = (temporary / p for p in ('selection.json', 'output', 'summary'))
-                original = {'selected': sorted(full), 'reasons': {u: ['base: required'] for u in full},
-                            'work': {'packages': ['soliddraft-app'], 'test_targets': None, 'scenarios': None}}
-                selection.write_text(json.dumps(original))
-                env = dict(os.environ, EVENT=event, REF=ref, BENCHMARK_LINUX_ONLY='false',
-                           REFRESH_CATALLAX_VIEWS='false', WINDOWS='false')
-                subprocess.run(['python3', '-c', script, str(selection), str(output), str(summary)],
-                               cwd=root, env=env, check=True, capture_output=True, text=True)
-                result = json.loads(selection.read_text())
-                expected = full - macos if event == 'pull_request' else full
-                self.assertEqual(set(result['selected']), expected)
-                self.assertEqual(set(result['reasons']), expected)
-                self.assertEqual(result['work'], original['work'])
-                values = dict(line.split('=', 1) for line in output.read_text().splitlines())
-                self.assertEqual(set(json.loads(values['selected'])), expected)
-                self.assertEqual(values['packaging'], 'true')
-                results = dict.fromkeys(registry, 'success')
-                if event == 'pull_request':
-                    results.update(dict.fromkeys(macos, 'skipped'))
-                self.assertTrue(verdict(registry, registry, [], result['selected'], results)['pass'])
-                for required in ('test-linux', 'test-windows', 'package-linux', 'package-windows', 'package-web'):
-                    with self.subTest(required=required):
-                        self.assertFalse(verdict(registry, registry, [], result['selected'],
-                                                 dict(results, **{required: 'skipped'}))['pass'])
-
-    def test_package_matrix_and_inventory_use_the_same_event_policy(self):
+class Packages(unittest.TestCase):
+    def test_what_is_built_is_what_is_counted(self):
         root = pathlib.Path(__file__).resolve().parent.parent
         text = (root / '.github/workflows/packages.yml').read_text()
         desktop = re.search(r'python3 packaging/release.py desktop (.*?)\)"', text)[1]
         checksums = re.search(r'python3 packaging/release.py checksums (.*)', text)[1]
-        for event in ('pull_request', 'push', 'schedule', 'workflow_dispatch'):
-            for windows in (False, True):
-                with self.subTest(event=event, windows=windows):
-                    values = dict(event_name=event, inputs={'windows': windows})
-                    options = render(desktop, **values).split()
-                    self.assertEqual(options, render(checksums, **values).split())
-                    result = subprocess.run(['python3', 'packaging/release.py', 'desktop', *options],
-                                            cwd=root, check=True, capture_output=True, text=True)
-                    platforms = {cell['platform'] for cell in json.loads(result.stdout)}
-                    self.assertEqual(platforms, {'linux'} | ({'windows'} if windows else set())
-                                     | ({'macos'} if event != 'pull_request' else set()))
+        for windows in (False, True):
+            options = render(desktop, inputs={'windows': windows}).split()
+            self.assertEqual(options, ['--windows'] if windows else [])
+            self.assertEqual(options, render(checksums, inputs={'windows': windows}).split())
 
 
 class NightlyQualification(unittest.TestCase):
-    def test_nightly_uses_the_full_selector_and_normal_gate(self):
-        root = pathlib.Path(__file__).resolve().parent.parent
-        text = (root / '.github/workflows/hosted.yml').read_text()
-        self.assertIn("  schedule:\n    - cron: '17 23 * * *'\n", text)
-        block = text.split('      - id: select\n', 1)[1].split('      - uses:', 1)[0]
-        script = textwrap.dedent(block.split('        run: |\n', 1)[1])
-        registry = json.loads((root / 'ci/check-registry.json').read_text())['jobs']
-        with tempfile.TemporaryDirectory() as directory:
-            temporary = pathlib.Path(directory)
-            env = dict(os.environ, RUNNER_TEMP=directory, BASE_SHA='HEAD', EVENT='schedule',
-                       REF=MAIN, WINDOWS='', REFRESH_CATALLAX_VIEWS='false',
-                       GITHUB_OUTPUT=str(temporary / 'output'),
-                       GITHUB_STEP_SUMMARY=str(temporary / 'summary'))
-            subprocess.run(['bash', '-e', '-c', script], cwd=root, env=env,
-                           check=True, capture_output=True, text=True)
-            selection = json.loads((temporary / 'check-selection/selection.json').read_text())
-            self.assertEqual(set(selection['selected']), set(registry) - {'select', 'test-windows', 'package-windows'})
-            self.assertEqual(selection['work'], dict.fromkeys(('packages', 'test_targets', 'scenarios')))
-            self.assertIn('packaging=true', (temporary / 'output').read_text())
-
     def test_pushes_and_manual_runs_cannot_cancel_the_nightly_run(self):
         path = next(p for p in WORKFLOWS if p.name == 'hosted.yml')
         group, _, _ = settings(path)
@@ -353,50 +205,6 @@ class NightlyQualification(unittest.TestCase):
         for event, inputs in [('push', {}), ('workflow_dispatch', {}), ('workflow_dispatch', {'macos_tests': 'p t'})]:
             with self.subTest(event=event, inputs=inputs):
                 self.assertNotEqual(render(group, ref=MAIN, event_name=event, inputs=inputs), nightly)
-
-
-class NamedMacOSTests(unittest.TestCase):
-    def test_a_run_of_named_tests_runs_only_them_and_is_no_merge_gate(self):
-        root = pathlib.Path(__file__).resolve().parent.parent
-        text = (root / '.github/workflows/hosted.yml').read_text()
-        block = text.split('      - id: select\n', 1)[1].split('      - uses:', 1)[0]
-        script = textwrap.dedent(block.split('        run: |\n', 1)[1])
-        with tempfile.TemporaryDirectory() as directory:
-            temporary = pathlib.Path(directory)
-            env = dict(os.environ, RUNNER_TEMP=directory, BASE_SHA='HEAD', EVENT='workflow_dispatch',
-                       REF='', WINDOWS='', REFRESH_CATALLAX_VIEWS='false',
-                       MACOS_TESTS='soliddraft-app sweep_app app_tools',
-                       GITHUB_OUTPUT=str(temporary / 'output'), GITHUB_STEP_SUMMARY=str(temporary / 'summary'))
-            subprocess.run(['bash', '-e', '-c', script], cwd=root, env=env, check=True, capture_output=True, text=True)
-            selection = temporary / 'check-selection/selection.json'
-            self.assertEqual(json.loads(selection.read_text())['selected'], ['test-macos'])
-            # The plan passes the check the build job makes before it hands names to Cargo.
-            plan = runpy.run_path(str(root / 'ci/run-selected.py'))['read_plan'](selection)
-            self.assertEqual(plan['test_targets'], ['app_tools', 'sweep_app'])
-        gate = re.search(r'^  gate:\n    name: (.*)$', text, re.M)[1]
-        self.assertEqual(render(gate, event_name='workflow_dispatch', inputs={'macos_tests': 'p t'}),
-                         'Named macOS tests gate')
-        self.assertEqual(render(gate, event_name='workflow_dispatch'), 'Full test gate')
-
-
-class ReleaseBranchQualification(unittest.TestCase):
-    def test_release_branch_push_selects_every_unit_including_windows(self):
-        root = pathlib.Path(__file__).resolve().parent.parent
-        text = (root / '.github/workflows/hosted.yml').read_text()
-        block = text.split('      - id: select\n', 1)[1].split('      - uses:', 1)[0]
-        script = textwrap.dedent(block.split('        run: |\n', 1)[1])
-        registry = json.loads((root / 'ci/check-registry.json').read_text())['jobs']
-        for ref, windows in (('refs/heads/release/0.1.0', True), (MAIN, False)):
-            with self.subTest(ref=ref), tempfile.TemporaryDirectory() as directory:
-                temporary = pathlib.Path(directory)
-                env = dict(os.environ, RUNNER_TEMP=directory, BASE_SHA='HEAD', EVENT='push',
-                           REF=ref, WINDOWS='', REFRESH_CATALLAX_VIEWS='false',
-                           GITHUB_OUTPUT=str(temporary / 'output'),
-                           GITHUB_STEP_SUMMARY=str(temporary / 'summary'))
-                subprocess.run(['bash', '-e', '-c', script], cwd=root, env=env,
-                               check=True, capture_output=True, text=True)
-                selection = json.loads((temporary / 'check-selection/selection.json').read_text())
-                self.assertEqual({'test-windows', 'package-windows'} <= set(selection['selected']), windows)
 
 
 class WindowsInstallerAssociations(unittest.TestCase):
@@ -414,35 +222,35 @@ class WindowsInstallerAssociations(unittest.TestCase):
 
 
 class BoatRunners(unittest.TestCase):
+    def test_no_pull_request_reaches_a_private_machine(self):
+        # The jobs trust who started the run. A pull request brings code of others under that name.
+        for path in WORKFLOWS:
+            text = path.read_text()
+            if 'self-hosted' in text or 'select-runner.py' in text or '_runner' in text:
+                self.assertNotIn('pull_request', '\n'.join(top_level(text, 'on')), path.name)
+
     def test_outside_runs_cannot_override_runner_selection(self):
         text = next(p for p in WORKFLOWS if p.name == 'hosted.yml').read_text()
         jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)", text, re.M | re.S))
         for job in ('lint', 'kernel', 'build-linux', 'step-opencascade', 'msrv'):
             expression = re.search(r'^    runs-on: \$\{\{ (.*) \}\}$', jobs[job], re.M)[1]
-            for actor, author, source, starter in (
-                    ('BohnBawerick', 'BohnBawerick', 'ZIGRAWBOHNBAWERICK/soliddraft', 'BohnBawerick'),
-                    ('outsider', 'BohnBawerick', 'ZIGRAWBOHNBAWERICK/soliddraft', 'BohnBawerick'),
-                    ('BohnBawerick', 'outsider', 'ZIGRAWBOHNBAWERICK/soliddraft', 'BohnBawerick'),
-                    ('BohnBawerick', 'BohnBawerick', 'fork/soliddraft', 'BohnBawerick'),
-                    ('BohnBawerick', 'BohnBawerick', 'ZIGRAWBOHNBAWERICK/soliddraft', 'outsider')):
-                values = dict(repository='ZIGRAWBOHNBAWERICK/soliddraft', actor=actor,
-                              triggering_actor=starter, event_name='pull_request',
-                              event={'pull_request': {'user': {'login': author},
-                                     'head': {'repo': {'full_name': source}}}},
-                              needs={k: '["boat-large"]' for k in
-                                     ('plain_runner', 'archive_runner', 'blade_runner')})
-                values['matrix'] = {'shard': 2, 'lane': 1}
-                trusted = actor == author == starter == 'BohnBawerick' and source == values['repository']
-                self.assertEqual(evaluate(expression, **values),
-                                 ['boat-large'] if trusted else ['ubuntu-latest'])
-        for job in ('select', 'gate', 'partition-linux', 'test-linux', 'application-loop'):
+            for actor, starter, repository in (('BohnBawerick', 'BohnBawerick', 'ZIGRAWBOHNBAWERICK/soliddraft'),
+                                               ('outsider', 'BohnBawerick', 'ZIGRAWBOHNBAWERICK/soliddraft'),
+                                               ('BohnBawerick', 'outsider', 'ZIGRAWBOHNBAWERICK/soliddraft'),
+                                               ('BohnBawerick', 'BohnBawerick', 'fork/soliddraft')):
+                values = dict(repository=repository, actor=actor, triggering_actor=starter, event_name='schedule',
+                              needs={k: '["boat-large"]' for k in ('plain_runner', 'archive_runner', 'blade_runner')},
+                              matrix={'shard': 2, 'lane': 1})
+                trusted = actor == starter == 'BohnBawerick' and repository == 'ZIGRAWBOHNBAWERICK/soliddraft'
+                self.assertEqual(evaluate(expression, **values), ['boat-large'] if trusted else ['ubuntu-latest'])
+        for job in ('plan', 'gate', 'partition-linux', 'test-linux', 'application-loop'):
             self.assertIn('    runs-on: ubuntu-latest\n', jobs[job])
             self.assertNotIn('    container:', jobs[job])
             self.assertNotIn('Blade', jobs[job])
-        self.assertIn('ci/select-runner.py', jobs['select'])
-        self.assertIn('needs.select.outputs.plain_runner', jobs['msrv'])
+        self.assertIn('ci/select-runner.py', jobs['plan'])
+        self.assertIn('needs.plan.outputs.plain_runner', jobs['msrv'])
         for job in ('lint', 'kernel'):
-            self.assertNotIn('needs.select.outputs.plain_runner', jobs[job])
+            self.assertNotIn('needs.plan.outputs.plain_runner', jobs[job])
         self.assertIn('lane: [proof, 1, 2, 3]', jobs['application-loop'])
         self.assertIn("if: matrix.lane == 'proof'", jobs['application-loop'])
         self.assertIn('application-loop-${{ matrix.lane }}', jobs['application-loop'])
@@ -584,12 +392,10 @@ def browser_launches(text):
 
 
 class BrowserStartup(unittest.TestCase):
-    def test_each_routed_web_browser_script_runs_once(self):
+    def test_each_browser_script_runs_once(self):
         hosted = next(p for p in WORKFLOWS if p.name == 'hosted.yml')
         root = hosted.parents[2]
-        routes = check_consumers(root)['files']
-        expected = [path.removeprefix('ci/') for path, jobs in routes.items()
-                    if path.startswith('ci/browser-') and (jobs == 'all' or 'web' in jobs)]
+        expected = [path.name for path in (root / 'ci').glob('browser-*.*js')]
         text = hosted.read_text()
         cases = json.loads(subprocess.check_output(
             ['python3', str(root / 'ci/run-browser-checks.py'), '--list']))

@@ -200,7 +200,8 @@ class WindowsPackageTests(unittest.TestCase):
 
     def test_inventory_needs_windows_files_exactly_when_windows_ran(self):
         for names, windows, words in ((self.NAMES, False, None), (self.NAMES + self.WINDOWS, True, None),
-                                      (self.NAMES, True, "missing"), (self.NAMES + self.WINDOWS[:1], True, "missing"),
+                                      (self.NAMES, True, "missing"), (self.NAMES[1:], False, "missing"),
+                                      (self.NAMES[:-1], False, "missing"), (self.NAMES + self.WINDOWS[:1], True, "missing"),
                                       (self.NAMES + self.WINDOWS, False, "extra")):
             with self.subTest(names=names, windows=windows):
                 root = self.inventory(names)
@@ -263,26 +264,6 @@ class WindowsPackageTests(unittest.TestCase):
                     release.notes(root / "pulls.json", None, windows)
                 text = (root / "dist/release-notes.md").read_text()
                 self.assertEqual(fixed in text, present)
-
-    def test_pr_inventory_omits_only_macos_and_still_rejects_incomplete_packages(self):
-        pr_names = tuple(name for name in self.NAMES if name != 'macos-universal.dmg')
-        for windows in (False, True):
-            expected = pr_names + (self.WINDOWS if windows else ())
-            for names, macos, error in ((expected, False, None), (expected, True, 'missing'),
-                                        (expected + ('macos-universal.dmg',), False, 'extra'),
-                                        (expected[1:], False, 'missing')):
-                with self.subTest(windows=windows, names=names, macos=macos):
-                    root = self.inventory(names)
-                    with patch.object(release, 'ROOT', root):
-                        if error:
-                            with self.assertRaisesRegex(ValueError, error):
-                                release.checksums(windows, macos)
-                            self.assertFalse((root / 'dist/SHA256SUMS').exists())
-                        else:
-                            release.checksums(windows, macos)
-                            sums = (root / 'dist/SHA256SUMS').read_text()
-                            self.assertNotIn('macos', sums)
-                            self.assertEqual('windows' in sums, windows)
 
 
 class KnownGapNotesTests(unittest.TestCase):

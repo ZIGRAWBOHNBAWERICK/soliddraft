@@ -646,10 +646,10 @@ impl Approximate {
                 adjacency.entry(trim.edge).or_default().push(id);
             }
             let (_, normal) =
-                convert::outward_plane(&face.surface, face.sense).map_err(|e| crate::query_error("face_plane", e))?;
+                convert::outward_plane(&face.surface, face.sense, tolerance).map_err(|e| crate::query_error("face_plane", e))?;
             faces.push(FaceInfo {
                 id,
-                surface: convert::surface_kind(&face.surface),
+                surface: convert::surface_kind(&face.surface, tolerance),
                 accuracy: FaceAccuracy::Approximate { tolerance_mm: tolerance },
                 area,
                 centroid,

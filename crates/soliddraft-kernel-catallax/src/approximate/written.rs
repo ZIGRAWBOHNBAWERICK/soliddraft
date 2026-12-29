@@ -8,6 +8,8 @@ use catallax_import::geometry_source::{Curve, EntityId, Geometry, ParsedStep, Su
 use catallax_numbers::Decider;
 use soliddraft_kernel_api::{CurveKind, SurfaceKind, Vec3};
 
+use crate::convert;
+
 /// What a surface is, and which way a flat one faces.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Stated {
@@ -26,12 +28,20 @@ const OTHER: Stated = Stated::Curved(SurfaceKind::Other);
 /// Directions and places this close, for lengths of one, are the same.
 const SAME: f64 = 1e-12;
 
-/// What the surface `entity` is.
-pub(super) fn surface(source: &ParsedStep, entity: EntityId, dec: &mut Decider) -> Stated {
-    read(source, entity, dec).unwrap_or(OTHER)
+/// What the surface `entity` is. A spline sheet flat within `within`, in the file's own unit, is
+/// a plane.
+pub(super) fn surface(source: &ParsedStep, entity: EntityId, within: f64, dec: &mut Decider) -> Stated {
+    read(source, entity, within, dec).unwrap_or(OTHER)
 }
 
-fn read(source: &ParsedStep, entity: EntityId, dec: &mut Decider) -> Option<Stated> {
+/// Millimetres in a length unit of the file: the most that any of its contexts says, so that a
+/// distance in millimetres is never more in the file's unit than it is where a surface stands.
+pub(super) fn unit_mm(source: &ParsedStep, dec: &mut Decider) -> Option<f64> {
+    let units = source.entities().filter_map(|id| source.context_units(id, dec).ok()?.length_mm);
+    units.map(|mm| mm.to_f64_nearest()).max_by(f64::total_cmp)
+}
+
+fn read(source: &ParsedStep, entity: EntityId, within: f64, dec: &mut Decider) -> Option<Stated> {
     let Geometry::Surface(surface) = source.geometry(entity, dec).ok()? else { return None };
     Some(Stated::Curved(match surface {
         Surface::Plane(at) => return Some(Stated::Plane(axis(source, at, dec))),
@@ -46,12 +56,19 @@ fn read(source: &ParsedStep, entity: EntityId, dec: &mut Decider) -> Option<Stat
             return turned(source, curve, (on, along), dec);
         }
         // A trimmed surface is the surface it trims.
-        Surface::RectangularTrim(basis, ..) | Surface::CurveBounded(basis, ..) => return read(source, basis, dec),
+        Surface::RectangularTrim(basis, ..) | Surface::CurveBounded(basis, ..) => return read(source, basis, within, dec),
         Surface::Cylinder(..) => SurfaceKind::Cylinder,
         Surface::Cone(..) => SurfaceKind::Cone,
         Surface::Sphere(..) => SurfaceKind::Sphere,
         Surface::Torus(..) => SurfaceKind::Torus,
-        Surface::BSpline(..) => SurfaceKind::Spline,
+        Surface::BSpline(spline) => {
+            let net: Option<Vec<Vec<Vec3>>> =
+                spline.controls.iter().map(|row| row.iter().map(|at| point(source, *at, dec)).collect()).collect();
+            match net.and_then(|net| convert::level(&net, within)) {
+                Some((_, normal)) => return Some(Stated::Plane(Some(normal))),
+                None => SurfaceKind::Spline,
+            }
+        }
         Surface::Replica(..) | Surface::Offset(..) | Surface::RectangularComposite(..) => SurfaceKind::Other,
     }))
 }
@@ -208,7 +225,7 @@ mod tests {
             #67=SURFACE_OF_REVOLUTION('',#43,#3);\nENDSEC;\nEND-ISO-10303-21;\n";
         let mut dec = Decider::default();
         let source = ParsedStep::read(text.as_bytes(), &mut dec).unwrap();
-        let mut kind = |entity| surface(&source, entity, &mut dec);
+        let mut kind = |entity| surface(&source, entity, 0.0, &mut dec);
         let Stated::Turned(along) = kind(61) else { panic!("a line square to the axis makes a plane") };
         assert!(along.distance(Vec3::new(0.0, 0.6, 0.8)) < SAME);
         assert_eq!(kind(62), Stated::Curved(SurfaceKind::Cylinder));
@@ -217,5 +234,36 @@ mod tests {
         assert_eq!(kind(65), Stated::Curved(SurfaceKind::Sphere));
         assert_eq!(kind(66), Stated::Curved(SurfaceKind::Torus));
         assert_eq!(kind(67), OTHER, "the circle's plane passes the axis by");
+    }
+
+    /// Sheets of degree one and two on a tilted plane, one bulging by 0.001, and each of them
+    /// trimmed as writers do.
+    #[test]
+    fn a_flat_spline_sheet_is_the_plane_it_lies_in() {
+        let text = "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\n\
+            FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n\
+            #1=CARTESIAN_POINT('',(3.,4.,5.));\n#2=CARTESIAN_POINT('',(3.,5.2,6.6));\n\
+            #3=CARTESIAN_POINT('',(7.,4.,5.));\n#4=CARTESIAN_POINT('',(7.,5.2,6.6));\n\
+            #5=CARTESIAN_POINT('',(5.,4.,5.));\n#6=CARTESIAN_POINT('',(5.,5.2,6.6));\n\
+            #7=CARTESIAN_POINT('',(5.,3.9992,5.0006));\n\
+            #11=B_SPLINE_SURFACE_WITH_KNOTS('',1,1,((#1,#2),(#3,#4)),.PLANE_SURF.,.F.,.F.,.F.,(2,2),(2,2),\
+            (0.,1.),(0.,1.),.UNSPECIFIED.);\n\
+            #12=B_SPLINE_SURFACE_WITH_KNOTS('',2,1,((#1,#2),(#5,#6),(#3,#4)),.UNSPECIFIED.,.F.,.F.,.F.,(3,3),(2,2),\
+            (0.,1.),(0.,1.),.UNSPECIFIED.);\n\
+            #13=B_SPLINE_SURFACE_WITH_KNOTS('',2,1,((#1,#2),(#7,#6),(#3,#4)),.UNSPECIFIED.,.F.,.F.,.F.,(3,3),(2,2),\
+            (0.,1.),(0.,1.),.UNSPECIFIED.);\n\
+            #21=RECTANGULAR_TRIMMED_SURFACE('',#11,0.,1.,0.,1.,.T.,.T.);\nENDSEC;\nEND-ISO-10303-21;\n";
+        let mut dec = Decider::default();
+        let source = ParsedStep::read(text.as_bytes(), &mut dec).unwrap();
+        let mut kind = |entity, within| surface(&source, entity, within, &mut dec);
+        // u runs along x and v up the slope, so the normal of the two leans back.
+        let up = Vec3::new(0.0, -0.8, 0.6);
+        for flat in [11, 12, 21] {
+            let Stated::Plane(Some(normal)) = kind(flat, 0.0) else { panic!("#{flat} is flat") };
+            assert!(normal.distance(up) < SAME, "#{flat}: {normal:?}");
+        }
+        assert_eq!(kind(13, 0.0), Stated::Curved(SurfaceKind::Spline), "it bulges by 0.001");
+        assert_eq!(kind(13, 1e-4), Stated::Curved(SurfaceKind::Spline));
+        assert!(matches!(kind(13, 1e-3), Stated::Plane(Some(_))), "flat as near as the file says");
     }
 }

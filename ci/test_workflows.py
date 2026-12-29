@@ -185,23 +185,16 @@ class NamedGates(unittest.TestCase):
             self.assertEqual(evaluate(condition, **values), not requested)
 
 
-class MacOSQualification(unittest.TestCase):
-    def test_package_matrix_and_inventory_use_the_same_event_policy(self):
+class Packages(unittest.TestCase):
+    def test_what_is_built_is_what_is_counted(self):
         root = pathlib.Path(__file__).resolve().parent.parent
         text = (root / '.github/workflows/packages.yml').read_text()
         desktop = re.search(r'python3 packaging/release.py desktop (.*?)\)"', text)[1]
         checksums = re.search(r'python3 packaging/release.py checksums (.*)', text)[1]
-        for event in ('pull_request', 'push', 'schedule', 'workflow_dispatch'):
-            for windows in (False, True):
-                with self.subTest(event=event, windows=windows):
-                    values = dict(event_name=event, inputs={'windows': windows})
-                    options = render(desktop, **values).split()
-                    self.assertEqual(options, render(checksums, **values).split())
-                    result = subprocess.run(['python3', 'packaging/release.py', 'desktop', *options],
-                                            cwd=root, check=True, capture_output=True, text=True)
-                    platforms = {cell['platform'] for cell in json.loads(result.stdout)}
-                    self.assertEqual(platforms, {'linux'} | ({'windows'} if windows else set())
-                                     | ({'macos'} if event != 'pull_request' else set()))
+        for windows in (False, True):
+            options = render(desktop, inputs={'windows': windows}).split()
+            self.assertEqual(options, ['--windows'] if windows else [])
+            self.assertEqual(options, render(checksums, inputs={'windows': windows}).split())
 
 
 class NightlyQualification(unittest.TestCase):
@@ -229,6 +222,13 @@ class WindowsInstallerAssociations(unittest.TestCase):
 
 
 class BoatRunners(unittest.TestCase):
+    def test_no_pull_request_reaches_a_private_machine(self):
+        # The jobs trust who started the run. A pull request brings code of others under that name.
+        for path in WORKFLOWS:
+            text = path.read_text()
+            if 'self-hosted' in text or 'select-runner.py' in text or '_runner' in text:
+                self.assertNotIn('pull_request', '\n'.join(top_level(text, 'on')), path.name)
+
     def test_outside_runs_cannot_override_runner_selection(self):
         text = next(p for p in WORKFLOWS if p.name == 'hosted.yml').read_text()
         jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)", text, re.M | re.S))

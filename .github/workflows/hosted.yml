@@ -816,7 +816,7 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Paid hosted minutes: release branches and a a manual run with windows_catch_up run this job.
+  # Paid hosted minutes: release branches and a manual run with windows_catch_up run this job.
   # A single Windows job ran past GitHub's six-hour limit, so each shard builds the workspace
   # tests and runs its nextest partition; together they run the whole workspace.
   test-windows:
@@ -1634,10 +1634,6 @@ jobs:
               assert response["work"]["limit"] == 100_000_000, response["work"]
               print(f"{name} answered with its original geometry: {response['work']}")
           PYTHON
-      - uses: actions/download-artifact@v4
-        with:
-          name: full-test-plan
-          path: ${{ runner.temp }}/full-test-plan
       - name: Run the application scenarios and feature-count latency trends
         if: matrix.lane != 'proof'
         run: python3 ci/run-tests.py scenarios --out "$RUNNER_TEMP/application-loop" --shard "${{ matrix.lane }}/3"

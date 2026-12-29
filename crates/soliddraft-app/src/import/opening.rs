@@ -231,13 +231,6 @@ mod tests {
     #[ignore = "requires the ABC census fixture, see docs/exchange.md"]
     fn census_step_opens_as_solid_and_cancel_stops_its_running_admission() {
         let path = PathBuf::from(std::env::var_os("SOLIDDRAFT_CENSUS_STEP").expect("path to the ABC STEP fixture"));
-        let source = std::fs::read(&path).unwrap();
-        let cold = crate::startup::kernel();
-        let (old, work) = soliddraft_kernel_catallax::with_request_allowance(100_000_000, || {
-            cold.source_solids(ImportFormat::Step, &source)
-        });
-        assert!(old.is_err() && work.exhausted, "fixture must exceed the former allowance: {work:?}");
-
         let state = AppState::new(Document::new("Census import", crate::startup::kernel()));
         let before = state.doc.model().semantic_hash();
         let revision = state.doc.revision();
@@ -294,10 +287,6 @@ mod tests {
         };
         let accuracy = state.doc.kernel().body_accuracy(body).unwrap();
         assert_eq!(state.doc.kernel().body_kind(body).unwrap(), BodyKind::Solid);
-        eprintln!(
-            "Opened census STEP as a solid ({accuracy:?}) after exceeding {} work units on the old cap; {} refusal entries",
-            work.limit,
-            state.import_refusals.len()
-        );
+        eprintln!("Opened census STEP as a solid ({accuracy:?}); {} refusal entries", state.import_refusals.len());
     }
 }

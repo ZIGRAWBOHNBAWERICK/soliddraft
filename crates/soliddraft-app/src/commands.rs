@@ -790,6 +790,13 @@ pub fn all() -> &'static [CommandSpec] {
     &REGISTRY
 }
 
+/// The import feature that is selected.
+fn selected_import(state: &AppState) -> Option<crate::document::FeatureId> {
+    let crate::document::Selection::Feature(id) = state.doc.selection? else { return None };
+    let feature = state.doc.feature(id)?;
+    matches!(feature.kind, crate::document::FeatureKind::ImportStep(_)).then_some(id)
+}
+
 /// Why a file import is off in the browser build, which opens files by upload only.
 fn import_on_desktop(_: &AppState) -> Option<String> {
     cfg!(target_arch = "wasm32").then(|| "Importing files works in the desktop app for now".to_owned())
@@ -2766,10 +2773,10 @@ fn registry() -> Vec<CommandSpec> {
             .app_only("It shows the scan reference and deviation maps in the viewport")
             .when(|s| crate::scan::part_active(s) && crate::scan::selected(&s.doc).is_some()),
         cmd("replace_import", "Replace imported file", Icon::Import, "Replace the file behind an imported feature after reviewing it")
-            .run(|s| AppAction::ReplaceImport { feature: s.doc.selection.and_then(|s| match s { crate::document::Selection::Feature(id) => Some(id), _ => None }).unwrap_or_default(), path: None })
+            .run(|s| AppAction::ReplaceImport { feature: selected_import(s).unwrap_or_default(), path: None })
             .outside_sketch()
-            .when(|s| !s.doc.proof_pending() && !cfg!(target_arch = "wasm32") && s.doc.selection.is_some_and(|sel| matches!(sel, crate::document::Selection::Feature(id) if s.doc.feature(id).is_some_and(|f| matches!(f.kind, crate::document::FeatureKind::ImportStep(_))))))
-            .shown(|s| s.doc.selection.is_some_and(|sel| matches!(sel, crate::document::Selection::Feature(id) if s.doc.feature(id).is_some_and(|f| matches!(f.kind, crate::document::FeatureKind::ImportStep(_))))))
+            .when(|s| !s.doc.proof_pending() && !cfg!(target_arch = "wasm32") && selected_import(s).is_some())
+            .shown(|s| selected_import(s).is_some())
             .agents(Agents::Mcp, "Review with preview_import and feature first. Keeps the feature identity; changed source references require repair. Undo restores the old source and references.", crate::import::params)
             .undo(Undo::Step),
         cmd("make_exact", "Make exact", Icon::Import, "Work out an imported body exactly, where its file allows it")

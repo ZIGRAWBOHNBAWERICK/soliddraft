@@ -1862,15 +1862,14 @@ fn build(
         return Err(refusal);
     }
     #[cfg(feature = "numerical-stand-in")]
-    let (outcome, fitted) = if stand_in.contains(&op) {
-        let outcome = stand_in::numerical(outcome, &converted.recipe).map_err(|e| KernelError::Failed {
+    let outcome = if stand_in.contains(&op) {
+        stand_in::numerical(outcome, &converted.recipe).map_err(|e| KernelError::Failed {
             op,
             code: 0,
             message: format!("{}: {}", e.code, e.detail),
-        })?;
-        (outcome, None)
+        })?
     } else {
-        (outcome, fitted)
+        outcome
     };
     #[cfg(not(feature = "numerical-stand-in"))]
     let _ = stand_in;

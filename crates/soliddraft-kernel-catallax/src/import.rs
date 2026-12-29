@@ -92,12 +92,16 @@ fn source_format(format: ImportFormat) -> catallax_import::SourceFormat {
 
 pub(super) fn source_solids(kernel: &CatallaxKernel, format: ImportFormat, source: &[u8]) -> KernelResult<Vec<String>> {
     if format == ImportFormat::Mesh {
-        return Err(KernelError::InvalidInput("Mesh solids do not have source entity selectors.".into()));
+        // A mesh is one solid, which no entity names.
+        checked_mesh(source)?;
+        return Ok(Vec::new());
     }
     // A STEP file's surface models are source bodies too: each builds as a surface body,
     // keyed by its entity like a solid, so a file of several is imported body by body.
     if format == ImportFormat::Step {
-        return Ok(kernel.opened_step(source)?.source().bodies().iter().map(|body| body.name().to_owned()).collect());
+        let opened = kernel.opened_step(source)?;
+        tolerant::require_bodies(&opened)?;
+        return Ok(opened.source().bodies().iter().map(|body| body.name().to_owned()).collect());
     }
     source_format(format).solid_entities(source).map_err(|error| refusal(format, error))
 }

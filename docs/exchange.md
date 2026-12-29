@@ -98,19 +98,21 @@ The `iges-export` application scenario builds the bracket through MCP, exports `
 
 ## STEP import
 
-Default STEP import keeps a source-certified result when Catallax can produce one, including certified source repairs. Otherwise it uses Catallax's default tolerant reader, including numerical bodies written by fillets. Certified is the higher label; bodies admitted through local fits are labelled Tolerant. A checked model of healed geometry does not by itself certify the original source. Local tolerances are not a whole-body deviation bound: a tolerant body's display, measurements and mass are estimates. Its properties show the [largest gap between its faces](modelling.md#how-closely-the-faces-meet), and what the file states where that is less. A refused body keeps the kernel's reason in plain words.
+STEP import opens every body of the file as a solid first, whatever its faces are, and asks nothing. A body that is exact as the file states it is exact in the part. Any other is Tolerant: its faces meet within a distance that was measured, and its display, measurements and mass are estimates. Local tolerances are not a whole-body deviation bound. Its properties show the [largest gap between its faces](modelling.md#how-closely-the-faces-meet), and what the file states where that is less. A refused body keeps the kernel's reason in plain words.
 
-File > Open on a STEP file shows its solid at once when the open part is empty and the file asks nothing, with automatic repairs, and says in one notice when it is not exact. File > Import STEP, a file that asks for an approval, and a part with work in it go through the repair review. File > Import STEP reads the source and shows that review. Accept imports the solid with automatic repairs. A certified source repair above the automatic cap, or with no known nearest feature, asks for an allowed movement of at least the measured gap and the approver's name. Accept stays off until both are given. Decline saves an unbuilt import with the declined answer. On desktop, checking the file and building an accepted import run off the interface thread. Cancel or close either window to stop the check and leave the part unchanged. In the browser, Import STEP uploads the file for the same repair review. Open still opens saved documents.
+An approximate body can be made exact on request where its proof was not carried to its end: Make exact in its properties, in the Import report and in the command list, and `make_exact` over MCP. The body is then proved with 1,000,000,000 units, off the interface thread on desktop, with Cancel. If it cannot be made exact, the message says so and the part stays as it was. The request is saved with the import, and Undo takes it back. A body whose faces do not meet exactly is not offered this, because no amount of work changes it.
 
-Default STEP imports keep each body Catallax admits independently and list refused bodies with their reasons in Import report. Admitted bodies become separate import features in one undo step. Each keeps the original bytes, their hash, admission evidence and its source selector, so reordering features cannot swap solids. Part-level limits, multi-body reviews with explicit repair answers, IGES imports and replacements remain all-or-nothing.
+File > Open on a STEP file shows its solid at once when the open part is empty, and says in one notice when it is not exact. File > Import STEP, and Open in a part with work in it, first say how many bodies the file adds. Accept imports them; Cancel leaves the part unchanged. On desktop, reading the file and building an accepted import run off the interface thread, and cancelling or closing either window stops them. In the browser, Import STEP uploads the file for the same check. Open still opens saved documents.
 
-A new STEP import with no repair answers gives the exact route 20,000,000 units, what Catallax gives an opening of its own, in the window, the command line and the browser alike. Reviewing the file for repairs has the same share. The exact build of a body and its proven mesh have 100,000,000 units, what any exact build has. A body whose build does not fit in them, or fails, opens as it was read. On 412 public files 25 times as much made three more bodies exact. Past it, or where the exact route refuses, the body comes from the default reader, which reads the file once, new or saved. That reader makes a tolerant solid of every body first, which costs a small part of the work, and spends up to 1,000,000,000 units on proofs, 100,000,000 in the browser. A proof that runs out leaves the tolerant solid as the body. A hole in a body that is not exact needs such a proof. A part saved with an exact body may spend 1,000,000,000 units to have it exact again. Inside a caller's own allowance each step takes at most half of what is left, so drawing the body has work too. The read made for a file's first body answers for its others, which have less left. A read is made again only for a caller with more to spend, and not where every body is proven already. The shares count work, not time, so every machine answers the same.
+Default STEP imports keep each body Catallax admits independently and list refused bodies with their reasons in Import report. Admitted bodies become separate import features in one undo step. Each keeps the original bytes, their hash, admission evidence and its source selector, so reordering features cannot swap solids. Part-level limits, IGES imports and replacements remain all-or-nothing.
 
-An exact body read from a file is measured as the file states it. Its weight is proven where that takes 1,000,000 units or less, and is otherwise measured on its faces and marked as an estimate. Faces and edges the file writes parallel to its last digit count as parallel, for distances and for the feature finder.
+One reader reads the file once, new or saved, in the window, the command line and the browser alike. It makes a solid of every body first, which costs a small part of the work, and spends up to 1,000,000,000 units on proofs, 100,000,000 in the browser. A proof that runs out leaves the solid as the body. The exact build of a body that was proved, with its proven mesh, has 100,000,000 units, what any exact build has. A body whose build does not fit in them, or fails, stays as it was read. A part saved with an exact body may spend 1,000,000,000 units to have it exact again, and one saved with an approximate body does not try. Inside a caller's own allowance each step takes at most half of what is left, so drawing the body has work too. The read made for a file's first body answers for its others. A read is made again only for a caller with more to spend, and not where every body is proven already. The shares count work, not time, so every machine answers the same.
+
+Every body is weighed the same way, on its own faces; see [Mass properties](measure.md#mass-properties). Faces and edges the file writes parallel to its last digit count as parallel, for distances and for the feature finder.
 
 The kind of each face of a tolerant body, and the way a flat one faces, are read from the file's own statement of its surface (`crates/soliddraft-kernel-catallax/src/approximate/written.rs`), so a part with a hollow has flat faces to work on like any other. A line or circle that is swept along a direction or turned about an axis is named for the plane, cylinder, cone, sphere or torus it makes. A face that cannot be drawn does not stop the part from opening. The status bar, the Import report and the `feature` and `model_summary` replies (`not_drawn`) name it, and an assembly import lists the part.
 
-The desktop census test opens and cancels ABC file `00000030`, which exceeds the former 100-million-unit allowance. Download [the ABC STEP fixture](https://concept-collection.github.io/abc-step-1000/step/00000030_ad34a3f60c4a4caa99646600_step_010.step.gz) and decompress it before running the test:
+The desktop census test opens and cancels ABC file `00000030`, a large one. Download [the ABC STEP fixture](https://concept-collection.github.io/abc-step-1000/step/00000030_ad34a3f60c4a4caa99646600_step_010.step.gz) and decompress it before running the test:
 
 ```sh
 SOLIDDRAFT_CENSUS_STEP=/path/to/00000030.step cargo test -p soliddraft-app --lib \
@@ -119,30 +121,30 @@ SOLIDDRAFT_CENSUS_STEP=/path/to/00000030.step cargo test -p soliddraft-app --lib
 
 Changed source bytes for a selected STEP import replace the whole file only when every solid has a verified partner; see [Replace an imported file](#replace-an-imported-file). An unmatched solid, or changed IGES source bytes for a selected solid, refuses the replacement. Import the changed file as new bodies instead.
 
-The part file keeps the original source bytes, their SHA-256 and the repair decisions. For each imported body it also keeps a short record in `readings.json`, beside the features (`soliddraft-part/17`): the body's name in the file, the version of the reader and which reader made the body, its volume, its bounds, its largest tolerance, and the name of each face by its number in the file. See [Opening a saved import](#opening-a-saved-import). Nothing else the reader measured is saved. Command replies leave it out and shorten what remains: a reply lists the five repairs and faces that moved furthest and at most 20 entries of anything else read from a file, with the number there were beside each shortened list as `<name>_total`. The MCP `feature` tool returns the whole record with `import_evidence: true`. `preview_import`, `pmi_list`, `import_scene` and `import_step_assembly` give every entry with `full_report: true`; a preview always keeps every repair that asks for an answer. An approved source repair is saved under its question as `accept:<tolerance-mm>:<approver>`. Repairs never overwrite the source file. STEP export reports whether the result is certified or tolerant; tolerant output carries no whole-body certificate.
+The part file keeps the original source bytes, their SHA-256 and whether the user asked for an exact body. For each imported body it also keeps a short record in `readings.json`, beside the features (`soliddraft-part/17`): the body's name in the file, the version of the reader and whether the body was exact, its volume, its bounds, its largest tolerance, and the name of each face by its number in the file. See [Opening a saved import](#opening-a-saved-import). Nothing else the reader measured is saved. Command replies leave it out and shorten what remains: a reply lists the five faces that moved furthest and at most 20 entries of anything else read from a file, with the number there were beside each shortened list as `<name>_total`. The MCP `feature` tool returns the whole record with `import_evidence: true`. `preview_import`, `pmi_list`, `import_scene` and `import_step_assembly` give every entry with `full_report: true`. Nothing ever overwrites the source file. STEP export reports whether the result is certified or tolerant; tolerant output carries no whole-body certificate.
 
 ### Opening a saved import
 
 A saved import is always built again from the bytes the part holds, by the reader this version has. The digest must match those bytes, or the part is refused as damaged. Nothing else about the import can refuse the part.
 
-- The reader that made the body is asked first. If it makes no body, the other one is asked. A body whose repair was declined stays open.
-- When another reader made the body, of another version or the other one of this version, SolidDraft says that it read the file again. The note shows when the part opens, in the import report and as `import_note` in the `model_summary` and `feature` replies.
+- A body that was exact is made exact again where it can be, and is otherwise kept as it was read. A body that was approximate stays so.
+- When another version of the reader made the body, SolidDraft says that it read the file again. The note shows when the part opens, in the import report and as `import_note` in the `model_summary` and `feature` replies.
 - The new body is compared with the saved volume and bounds. Each surface lies within its tolerance and its measuring distance (0.01 mm) of the true one. An extent may move by the sum of the two bodies' distances, and a volume by that sum times the surface area. A tolerance large enough to take up the whole body (its volume is no more than its area times the tolerance) allows nothing. A volume that can no longer be measured is a difference, and the part keeps the saved one. Within those limits the note says to what distance the bodies match. Past them the part still opens, and the note becomes a warning that says what changed.
 - Every imported face is known by its number in the file, whichever reader made the body. The first reading names the faces in number order, `Face 1`, `Face 2` and so on, and the part keeps which number has which name. A later reader that finds more faces gives the new ones new names, and one that finds fewer leaves theirs unused, so no name moves to another face.
 - A reader may have a name for a surface that the saved part's reader had none for, as for a cylinder written as a swept circle. A reference from the saved part then fits the kind the file states for its face. Every other reference keeps the strict check: a face that has become another kind asks for repair, one of no named kind included.
 - The record is not part of the feature. Configurations and undo neither copy nor compare it, and each finds the record of the definition it restores.
 
-A part saved before `soliddraft-part/17` holds all the reader's measurements. They are ignored, except for which reader made the body and how it numbered the faces: by their numbers in the file, or for some bodies by their place in the file's order, counted 1, 2, 3 or sorted as text (1, 10, 11, 2). SolidDraft works out that order again and moves each name to the face's own number, so references in the part, in drawings and in assemblies keep their faces. This happens once, when the part opens. Unless the same reader numbered the faces by their own numbers, it also checks where each reference in the part lay when it was made. If one was taken from another face than the order gives it, only the names a reference confirms are kept, and the other references ask for their face again.
+A part saved before `soliddraft-part/17` holds all the reader's measurements. They are ignored, except for whether the body was exact and how its reader numbered the faces: by their numbers in the file, or for some bodies by their place in the file's order, counted 1, 2, 3 or sorted as text (1, 10, 11, 2). SolidDraft works out that order again and moves each name to the face's own number, so references in the part, in drawings and in assemblies keep their faces. This happens once, when the part opens. Unless the same reader numbered the faces by their own numbers, it also checks where each reference in the part lay when it was made. If one was taken from another face than the order gives it, only the names a reference confirms are kept, and the other references ask for their face again.
 
 SolidDraft 0.11.2 could save a part that it could not open again, when a configuration was added to an import before the part was first reopened. Such parts open now, with nothing lost.
 
 Further features are available where Catallax supports the imported body. Certified imports support fillet, chamfer, extrude, cut, hole, shell, pattern, mirror and draft. Their faces keep their `Import1 · Face N` names through those features, save and reopen. A tolerant body is not cast to an exact solid to enable an unsupported feature. It exports STL, 3MF, OBJ and 3D PDF from a mesh of its own: the display's triangles, with each side that leaves its face halved and carried back onto it until the mesh is within the chord height asked for (`crates/soliddraft-kernel-catallax/src/approximate/mesh.rs`). The report states the greatest distance found at the corners, side middles and inner points of every triangle, which is no proven bound. Where that misses the chord height asked for, as at a vertex written off its faces that cannot be carried onto them, the report gives both figures. A healed body is meshed by Catallax to its checked model. The part is measured and read for holes, bosses, slots, pockets and channels from its own faces, set in the frame most of them run along. It takes holes, cuts, bosses, circular fillets, chamfers, walls, offsets, patterns and mirrors like any other part, one after another, with its names and colours, and stays tolerant. An exact import, from STEP or IGES, takes the same way for a step that has no exact construction, and is tolerant from there on. A refusal that judges the shape stands on every part, wherever it came from: a result that touches itself, or a round or bevel that does not fit beside its edge. Other features and IGES export are refused with what works instead, until Catallax can [go on from such a body](needs-catallax.md#features-on-bodies-within-a-tolerance). Lattice and Gyroid are available when Catallax can build a field from the imported geometry. The viewport draws a sample of the field. Export bounds the clipped field at the requested accuracy before writing STL. The `import-features` scenario replays the certified steps over MCP.
 
-Selecting the import shows the record. Each gap has its answer, its approved limit and its vertex movement, and each repaired face has its attained distance from the source. These are separate numbers and are never added up: the limit is what was allowed, and the attained figure is what the repair proved over the whole face. They describe the import only, so later features are not covered. Output error belongs to each export, whose report is measured against the repaired body. No repair goes past a tenth of the nearest feature, even when approved.
+Selecting the import shows its record. It describes the import only, so later features are not covered. Output error belongs to each export.
 
-MCP clients use `preview_import {"path":"source.step"}` to read the preview, then pass its token to `import_step {"path":"source.step","preview_token":"<token>","decline":["g0"]}` to decline a reviewed source repair. The token binds the source digest and the repair questions shown. A changed file or changed questions require another preview. An empty decline list uses default admission and automatic repairs. A source repair that asks for approval goes in `accept`, as `{"id":"g0","tolerance_mm":"0.02","approver":"Ana"}`. Certified cleanup records keep the source discrepancy, geometric deviation and direct source-to-result bound separately; tolerant admission does not claim those certificates.
+MCP clients use `preview_import {"path":"source.step"}` to read the preview, then pass its token to `import_step {"path":"source.step","preview_token":"<token>"}`. The token binds the source digest, so a changed file requires another preview. `make_exact {"feature":"Import1"}` makes an approximate body exact where that is possible.
 
-The focused rollout check is `CARGO_BUILD_JOBS=3 cargo test -p soliddraft-app --test suite step_import_rollout:: -- --test-threads=1`. Set `SOLIDDRAFT_STEP_IMPORT_PROOF_DIR` to keep its source files, saved parts, display screenshots, measured f32 mesh bounds and checked export reports outside the checkout. The test uses the real import dialog and renderer. It also takes an approved seam through the dialog, renderer, save, reopen and export. It does not independently validate the export in another CAD application; the `import-repair` scenario does.
+The focused rollout check is `CARGO_BUILD_JOBS=3 cargo test -p soliddraft-app --test suite step_import_rollout:: -- --test-threads=1`. Set `SOLIDDRAFT_STEP_IMPORT_PROOF_DIR` to keep its source files, saved parts, display screenshots, measured f32 mesh bounds and checked export reports outside the checkout. The test uses the real import dialog and renderer. It does not independently validate the export in another CAD application; the `import-block` scenario does.
 
 ## STEP assemblies
 
@@ -150,9 +152,9 @@ Opening a STEP file that holds an assembly makes a SolidDraft assembly. The code
 
 **Opening.** File > Open, File > Import STEP, dropping the file on the window, `soliddraft asm import <file.dwasm> <file.step>` and the MCP tool `import_step_assembly {path, out, replace}` all make the assembly. A file of one part opens as a part (see [STEP import](#step-import)), and so does a file of several products with nothing that places them, or of one part that an assembly holds once, unturned and unmoved.
 
-- Each distinct part becomes one `.dwprt` holding its own STEP file, imported as any part is, with automatic repairs only. Each sub-assembly becomes a `.dwasm`, and each occurrence a component with the instance's name and placement. Components get no mates: they stay where the file puts them until you move or mate them.
+- Each distinct part becomes one `.dwprt` holding its own STEP file, imported as any part is. Each sub-assembly becomes a `.dwasm`, and each occurrence a component with the instance's name and placement. Components get no mates: they stay where the file puts them until you move or mate them.
 - The product name names the file (cut to 120 bytes, with `_` before a name Windows keeps for a device), the product id is the part's "Part number" property, and the part's colour is its appearance. A sub-assembly's product id is kept in its `import.json`.
-- A part that cannot be read, a repair that would need approval, and a mirrored or scaled copy are left out and named in the status line and the Import report. The rest opens.
+- A part that cannot be read and a mirrored or scaled copy are left out and named in the status line and the Import report. The rest opens.
 - In the window the assembly shows at once, unsaved, and nothing is asked or written. Its parts are held in memory, where every command finds them: they are moved, hidden, mated, cut, checked, edited in context and exported like saved ones. The first save asks for one place and writes the assembly there with its files in a new `<name>.parts` folder beside it (`AssemblyDocument::save_with_members`). A save that fails leaves nothing. The browser downloads the same files as one zip, and File > Open takes that zip back. An assembly that has parts and no file yet counts as unsaved (`AssemblyDocument::is_unsaved`): closing it, opening another in its place, New assembly and closing the window or the page ask first. No recovery copy of an assembly is kept, so a crash loses it; the STEP file is untouched.
 - Whatever deserves a word is said in one notice over the view: parts that are not exact, a part that came in as surfaces, something left out, and, for a saved assembly, a file that is missing. It covers nothing that has to be answered, and OK puts it away. A file is known again by the hash of what is in it (the `files_told` setting), so its notice does not come back.
 - The command line and the MCP tool write at once instead, to the assembly they are given. Nothing else is replaced, and an import that fails leaves nothing. The command line replaces an existing assembly only with `--replace`, the MCP tool only with `replace: true`.
@@ -166,16 +168,16 @@ PMI that belongs to an assembly, configurations, tessellated STEP and assemblies
 
 ## Import report
 
-File > Import report lists every STEP, IGES and mesh file imported into the part: what each opened as and why. Solid and Solid, repaired identify exact results; Tolerant identifies local fits within local tolerances. A surface body holds open faces with no volume or mass. A surface beside the solids of a file opens as one of its own, whichever reader takes the file. A face that a body could not take is counted in the report. A refusal is listed with its plain-words reason and no tree row. An unanswered review is not a refusal. Suppressed or rolled-back imports are not evaluated. Bodies from one file retain its repair evidence. A certified repaired face names its solid, so it counts for that body only; gap repairs belong to the file. Show in tree selects an import, and Replace file reviews a new source for it.
+File > Import report lists every STEP, IGES and mesh file imported into the part: what each opened as and why. Solid identifies an exact result, and Solid, repaired one of an IGES file whose faces were moved to meet; Tolerant identifies local fits within local tolerances. A surface body holds open faces with no volume or mass. A surface beside the solids of a file opens as one of its own, whichever reader takes the file. A face that a body could not take is counted in the report. A refusal is listed with its plain-words reason and no tree row. A cancelled import is not a refusal. Suppressed or rolled-back imports are not evaluated. Show in tree selects an import, and Replace file reviews a new source for it.
 
-The report opens only when asked for. A tolerant or repaired import, or a refusal, produces a notice above the status bar with a link to the report. A certified import without repairs says only that it was imported. A refusal closes the import dialog, since answering it again cannot help. A new import is fitted in the view, however small.
+The report opens only when asked for. An import that is not exact, or a refusal, produces a notice above the status bar with a link to the report. An exact import says only that it was imported. A refusal closes the import dialog, since answering it again cannot help. A new import is fitted in the view, however small.
 
 ## Replace an imported file
 
 In the Edit Suite frame, select an imported feature and choose Replace file in its
-properties or right-click menu. Review the replacement through the same import
-dialog. Cancel or a refused replacement leaves the part unchanged. Acceptance
-keeps the feature's identity and name, replaces its saved source and repair answers,
+properties or right-click menu. The same import dialog shows what the replacement
+changes. Cancel or a refused replacement leaves the part unchanged. Acceptance
+keeps the feature's identity and name, replaces its saved source
 and rebuilds later features. Undo restores the previous source and references.
 
 An unchanged source keeps its references. A changed STEP file is matched to the old
@@ -213,15 +215,14 @@ a verified partner, which Catallax gives only when all of its faces are unchange
 otherwise the replacement is refused and nothing changes. The match is made when the replacement is previewed; if the
 part changes before Accept, Accept refuses and the replacement must be previewed again.
 
-The match carries no repair answers yet. For an import of a single solid, a file that
-cannot be matched, whose old import was answered or whose review answers a repair
-question still replaces the source, and the review says why: changed source bytes then
-give the import new reference names, so existing face and edge references ask for
-repair. For imports that select solids of one file, the replacement is refused and
-nothing changes. Exports remain unavailable while a feature needs repair.
+For an import of a single solid, a file that cannot be matched still replaces the
+source, and the dialog says why: changed source bytes then give the import new
+reference names, so existing face and edge references ask for repair. For imports
+that select solids of one file, the replacement is refused and nothing changes.
+Exports remain unavailable while a feature needs repair.
 
 MCP clients preview with `feature` naming the import, then call `replace_import`
-with the same `feature`, `path`, `format`, preview token and reviewed answers.
+with the same `feature`, `path`, `format` and preview token.
 
 ## Closed mesh solids
 
@@ -243,13 +244,13 @@ Every triangle that is a face of its own takes about 24 kB of memory while the p
 takes as much again while it runs.
 
 MCP clients use `preview_import` with `format: "mesh"`, then `import_mesh` with
-the same path and preview token. Mesh solids take no repair answers.
+the same path and preview token.
 
 ## IGES import
 
-File > Import IGES reads `.igs` and `.iges` files into the same repair review as
+File > Import IGES reads `.igs` and `.iges` files through the same dialog as
 STEP. Accept imports a supported closed solid and saves the unchanged source,
-its format, digest, repair decisions and record. Cancel leaves the part unchanged.
+its format, digest and record. Cancel leaves the part unchanged.
 The command is hidden while a sketch is open in both internal frame choices.
 
 Reopening uses the saved format even if the source filename has a different
@@ -260,8 +261,7 @@ the app cannot retain are refused before their certificates can be lost.
 
 MCP clients call `preview_import {"path":"source.igs","format":"iges"}`, then
 `import_iges {"path":"source.igs","preview_token":"<token>"}`. The token binds
-the source format as well as its bytes and questions. The same `accept` and
-`decline` arrays as STEP apply.
+the source format as well as its bytes.
 
 A transform whose sines and cosines were rounded when the file was written is read
 as the turn it stands for. One that stretches the shape is refused.

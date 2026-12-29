@@ -9,6 +9,7 @@ mod replace;
 
 use std::path::{Path, PathBuf};
 
+use soliddraft_document::reference::slashed;
 use soliddraft_document::resolve::{Location, OpenDocument, Resolution, Resolver};
 use soliddraft_document::{DocKind, DocRef};
 
@@ -128,8 +129,7 @@ impl AssemblyDocument {
             revisions.record(identity.id, &identity.revision, bytes);
         }
         let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-        let mut r =
-            DocRef::new(identity.id, identity.kind, absolute.to_string_lossy().replace('\\', "/"), identity.revision);
+        let mut r = DocRef::new(identity.id, identity.kind, slashed(&absolute), identity.revision);
         if let Some(here) = self.path() {
             r.set_path(here, &absolute);
         }

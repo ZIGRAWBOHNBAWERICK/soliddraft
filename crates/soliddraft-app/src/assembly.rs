@@ -39,6 +39,7 @@ use soliddraft_assembly::{
     Scene, SharedMesh, SolverState, SolverStatus,
 };
 use soliddraft_document::kind::ASSEMBLY_EXTENSION;
+use soliddraft_document::reference::slashed;
 use soliddraft_document::{ContentHash, DocKind, DocRef, DocumentId};
 use soliddraft_tessellation::{DeviceBudget, Level};
 use std::collections::{BTreeMap, HashSet};
@@ -1655,8 +1656,7 @@ fn referred(
         return Err(format!("a {} cannot be placed in an assembly", identity.kind));
     }
     revisions.record(identity.id, &identity.revision, bytes);
-    let mut r =
-        DocRef::new(identity.id, identity.kind, absolute.to_string_lossy().replace('\\', "/"), identity.revision);
+    let mut r = DocRef::new(identity.id, identity.kind, slashed(absolute), identity.revision);
     if let Some(here) = s.doc.path() {
         r.set_path(here, absolute);
     }

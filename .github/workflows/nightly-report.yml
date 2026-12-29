@@ -1,7 +1,7 @@
 name: Nightly report
 
-# Says in an issue what failed in the nightly full test of main, or which edit got slower, and
-# since which merge.
+# Says in its run summary what failed in the nightly full test of main, or which edit got slower,
+# and since which merge.
 on:
   workflow_run:
     workflows: [Hosted CI, Edit speed]
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       run:
-        description: The Hosted CI or Edit speed run to report on. Prints the report and changes no issue.
+        description: The Hosted CI or Edit speed run to report on.
         type: string
         required: true
 
@@ -28,7 +28,6 @@ jobs:
     permissions:
       actions: read
       contents: read
-      issues: write
     steps:
       - uses: actions/checkout@v4
         with:
@@ -36,5 +35,4 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           RUN: ${{ inputs.run || github.event.workflow_run.id }}
-          PUBLISH: ${{ github.event_name == 'workflow_run' && '--publish' || '' }}
-        run: python3 ci/nightly-report.py "$RUN" $PUBLISH
+        run: python3 ci/nightly-report.py "$RUN"

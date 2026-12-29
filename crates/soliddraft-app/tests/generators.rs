@@ -101,7 +101,9 @@ fn screw(d: f64, flats: f64, height: f64, length: f64) -> f64 {
 
 /// The part's STEP file.
 fn exported(state: &mut AppState, id: &str, values: Sizes) -> String {
-    let path = std::env::temp_dir().join(format!("soliddraft-{id}-{}-{values:?}.step", std::process::id()));
+    // Windows takes no quotation mark in a file's name.
+    let sizes: String = values.iter().map(|(name, value)| format!("-{name}-{value}")).collect();
+    let path = std::env::temp_dir().join(format!("soliddraft-{id}-{}{sizes}.step", std::process::id()));
     tried(state, "export_step", json!({ "path": path })).unwrap_or_else(|error| panic!("{id} {values:?}: {error}"));
     let step = std::fs::read_to_string(&path).unwrap();
     assert!(step.contains("MANIFOLD_SOLID_BREP"), "{id} {values:?}");

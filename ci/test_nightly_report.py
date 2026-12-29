@@ -33,10 +33,8 @@ class NightlyReport(unittest.TestCase):
         self.assertIn('The night of 2026-12-02 did not have it', text)
         self.assertIn('- abcdefabc Batch 7', text)
 
-    def test_each_run_that_is_read_has_its_own_issue(self):
-        titles = {watched[1] for watched in REPORT['WATCHED'].values()}
-        self.assertEqual(len(titles), len(REPORT['WATCHED']))
-        for name, (workflow, _, what) in REPORT['WATCHED'].items():
+    def test_each_run_that_is_read_is_named_in_its_report(self):
+        for name, (workflow, what) in REPORT['WATCHED'].items():
             text = pathlib.Path(__file__).parent.parent.joinpath('.github/workflows', workflow).read_text()
             self.assertTrue(text.startswith(f'name: {name}\n'))
             report, _ = REPORT['report'](Nights(), {**night(4), 'name': name}, [night(3), night(2), night(1)])

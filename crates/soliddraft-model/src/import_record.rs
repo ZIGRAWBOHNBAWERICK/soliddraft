@@ -53,7 +53,7 @@ pub struct Reading {
 
 impl Reading {
     /// Whether the same reader made both.
-    fn same_reader(&self, other: &Reading) -> bool {
+    pub(crate) fn same_reader(&self, other: &Reading) -> bool {
         self.reader.is_some() && self.reader == other.reader
     }
 
@@ -67,7 +67,7 @@ impl Reading {
         self.measured.filter(|_| self.same_reader(now) && self.has_volume())
     }
 
-    fn has_volume(&self) -> bool {
+    pub(crate) fn has_volume(&self) -> bool {
         self.measured.is_some_and(|measured| measured.volume_mm3.is_some())
     }
 }

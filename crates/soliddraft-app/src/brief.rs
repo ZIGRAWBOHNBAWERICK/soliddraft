@@ -85,8 +85,9 @@ mod tests {
     #[test]
     fn a_reply_counts_the_faces_and_gives_the_worst() {
         let face = |n: usize| {
-            json!({ "solid": "#1", "face": format!("#{n}"), "deviation_upper_mm": format!("0.{n:04}"),
-                "approved_tolerance_mm": "1" })
+            json!({ "solid": "#1", "face": format!("#{n}"), "deviation_lower_mm": "0",
+                "deviation_upper_mm": format!("0.{n:04}"), "approved_tolerance_mm": "1",
+                "feature_size_squared_mm2": "1" })
         };
         let source = json!({ "name": "a.igs", "sha256": "" });
         let read =

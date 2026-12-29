@@ -1,5 +1,8 @@
 //! STEP files: every body is read once, and is exact where that takes little or was asked for.
 
+use std::collections::BTreeSet;
+
+use catallax_import::geometry_source::ModelDeclarationKind;
 use catallax_import::tolerant::admission::NativeStage;
 use catallax_import::tolerant::opened::{self, BodyView, OpenedStep};
 
@@ -84,19 +87,39 @@ fn held(opened: &OpenedStep, index: usize) -> bool {
     !matches!(opened.body(index), Some(BodyView::Surfaces { .. }) | None)
 }
 
-pub(super) fn require_bodies(opened: &OpenedStep) -> KernelResult<()> {
-    if opened.bodies().is_empty() {
+/// The solids and surfaces of a file, by their place in its read. The curves drawn for its notes,
+/// and any other loose set of curves or points, are no bodies.
+pub(super) fn shapes(opened: &OpenedStep) -> Vec<usize> {
+    let declared = opened.parsed_source().and_then(|source| source.model_declarations(&mut Decider::default()).ok());
+    let loose: BTreeSet<String> = (declared.iter().flatten())
+        .filter(|body| body.kind == ModelDeclarationKind::Geometry)
+        .map(|body| format!("#{}", body.entity))
+        .collect();
+    let bodies = opened.source().bodies().iter().enumerate();
+    bodies.filter(|(_, body)| !loose.contains(body.name())).map(|(index, _)| index).collect()
+}
+
+/// The body of a file that has one.
+pub(super) fn only_shape(opened: &OpenedStep) -> Option<usize> {
+    let shapes = shapes(opened);
+    (shapes.len() == 1).then(|| shapes[0])
+}
+
+/// [`shapes`], of which the read holds at least one.
+pub(super) fn required_shapes(opened: &OpenedStep) -> KernelResult<Vec<usize>> {
+    let shapes = shapes(opened);
+    let Some(first) = shapes.first() else {
         return Err(KernelError::InvalidInput("This STEP file contains no supported bodies.".into()));
+    };
+    if !shapes.iter().any(|index| held(opened, *index)) {
+        return Err(body_refusal(opened, *first));
     }
-    if !(0..opened.bodies().len()).any(|index| held(opened, index)) {
-        return Err(body_refusal(opened, 0));
-    }
-    Ok(())
+    Ok(shapes)
 }
 
 /// Whether every body of the file is known exactly, which no further work can better.
 fn all_exact(opened: &OpenedStep) -> bool {
-    (0..opened.bodies().len()).all(|index| exact(opened, index))
+    shapes(opened).into_iter().all(|index| exact(opened, index))
 }
 
 /// The faces of a body in the order the saved part numbered them, where it did not take their
@@ -126,8 +149,8 @@ impl CatallaxKernel {
             Some(key) => opened.source().bodies().iter().position(|body| body.name() == key).ok_or_else(|| {
                 KernelError::InvalidInput("The selected body is missing from the original STEP file.".into())
             })?,
-            None if opened.bodies().len() == 1 => 0,
-            None => return Err(KernelError::InvalidInput("Choose one source solid for each imported body.".into())),
+            None => only_shape(&opened)
+                .ok_or_else(|| KernelError::InvalidInput("Choose one source solid for each imported body.".into()))?,
         };
         if pose.is_none() && request.pose.is_some() && !exact(&opened, index) && !wanted_exact(request) {
             pose = request.pose;
@@ -385,7 +408,7 @@ mod tests {
         let kernel = CatallaxKernel::new();
         let short = |work| crate::with_request_allowance(work, || kernel.opened_step(&source));
         for work in [solids / 2, solids / 8] {
-            let refused = short(work).0.and_then(|opened| require_bodies(&opened));
+            let refused = short(work).0.and_then(|opened| required_shapes(&opened));
             assert!(matches!(refused, Err(KernelError::InvalidInput(reason)) if reason == TOO_COMPLEX));
         }
         let (partial, work) = short(2 * solids);
@@ -621,8 +644,8 @@ mod tests {
         assert!(work.unwrap().unwrap() < crate::EDIT_STOPGAP_WORK / 2);
     }
 
-    /// A corner written off its planes moves none of them, so the weight is the box's own and
-    /// what is stated for it stays far below the most that is ever stated.
+    /// A corner written off its planes moves none of them, so the weight is the box's own. What is
+    /// stated for it is what its faces could enclose if they were off by the tolerance.
     #[test]
     fn a_box_with_corners_off_its_planes_states_a_small_error() {
         let mut text = Text::default();
@@ -632,7 +655,8 @@ mod tests {
         let body = imported(&kernel, &text.file(solid));
         let mass = kernel.mass_properties(body).unwrap();
         let stated = mass.estimate().unwrap().volume_error.unwrap();
-        assert!((mass.volume / 3840.0 - 1.0).abs() <= stated && stated < 0.0005, "{mass:?}");
+        let could = 0.02 * 1504.0 / 3840.0;
+        assert!((mass.volume - 3840.0).abs() < 1e-6 && stated > could / 2.0 && stated < 2.0 * could, "{mass:?}");
     }
 
     /// The bodies of a saved part are asked for one by one, each with less of the caller's

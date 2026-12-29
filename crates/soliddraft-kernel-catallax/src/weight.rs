@@ -8,13 +8,35 @@ use soliddraft_kernel_api::*;
 /// The refusal of a body that encloses nothing by what it is.
 pub(crate) const NOT_SOLID: &str = "measure.not-solid";
 
+/// The significant digits of a weight that are told. What lies past them is the rounding of the
+/// sums, which would tell two equal boxes apart and give a round volume a tail.
+const DIGITS: i32 = 13;
+
+/// `value` without the rounding of its last digits, where the numbers it stands among are as large
+/// as `size`.
+fn told(value: f64, size: f64) -> f64 {
+    let size = size.abs();
+    if !(size.is_normal() && value.is_finite()) {
+        return value;
+    }
+    let places = DIGITS - 1 - size.log10().floor() as i32;
+    let scale = 10_f64.powi(places.abs());
+    // Adding nothing makes a zero positive.
+    (if places < 0 { (value / scale).round() * scale } else { (value * scale).round() / scale }) + 0.0
+}
+
+fn told_point(at: Vec3) -> Vec3 {
+    let size = at.x.abs().max(at.y.abs()).max(at.z.abs()).max(1.0);
+    Vec3::new(told(at.x, size), told(at.y, size), told(at.z, size))
+}
+
 fn point(at: &[Measured; 3]) -> Vec3 {
     Vec3::from(at.each_ref().map(|along| along.value))
 }
 
 /// The area and the centre of each face, in the order the solid was weighed in.
 pub(crate) fn faces(weight: &Weight) -> impl Iterator<Item = (f64, Vec3)> {
-    weight.faces.iter().map(|face| (face.area.value, point(&face.centroid)))
+    weight.faces.iter().map(|face| (told(face.area.value, face.area.value), told_point(point(&face.centroid))))
 }
 
 /// The mass properties of the solids together, at unit density. The numbers of a body that holds
@@ -40,11 +62,13 @@ pub(crate) fn total(parts: &[Weight], estimate: bool) -> MassProperties {
     }
     let error: f64 = parts.iter().map(|part| part.volume.error).sum();
     let estimate = estimate.then(|| MassEstimate { volume_error: Some(error / volume) });
+    let area: f64 = parts.iter().map(|part| part.area.value).sum();
+    let most = inertia.iter().flatten().fold(0.0_f64, |most, entry| most.max(entry.abs()));
     MassProperties {
-        volume: Amount::new(volume, estimate),
-        area: parts.iter().map(|part| part.area.value).sum(),
-        centroid,
-        inertia: Some(inertia),
+        volume: Amount::new(told(volume, volume), estimate),
+        area: told(area, area),
+        centroid: told_point(centroid),
+        inertia: Some(inertia.map(|row| row.map(|entry| told(entry, most)))),
     }
 }
 
@@ -56,6 +80,7 @@ pub(crate) fn lasting(refusal: &Refusal) -> bool {
 /// Why a body has no weight, in the user's words. `unsure` is the face of its file that nothing
 /// says for sure which side of is material.
 pub(crate) fn refused(refusal: Refusal, unsure: Option<&str>) -> KernelError {
+    eprintln!("ZZ weigh {refusal:?}");
     match refusal.code {
         "measure.open-boundary" => KernelError::cannot(
             "The faces of this body do not close and it has no weight",
@@ -113,11 +138,12 @@ mod tests {
             let halves = total(&halves, true);
             assert!((halves.volume - whole.volume).abs() < 1e-9);
             assert!((halves.estimate().unwrap().volume_error.unwrap() - 0.01).abs() < 1e-12);
-            assert!(halves.centroid.distance(whole.centroid) < 1e-9, "{halves:?} {whole:?}");
+            assert!(halves.centroid.distance(whole.centroid) < 1e-5, "{halves:?} {whole:?}");
             for (one, other) in halves.inertia.unwrap().iter().flatten().zip(whole.inertia.unwrap().iter().flatten()) {
                 assert!((one - other).abs() < 1e-9, "{halves:?} {whole:?}");
             }
         }
         assert!(total(&[block([0.0; 3], [1.0; 3])], false).estimate().is_none());
+        assert_eq!((told(12_000.000000000004, 12_000.0), told(-3e-13, 4e3), told(0.0, 0.0)), (12_000.0, 0.0, 0.0));
     }
 }

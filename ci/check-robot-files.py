@@ -10,12 +10,14 @@ file under it is read:
 - MJCF by MuJoCo, which also steps it;
 - URDF by urdfdom's check_urdf and by MuJoCo;
 - SDF by libsdformat;
-- OpenUSD by NVIDIA's asset validator, with every rule it has on by default.
+- OpenUSD by NVIDIA's asset validator with its own rules, and by SimReady against the profile
+  the file declares.
 
 The arm and gripper are then compared with `expected.json`: each link's mass and centre of
 mass, and each moving joint's place and axis.
 """
 import json
+import logging
 import pathlib
 import re
 import subprocess
@@ -25,6 +27,7 @@ import tempfile
 import mujoco
 import numpy as np
 import sdformat14 as sdf
+import simready.validate
 from pxr import Gf, Usd, UsdGeom, UsdPhysics
 
 # kg, m and the difference of unit vectors. The files hold 17 digits and single-precision
@@ -32,6 +35,8 @@ from pxr import Gf, Usd, UsdGeom, UsdPhysics
 MASS, LENGTH, AXIS = 1e-6, 1e-6, 1e-5
 # How far two shapes may reach into each other at the start: parts that touch.
 TOUCH = 1e-5
+# The rule categories of usd-validate itself.
+USD_RULES = ("Basic", "Geometry", "Layer", "Layout", "Material", "Other", "Physics")
 
 
 class Findings(list):
@@ -135,16 +140,45 @@ def sdformat(found, path, expected):
         compare(found, path.name, expected, links, joints)
 
 
-def openusd(found, path, expected):
+def validate(found, path):
+    """NVIDIA's validator with its own rules. The SimReady packages add the rules of every
+    profile to it, so the profile the file declares is checked apart, by `simready_profile`.
+    Only failures count: co-located points are a warning, as each face has its own. The rule
+    that asks for large arrays in a binary file is left out: the export is text."""
     with tempfile.TemporaryDirectory() as folder:
         report = pathlib.Path(folder) / "report.json"
+        options = [word for category in USD_RULES for word in ("--category", category)]
         read = subprocess.run(
-            [str(pathlib.Path(sys.executable).parent / "usd-validate"), "--json-output", str(report), str(path)],
+            [str(pathlib.Path(sys.executable).parent / "usd-validate"), "--no-init-rules", *options,
+             "--disable-rule", "UsdAsciiPerformanceChecker", "--json-output", str(report), str(path)],
             capture_output=True, text=True)
-        said = read.stdout + read.stderr
-        found.need(report.is_file(), f"{path.name}: the validator did not finish: {said}")
-        found.need(read.returncode == 0, f"{path.name}: the validator says {said}")
+        if not report.is_file():
+            found.append(f"{path.name}: usd-validate did not finish: {read.stdout}{read.stderr}")
+            return
+        rules = json.loads(report.read_text())["rules"]
+    found.need(rules is not None, f"{path.name}: usd-validate ran no rule")
+    for issue in (issue for rule in rules or [] for issue in rule["issues"]):
+        if issue["severity"] != "WARNING":
+            found.append(f"{path.name}: usd-validate, {issue['rule']['name']}: {issue['message']}")
+
+
+def simready_profile(found, path, stage):
+    declared = stage.GetRootLayer().customLayerData.get("SimReady_Metadata", {}).get("validation", {})
+    profile, version = declared.get("profile"), declared.get("profile_version")
+    if version not in simready.validate.get_available_profiles().get(profile, []):
+        found.append(f"{path.name}: it declares the SimReady profile {profile} {version}, which SimReady does not have")
+        return
+    result = simready.validate.validate_asset(
+        simready.validate.AssetValidationConfig(asset_path=str(path), profile_id=profile, profile_version=version))
+    for feature, verdict in result.features_summary.items():
+        found.need(not simready.validate.is_blocking_failure(verdict),
+                   f"{path.name}: SimReady {profile} {version}, {feature}: {verdict.get('failing requirements')}")
+
+
+def openusd(found, path, expected):
+    validate(found, path)
     stage = Usd.Stage.Open(str(path))
+    simready_profile(found, path, stage)
     found.need(UsdGeom.GetStageMetersPerUnit(stage) == 1 and UsdPhysics.GetStageKilogramsPerUnit(stage) == 1,
                f"{path.name}: the units are not metres and kilograms")
     cache = UsdGeom.XformCache()
@@ -173,6 +207,8 @@ READERS = {".xml": mjcf, ".urdf": urdf, ".sdf": sdformat, ".usda": openusd}
 
 def main(folder):
     folder = pathlib.Path(folder)
+    simready.validate.initialize([], [], [])
+    logging.disable(logging.CRITICAL)
     expected = json.loads((folder / "expected.json").read_text())
     arm = {folder / f"arm{suffix}" for suffix in READERS}
     files = sorted(path for path in folder.rglob("*") if path.suffix in READERS)
@@ -185,7 +221,7 @@ def main(folder):
         print(f"read {path.relative_to(folder)}", flush=True)
     for line in found:
         print(f"FAIL {line}")
-    print(f"{len(files)} files read by MuJoCo {mujoco.__version__}, check_urdf, libsdformat and usd-validate; "
+    print(f"{len(files)} files read by MuJoCo {mujoco.__version__}, check_urdf, libsdformat, usd-validate and SimReady; "
           f"{len(found)} findings")
     return int(bool(found))
 

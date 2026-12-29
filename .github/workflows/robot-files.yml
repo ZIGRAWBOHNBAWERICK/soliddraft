@@ -69,7 +69,7 @@ jobs:
           echo "deb [signed-by=/usr/share/keyrings/osrf.gpg] http://packages.osrfoundation.org/gazebo/ubuntu-stable noble main" |
             sudo tee /etc/apt/sources.list.d/osrf.list
           sudo apt-get -o Acquire::Retries=2 update
-          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends liburdfdom-tools python3-sdformat14 python3-venv
+          sudo apt-get -o Acquire::Retries=2 install -y --no-install-recommends liburdfdom-tools libsdformat14 python3-sdformat14 python3-venv
           /usr/bin/python3 -m venv --system-site-packages "$RUNNER_TEMP/readers"
           python3 ci/fetch.py pip robot-readers "$RUNNER_TEMP/readers/bin/python"
       - name: Read every file

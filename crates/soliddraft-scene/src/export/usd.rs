@@ -1,4 +1,4 @@
-//! The articulation as an OpenUSD text layer for the SimReady Robot-Body-Neutral profile:
+//! The articulation as an OpenUSD text layer for the SimReady Robot-Body profile:
 //! metres, Z up, one rigid body per link with its mass, its meshes under `visuals` and its
 //! collision shapes under `collisions`, and a UsdPhysics joint per joint, those that close
 //! loops left out of the articulation. A joint with more than one freedom is a generic
@@ -402,8 +402,8 @@ fn layer(a: &Articulation, textures: &str) -> String {
     let _ = writeln!(x, "    customLayerData = {{");
     let _ = writeln!(x, "        dictionary SimReady_Metadata = {{");
     let _ = writeln!(x, "            dictionary validation = {{");
-    let _ = writeln!(x, "                string profile = \"Robot-Body-Neutral\"");
-    let _ = writeln!(x, "                string profile_version = \"1.1.0\"");
+    let _ = writeln!(x, "                string profile = \"Robot-Body\"");
+    let _ = writeln!(x, "                string profile_version = \"2.0.0\"");
     let _ = writeln!(x, "            }}\n        }}\n    }}");
     let _ = writeln!(x, "    defaultPrim = \"{root}\"");
     let _ = writeln!(x, "    doc = \"Written by SolidDraft from the assembly {}\"", escape(&a.name));

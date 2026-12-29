@@ -606,7 +606,7 @@ keeps only the notes whose edges have not moved, and marks the others to be plac
 
 `soliddraft_scene::export` builds one description of the assembly as a robot and writes it
 as URDF, as MuJoCo's MJCF, as SDFormat 1.11, or as OpenUSD text for the SimReady
-Robot-Body-Neutral 1.1.0 profile. All four write from the same description, so they agree.
+Robot-Body 2.0.0 profile. All four write from the same description, so they agree.
 It is reached by **Robot export** on the Assembly tab, `soliddraft asm export` and
 `soliddraft asm robot`, and the `assembly_robot`, `assembly_set_collision` and
 `assembly_export_*` tools.
@@ -751,6 +751,11 @@ The assembly does not change: an edit or a disconnect shows it as assembled. A l
 not such an object ends the connection.
 
 An assembly with stored values is written as `soliddraft-assembly/10`.
+
+**Read by other programs.** The **Robot export readers** workflow exports the robot test
+cases and reads every file with programs that are not SolidDraft: MuJoCo, urdfdom's
+`check_urdf`, libsdformat, NVIDIA's `usd-validate` and SimReady
+(`ci/check-robot-files.py`).
 
 ## Occurrence paths
 

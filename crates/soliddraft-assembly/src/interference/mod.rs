@@ -114,7 +114,7 @@ pub enum CheckCode {
     MeshReference,
     /// The kernel will not give this body a certified mesh.
     UnsupportedBody,
-    /// A part in a configuration other than the default.
+    /// A part in a configuration it lacks or cannot be built in.
     UnsupportedConfiguration,
 }
 

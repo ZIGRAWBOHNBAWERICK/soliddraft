@@ -67,9 +67,11 @@ pub(super) fn export(kernel: &CatallaxKernel, bodies: &[BodyId], options: &IgesO
             &Default::default(),
             &[],
         )?;
-        // Every body is exact here, so their joined recipe builds exactly.
         let Outcome::Exact(combined) = outcome else {
-            return Err(KernelError::Unavailable("the exact bodies did not build together".into()));
+            return Err(KernelError::cannot(
+                "These bodies cannot be written as IGES together",
+                "export the part as STEP",
+            ));
         };
         app = combined;
         built = app.checkpoint.built();
@@ -107,7 +109,7 @@ pub(super) fn export(kernel: &CatallaxKernel, bodies: &[BodyId], options: &IgesO
             vertices: report.vertices,
             added_edges: report.added_edges,
             added_vertices: report.added_vertices,
-            approximate_mm: None,
+            approximate: false,
         },
     })
 }
@@ -149,7 +151,7 @@ fn as_it_stands(kernel: &CatallaxKernel, bodies: &[BodyId], requested: &Rational
             vertices: report.vertices,
             added_edges: 0,
             added_vertices: 0,
-            approximate_mm: Some(report.tolerance_mm),
+            approximate: true,
         },
     })
 }

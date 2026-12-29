@@ -130,7 +130,7 @@ pub enum Report {
     /// Exact geometry, with the kernel's proven deviation.
     Step(StepReport),
     /// Supported exact surfaces with a proven whole-boundary deviation.
-    Iges(Box<soliddraft_kernel_api::IgesReport>),
+    Iges(soliddraft_kernel_api::IgesReport),
     /// A mesh, with its chord height.
     Mesh(MeshReport),
     /// A certified field approximation with a labelled file.
@@ -162,21 +162,16 @@ impl Report {
                 }
                 s
             }
-            Report::Iges(r) => match r.approximate_mm {
-                Some(within) => format!(
-                    "{} faces, {} edges; approximate part, stated within {} mm; \
-                     the file's distance from the part is not established",
-                    r.faces,
-                    r.edges,
-                    bound_mm(within)
-                ),
-                None => format!(
-                    "{} faces, {} edges; within {} mm of the exact part",
-                    r.faces,
-                    r.edges,
-                    bound_mm(r.max_deviation_mm)
-                ),
-            },
+            Report::Iges(r) if r.approximate => format!(
+                "{} faces, {} edges; approximate part; the file's distance from the part is not established",
+                r.faces, r.edges
+            ),
+            Report::Iges(r) => format!(
+                "{} faces, {} edges; within {} mm of the exact part",
+                r.faces,
+                r.edges,
+                bound_mm(r.max_deviation_mm)
+            ),
             Report::FieldMesh(r) => {
                 format!(
                     "{} triangles; approximate field mesh, within {} mm",
@@ -340,7 +335,7 @@ fn step(
 /// Exports solids and sheets together as IGES without fusing their geometry.
 pub fn export_iges(kernel: &dyn Kernel, bodies: &[BodyId]) -> Result<Export, ExportError> {
     let iges = kernel.export_iges(bodies, &soliddraft_kernel_api::IgesOptions::default())?;
-    Ok(Export { bytes: iges.text.into_bytes(), report: Report::Iges(Box::new(iges.report)), proof: None, pmi: None })
+    Ok(Export { bytes: iges.text.into_bytes(), report: Report::Iges(iges.report), proof: None, pmi: None })
 }
 
 /// Several bodies of one part as STEP products: each body a part under its own name, in its

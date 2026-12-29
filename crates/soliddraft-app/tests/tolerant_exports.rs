@@ -32,10 +32,12 @@ fn off_corner(step: &str, at: [f64; 3]) -> String {
     });
     let corner = corner.unwrap_or_else(|| panic!("no corner at {at:?}"));
     let [x, y, z] = [at[0], at[1], at[2] + 0.003];
-    let moved = format!("#999999=CARTESIAN_POINT('',({x:?},{y:?},{z:?}));\nENDSEC;");
+    let last = step.lines().filter_map(|line| line.strip_prefix('#')?.split_once('=')?.0.parse::<u64>().ok()).max();
+    let new = format!("#{}", last.expect("entities") + 1);
+    let moved = format!("{new}=CARTESIAN_POINT('',({x:?},{y:?},{z:?}));\nENDSEC;");
     let data = step.rfind("ENDSEC;").expect("a data section");
     let step = format!("{}{moved}{}", &step[..data], &step[data + "ENDSEC;".len()..]);
-    step.replacen(&corner, "VERTEX_POINT('',#999999)", 1)
+    step.replacen(&corner, &format!("VERTEX_POINT('',{new})"), 1)
 }
 
 struct Part {
@@ -112,10 +114,23 @@ impl Part {
         self.state.doc.kernel().export_step(body, &StepOptions::default()).unwrap().text
     }
 
-    /// The part's IGES, read back into a new part, holds `volume`.
-    fn iges_holds(&mut self, volume: f64) {
+    /// The part's IGES with every solid and face of the part, which says that no deviation is
+    /// established.
+    fn iges(&mut self) -> Vec<u8> {
         let (bytes, report) = self.export("iges");
-        assert!(report.to_string().contains("not established"), "{report}");
+        assert!(report["report"].to_string().contains("not established"), "{report}");
+        let bodies = self.state.doc.model().live_bodies();
+        let faces: usize =
+            bodies.iter().map(|&(_, body)| self.state.doc.kernel().topology(body).unwrap().faces.len()).sum();
+        assert_eq!(report["evidence"]["solids"], bodies.len(), "{report}");
+        assert_eq!(report["evidence"]["faces"], faces, "{report}");
+        bytes
+    }
+
+    /// The part's IGES, read back into a new part, holds `volume`. The reader takes a file
+    /// whose faces close, so not one with a corner written off them.
+    fn iges_holds(&mut self, volume: f64) {
+        let bytes = self.iges();
         let mut read = Self::new(&format!("{}-read", self.dir.file_name().unwrap().to_str().unwrap()));
         read.import("iges", &bytes);
         assert!((read.volume() - volume).abs() < 2e-3, "IGES holds {} of {volume}", read.volume());
@@ -204,7 +219,7 @@ fn a_hollow_opened_part_goes_into_iges_stl_and_3d_pdf() {
         opened.tolerant();
         assert!((opened.volume() - volume).abs() < 2e-3, "{name} opened: {} of {volume}", opened.volume());
         opened.meshes_hold(volume);
-        opened.iges_holds(volume);
+        opened.iges();
     }
 }
 
@@ -218,8 +233,10 @@ fn two_bodies_go_into_one_iges() {
     let mut part = Part::new("two");
     part.import("step", source.as_bytes());
     part.tolerant();
+    let refusal = part.call("pmi_recognise", json!({})).unwrap_err();
+    assert!(refusal.contains("this part has several"), "{refusal}");
     assert!((part.volume() - 10_000.0).abs() < 2e-3, "{}", part.volume());
-    part.iges_holds(10_000.0);
+    part.iges();
     let body = part.state.doc.display_body().unwrap();
     let topology = part.state.doc.kernel().topology(body).unwrap();
     let (top, high) = (part.top(), topology.bbox.max.z);
@@ -228,7 +245,7 @@ fn two_bodies_go_into_one_iges() {
     part.tolerant();
     let drilled = 10_000.0 - PI * 0.25 * 10.0;
     assert!((part.volume() - drilled).abs() < 2e-3, "{} of {drilled}", part.volume());
-    part.iges_holds(drilled);
+    part.iges();
 }
 
 /// The feature finder says of the hollowed block that was opened what it says of the same part

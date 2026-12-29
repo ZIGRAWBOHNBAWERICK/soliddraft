@@ -32,6 +32,10 @@ const SAME: f64 = 1e-9;
 /// place between them.
 const BETWEEN: f64 = 1e-6;
 
+/// The most a gap can be stands for the gap up to here, in millimetres: Catallax keeps no smaller
+/// tolerance of an edge.
+const SMALLEST: f64 = 1e-7;
+
 /// Where on an edge its largest gap is.
 #[derive(Clone)]
 enum Place {
@@ -398,7 +402,7 @@ impl Approximate {
                     let ends = &definition.edges[edge].parameters;
                     for sample in samples {
                         let gap = sample.distance_upper_mm.to_f64_nearest() / over;
-                        found[edge].bound |= gap > BETWEEN;
+                        found[edge].bound |= gap > SMALLEST;
                         let place = || curve_place(edge, &sample.parameters);
                         // The place kept is where the edge is farthest off. At its end that is the corner.
                         if sample.parameters.first().is_some_and(|at| ends.contains(at)) {
@@ -412,7 +416,7 @@ impl Approximate {
                 NumericalCheck::ProvedRange { range, upper_mm, .. } => {
                     let (face, edge) = uses.next()?;
                     let upper = upper_mm.to_f64_nearest();
-                    found[edge].bound |= upper > BETWEEN;
+                    found[edge].bound |= upper > SMALLEST;
                     found[edge].face(*face?, upper, || curve_place(edge, range));
                 }
                 _ => {}
@@ -656,31 +660,52 @@ mod tests {
         assert!((here - 0.002).abs() < 1e-8, "{here}");
     }
 
-    /// Where a bore crosses a rod the edge is a spline, and its trace on either face runs at another
-    /// speed. Both are on the faces, so how far apart they are at one parameter is no gap.
+    /// The seam of the bore is written as a spline that is straight and runs unevenly, so at one
+    /// parameter it is up to `apart` mm from its trace. It is on the bore all the same.
+    fn uneven(apart: f64) -> String {
+        let block = include_str!("../../../soliddraft-app/tests/data/bored-block.step");
+        let middle = 3.0 + 2.0 * apart;
+        let spline = format!(
+            "#96=B_SPLINE_CURVE_WITH_KNOTS('',2,(#301,#302,#303),.UNSPECIFIED.,.F.,.F.,(3,3),(0.,1.),.UNSPECIFIED.);\n\
+             #301=CARTESIAN_POINT('',(3.,0.,0.));\n\
+             #302=CARTESIAN_POINT('',(3.,0.,{middle:?}));\n\
+             #303=CARTESIAN_POINT('',(3.,0.,6.));\n"
+        );
+        let text = block.replacen("#96=LINE('',#95,#94);\n", &spline, 1);
+        assert_ne!(text, block);
+        text
+    }
+
+    /// Catallax records how far an edge is from its trace on a face at the same parameter. Where
+    /// the two run at different speeds both can be on the face, and that is no gap.
     #[test]
-    fn an_edge_that_runs_at_another_speed_than_its_trace_is_no_gap() {
-        let kernel = crate::CatallaxKernel::new();
-        let profile = Profile::circle(Plane::XY, [0.0, 0.0].into(), 10.0);
-        let profile = kernel.create_body_from_profile(&OpTag::new("p"), &profile).unwrap().body;
-        let rod = kernel.extrude(&OpTag::new("e"), profile, &Extrude { distance: 30.0, direction: None }).unwrap().body;
-        let placement =
-            HolePlacement { point: Vec3::new(10.0, 0.0, 15.0), direction: Vec3::new(-1.0, 0.0, 0.0), on_face: None };
-        let hole = Hole {
-            placements: vec![placement],
-            diameter: 8.0,
-            depth: HoleDepth::Through,
-            tip: HoleTip::Flat,
-            head: None,
-        };
-        let crossed = kernel.hole(&OpTag::new("h"), rod, &hole).unwrap().body;
-        let step = kernel.export_step(crossed, &StepOptions::default()).unwrap().text;
-        let opened = super::super::cover::tests::open_by(Some(ImportRoute::Tolerant), &step);
+    fn an_edge_that_runs_unevenly_along_its_face_has_no_gap() {
+        let opened = super::super::cover::tests::open(&uneven(0.0025));
         let recorded = opened.measured_by_catallax().unwrap();
         let most = recorded.iter().filter_map(|own| own.gap).fold(0.0, f64::max);
-        assert!(recorded.iter().any(|own| own.bound), "no record is wide, so this proves nothing: {most}");
+        assert!(most > 0.002, "nothing is recorded as wide, so this proves nothing: {most}");
         opened.measure_gaps().unwrap();
-        let fit = opened.fit().unwrap();
-        assert!(fit.gap_mm.unwrap() < 1e-6 && fit.unmeasured == 0, "{fit:?}, recorded {most}");
+        let gaps = opened.edge_gaps().unwrap();
+        assert!(gaps.iter().all(|own| own.gap_mm.is_some_and(|gap| gap < 1e-6)), "{gaps:?}");
+    }
+
+    /// Temporary: which of these the engine reads as uneven.
+    #[test]
+    fn zz_uneven() {
+        for apart in [0.0025, 0.0001, 0.02, 0.5] {
+            for corner in ["6.003", "6."] {
+                let text = uneven(apart).replacen("6.003", corner, 1);
+                let open = || super::super::cover::tests::open(&text);
+                let Ok(opened) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(open)) else {
+                    eprintln!("ZZ {apart} {corner}: exact, or does not open");
+                    continue;
+                };
+                let numerical = matches!(&opened.geometry, Geometry::Opened(own) if own.numerical().is_some());
+                let recorded: Option<Vec<_>> =
+                    opened.measured_by_catallax().map(|own| own.iter().map(|own| (own.gap, own.bound)).collect());
+                let here: Vec<_> = opened.measured_here(None).unwrap().iter().map(|own| own.gap).collect();
+                eprintln!("ZZ {apart} {corner}: numerical {numerical}, recorded {recorded:?}, here {here:?}");
+            }
+        }
     }
 }

@@ -4995,24 +4995,13 @@ mod zz {
                 continue;
             }
             eprintln!("ZZ {name} {solid}: {:?}, {} faces", k.body_accuracy(body), topology.faces.len());
-            let face = topology.faces.iter().find(&on).unwrap();
-            let n = face.normal.unwrap();
-            let x = Vec3::new(-n.y, n.x, 0.0).normalized().unwrap_or(Vec3::new(1.0, 0.0, 0.0));
-            let (u, v) = (point.dot(x), point.dot(n.cross(x)));
-            let from = Instant::now();
-            let plain = |on_face| Hole {
-                placements: vec![HolePlacement { point, direction: into, on_face }],
+            let hole = Hole {
+                placements: vec![HolePlacement { point, direction: into, on_face: None }],
                 diameter: size,
                 depth: HoleDepth::Blind { depth: size },
                 tip: HoleTip::Flat,
                 head: None,
             };
-            let hole = plain(Some(soliddraft_kernel_api::FacePoint::new(face.id, u, v)));
-            let made = k.hole(&OpTag::new("app"), body, &hole).map(|made| k.body_accuracy(made.body));
-            eprintln!("ZZ {name} as the app: {made:?} in {:.1} s", from.elapsed().as_secs_f64());
-            let from = Instant::now();
-            let made = k.hole(&OpTag::new("plain"), body, &plain(None)).map(|made| k.body_accuracy(made.body));
-            eprintln!("ZZ {name} by rounded numbers: {made:?} in {:.1} s", from.elapsed().as_secs_f64());
             let from = Instant::now();
             if let Ok(exact) = k.solid(body) {
                 let standing = exact.standing();
@@ -5022,8 +5011,6 @@ mod zz {
                     let step = k.state().unwrap().step(body).unwrap();
                     let native =
                         native::hole(step, native::Drilled::Exact(&exact), &BTreeMap::new(), body, &hole).unwrap();
-                    let text = format!("{native:?}");
-                    eprintln!("ZZ {name} step of {} characters: {}", text.len(), text.chars().take(700).collect::<String>());
                     let tag = OpTag::new(format!("{way:?}"));
                     let state = k.state().unwrap();
                     let made = k.native(state, &tag, OpKind::Hole, body, &[body], native, None, &[], way);
@@ -5039,6 +5026,26 @@ mod zz {
             let made = made.map(|made| k.body_accuracy(made.body));
             eprintln!("ZZ {name} as read: {made:?} in {:.1} s", from.elapsed().as_secs_f64());
         }
+    }
+
+    fn written(name: &str, url: &str) {
+        let source = fetched(url);
+        let k = CatallaxKernel::new();
+        for solid in k.source_solids(ImportFormat::Step, &source).unwrap() {
+            let Ok(body) = opened(&k, &source, &solid, None) else {
+                eprintln!("ZZ {name} {solid}: does not open");
+                continue;
+            };
+            let from = Instant::now();
+            let Err(refused) = k.export_step(body, &StepOptions::default()) else { continue };
+            let took = from.elapsed().as_secs_f64();
+            let faces = k.topology(body).unwrap().faces.len();
+            eprintln!("ZZ {name} {solid}: {:?}, {faces} faces, {refused:?} in {took:.1} s", k.body_accuracy(body));
+            let from = Instant::now();
+            let stands = k.solid(body).and_then(|exact| exact.standing().map(|_| ()));
+            eprintln!("ZZ {name} {solid} stands {stands:?} in {:.1} s", from.elapsed().as_secs_f64());
+        }
+        eprintln!("ZZ {name}: all asked");
     }
 
     #[test]
@@ -5059,5 +5066,15 @@ mod zz {
     fn zz_lou() {
         let at = [-0.6874566674232483, -59.2, 30.377822875976562];
         drilled("lou", "https://raw.githubusercontent.com/louzhang15/Turret/d1bf3b94b84645d7ae13fcfdd3b920af57571f76/Bubble-machine/Bubble-machine.step", [0.0, -1.0, 0.0], at, 2.1);
+    }
+
+    #[test]
+    fn zz_702() {
+        written("702", &format!("{ABC}00000702_8f22a06b9f7d45968243494a_step_000.step.gz"));
+    }
+
+    #[test]
+    fn zz_aut() {
+        written("aut", "https://raw.githubusercontent.com/YiannisBourkelis/autoptis/e80df6249f36489d956e4a683973fff606d60412/hardware/case/step/autoptis_assembly.step");
     }
 }

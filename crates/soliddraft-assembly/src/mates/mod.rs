@@ -1349,7 +1349,7 @@ pub enum RefusalCode {
     AmbiguousReference,
     /// No face matches a selector.
     NoSuchFace,
-    /// A mate or the source it reads names a configuration other than the default.
+    /// A mate or the source it reads names a configuration the part lacks or cannot be built in.
     UnsupportedConfiguration,
     /// The kernel will not prove this face's plane.
     UnsupportedPlane,

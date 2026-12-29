@@ -47,7 +47,8 @@ A mate's planes are faces or reference planes. A reference plane is one of the p
 Front and Right planes, or a plane feature built on one of them. Commands name a root part by
 its component id, or a part inside a sub-assembly by its path, such as `"5/3"`. A sub-assembly
 is rigid unless it is made flexible; [Rigid and flexible sub-assemblies](#rigid-and-flexible-sub-assemblies)
-says what each moves. Configurations other than the default remain unsupported.
+says what each moves. A mate reads its part in the [configuration](assemblies.md#configurations) the
+assembly shows. It is refused only for a configuration the part lacks or cannot be built in.
 
 Axis-aligned groups keep the original exact solver, rational measurements, placements and
 serialized bytes. The exact path retains its exact-or-refused rule. It never retries a
@@ -852,7 +853,7 @@ the redo stack. Refusals are JSON: `refused` holds the code, with `message`, `ma
 | `dangling_reference` | A stored face is gone at the proposed revision |
 | `ambiguous_reference` | A selector or reference finds several faces |
 | `no_such_face` | A selector finds nothing |
-| `unsupported_configuration` | A mate or its source names a configuration other than the default |
+| `unsupported_configuration` | A mate or its source names a configuration the part lacks or cannot be built in |
 | `unsupported_plane` | The kernel will not prove this face's plane |
 | `unsupported_reference` | A support or pair is outside the family's contract, a profile or slot lacks a proof, a nonparallel Width uses a mode other than Centered, or an exact bound cannot reduce to a coordinate or a difference |
 | `unsupported_placement` | The exact tier cannot prove the requested placement |

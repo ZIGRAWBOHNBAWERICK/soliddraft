@@ -257,7 +257,7 @@ Motion panel's clashes and Hole alignment follow the same rule
 |---|---|
 | `mesh_reference` | A mesh reference body has no exact solid |
 | `unsupported_body` | The kernel will not give the body a mesh, such as a lattice |
-| `unsupported_configuration` | The part is in a configuration other than the default |
+| `unsupported_configuration` | The part is in a configuration it lacks or cannot be built in |
 | `proof_unavailable` | The pinned revision's bytes, a kernel or a body are not available, or a sub-assembly's structure cannot be read |
 
 A sub-assembly whose structure cannot be read at its pinned revision is listed in `skipped`

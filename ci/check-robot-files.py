@@ -37,6 +37,9 @@ MASS, LENGTH, AXIS = 1e-6, 1e-6, 1e-5
 TOUCH = 1e-5
 # The rule categories of usd-validate itself.
 USD_RULES = ("Basic", "Geometry", "Layer", "Layout", "Material", "Other", "Physics")
+# Left out: large arrays belong in a binary file, but the export is text; and a model's origin
+# belongs at the bottom of its bounds, but the export keeps the assembly's, as all formats do.
+USD_LEFT_OUT = ("UsdAsciiPerformanceChecker", "AssetPivotPlacementChecker")
 
 
 class Findings(list):
@@ -90,8 +93,8 @@ def urdf(found, path, expected):
     read = subprocess.run(["check_urdf", str(path)], capture_output=True, text=True)
     said = read.stdout + read.stderr
     found.need(read.returncode == 0 and not re.search(r"^(Error|Warning)", said, re.M), f"{path.name}: check_urdf says {said}")
-    # MuJoCo finds a URDF's meshes by their file names. It merges a link fixed to the world
-    # into the world, and reads no loop or coupling: the loop's joint is not in the file.
+    # MuJoCo finds a URDF's meshes by their file names, and reads no loop or coupling: the
+    # loop's joint is not in the file.
     text = path.read_text()
     assets = {}
     for name in re.findall(r'<mesh filename="([^"]+)"', text):
@@ -100,16 +103,16 @@ def urdf(found, path, expected):
         if mesh.suffix == ".stl" and mesh.is_file():
             assets[mesh.name] = mesh.read_bytes()
     if ".obj" not in text:
-        model = mujoco.MjModel.from_xml_string(text, assets)
+        # By default MuJoCo merges a fixed link into its parent, and its mass goes unread.
+        kept = re.sub(r"<robot\b[^>]*>", r'\g<0><mujoco><compiler fusestatic="false"/></mujoco>', text, count=1)
+        model = mujoco.MjModel.from_xml_string(kept, assets)
         # Its own contacts are all between links, so a URDF's tied links would touch.
         data = mujoco.MjData(model)
         mujoco.mj_forward(model, data)
         if expected:
             links = {model.body(i).name: (float(model.body_mass[i]), data.xipos[i].copy()) for i in range(1, model.nbody)}
             joints = {model.joint(i).name: (data.xanchor[i].copy(), data.xaxis[i].copy()) for i in range(model.njnt)}
-            fused = {n: v for n, v in expected["links"].items() if n in links}
-            found.need(len(fused) >= len(expected["links"]) - 1, f"{path.name}: MuJoCo lost links: {list(links)}")
-            compare(found, f"{path.name} in MuJoCo", {"links": fused, "joints": expected["joints"]}, links, joints)
+            compare(found, f"{path.name} in MuJoCo", expected, links, joints)
 
 
 def sdformat(found, path, expected):
@@ -143,14 +146,14 @@ def sdformat(found, path, expected):
 def validate(found, path):
     """NVIDIA's validator with its own rules. The SimReady packages add the rules of every
     profile to it, so the profile the file declares is checked apart, by `simready_profile`.
-    Only failures count: co-located points are a warning, as each face has its own. The rule
-    that asks for large arrays in a binary file is left out: the export is text."""
+    Only failures count: co-located points are a warning, as each face has its own."""
     with tempfile.TemporaryDirectory() as folder:
         report = pathlib.Path(folder) / "report.json"
         options = [word for category in USD_RULES for word in ("--category", category)]
         read = subprocess.run(
             [str(pathlib.Path(sys.executable).parent / "usd-validate"), "--no-init-rules", *options,
-             "--disable-rule", "UsdAsciiPerformanceChecker", "--json-output", str(report), str(path)],
+             *(word for rule in USD_LEFT_OUT for word in ("--disable-rule", rule)),
+             "--json-output", str(report), str(path)],
             capture_output=True, text=True)
         if not report.is_file():
             found.append(f"{path.name}: usd-validate did not finish: {read.stdout}{read.stderr}")

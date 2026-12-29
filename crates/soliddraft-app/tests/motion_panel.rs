@@ -607,7 +607,9 @@ fn the_side_column_ends_above_the_panel() {
     let mut app = ribbon::app_at(ribbon::blank(), vec2(853.0, 480.0), 1.0);
     case.run(&mut app, |app| {
         app.state_mut().state.push(AppAction::Open(Some(file)));
-        app.run_steps(10);
+        ribbon::until(app, "the press", |app| {
+            app.state().state.assembly.session.as_ref().is_some_and(|s| !s.doc.is_loading())
+        });
         ribbon::run_command(app, "assembly_motion");
         app.run_steps(4);
         let id = egui::Id::new("motion_panel");

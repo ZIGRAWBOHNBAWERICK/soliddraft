@@ -48,7 +48,6 @@ jobs:
       - uses: ./.github/actions/runner-disk
       - uses: ./.github/actions/rust-toolchain
         with:
-          channel: stable
           components: clippy
       # Lane runs only read the caches that hosted.yml saves on main. This one is its lint's.
       - uses: Swatinem/rust-cache@v2
@@ -165,7 +164,6 @@ jobs:
       - uses: ./.github/actions/runner-disk
       - uses: ./.github/actions/rust-toolchain
         with:
-          channel: stable
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:

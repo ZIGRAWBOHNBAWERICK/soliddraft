@@ -20,9 +20,6 @@ use super::*;
 /// Corners this close are one corner, in a body and in what a step left of it.
 const SAME_CORNER: f64 = 1e-6;
 
-/// A corner this close to a surface is on it.
-const ON_SURFACE: f64 = 1e-5;
-
 /// Why a result that touches itself is refused, by the reason a part made here is refused for.
 const TOUCHES: &str = "boolean.self-touching-shell: the result touches itself, with no thickness between";
 
@@ -250,49 +247,6 @@ impl Before {
             accuracy: BodyAccuracy::Tolerant,
             file_mm: None,
         })
-    }
-
-    /// How far each point is from the surface of the face asked for with it. Nothing where that
-    /// cannot be read.
-    fn away(&self, asked: &[(FaceId, Vec3)]) -> KernelResult<Vec<f64>> {
-        let mut away = vec![0.0; asked.len()];
-        let mut curved = Vec::new();
-        for (place, (face, point)) in asked.iter().enumerate() {
-            match self.topology.face(*face).and_then(|info| Some((info.normal?, info.centroid))) {
-                Some((normal, on)) => away[place] = (*point - on).dot(normal).abs(),
-                None => curved.push(place),
-            }
-        }
-        if curved.is_empty() {
-            return Ok(away);
-        }
-        let bodies = (0..self.file.bodies().len())
-            .filter(|index| self.only.as_ref().is_none_or(|only| self.file.source().bodies()[*index].name() == only));
-        on_request_allowance(RequestPolicy::Edit, "read_surfaces", |dec| {
-            let mut surfaces = cover::Surfaces::new();
-            for index in bodies {
-                surfaces.extend(imported::surfaces_of(&self.file, index, dec)?);
-            }
-            for place in curved {
-                let (face, point) = asked[place];
-                let key = self.faces.iter().find(|(key, own)| **own == face && surfaces.contains_key(*key));
-                if let Some((key, _)) = key
-                    && let Some(foot) = surfaces[key].foot(point, None, dec)?
-                {
-                    away[place] = foot.point.distance(point);
-                }
-            }
-            Ok(away)
-        })
-        .map_err(|refusal| crate::query_error("read_surfaces", refusal))
-    }
-
-    /// How far its own statements may be from where they mean, in millimetres.
-    fn slack(&self) -> f64 {
-        /// A file can state a tolerance as large as the part, which tells no place from another.
-        const MOST: f64 = 0.02;
-        let stated = (0..self.file.bodies().len()).map(|index| imported_tolerance(&self.file, index));
-        ON_SURFACE + stated.fold(0.0, f64::max).min(MOST)
     }
 }
 

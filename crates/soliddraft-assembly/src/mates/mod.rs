@@ -59,6 +59,7 @@ pub use pull::{Aim, Freedom, Pull, Pulls};
 pub use reach::Reach;
 pub(crate) use reach::{ReachAsk, Reached, Solids};
 pub(crate) use reference::Known;
+pub(crate) use reference::PartKey;
 pub use reference::{EndpointSelector, FaceSelector, GeneratorChoice, PlaneProof, SupportProof};
 pub use solver::{FreeMotion, SolverState, SolverStatus};
 

@@ -83,7 +83,7 @@ impl Found {
     fn follow(
         &mut self,
         face: FaceId,
-        mut follow: Follow<'_, '_>,
+        follow: Follow<'_, '_>,
         seeds: &[NativeLocation],
         ends: [Vec3; 2],
         dec: &mut Decider,

@@ -34,8 +34,7 @@ use crate::file::{AssemblyPackage, FileError, RefCopy, display_entry, level_entr
 use crate::load::{self, LevelJob, LevelWorker, LoadError, LoadEvent, LoadHandle, Lookup, OpenOptions, Structure};
 use crate::mates::bodies::{self, Gathered, HeldBy, Scope};
 use crate::mates::command::Solved;
-use crate::mates::reference::PartKey;
-use crate::mates::{MateEntry, MateRefusal, Proofs, RefusalCode, SolverStatus};
+use crate::mates::{MateEntry, MateRefusal, PartKey, Proofs, RefusalCode, SolverStatus};
 use crate::mesh::{DisplayMesh, SharedMesh};
 use crate::occurrence::{Flags, OccurrenceIndex, OccurrenceTable, label_of};
 use crate::part_ops::Recheck;
@@ -2751,7 +2750,7 @@ impl AssemblyDocument {
 
     /// The part and revision a definition shows, with what the assembly's cuts add to it, as a
     /// reference pins them. `None` for one drawn from another revision.
-    fn shown_part(&self, def: DefinitionIndex) -> Option<PartKey> {
+    fn part_shown(&self, def: DefinitionIndex) -> Option<PartKey> {
         let Definition { key, state, .. } = self.store.get(def);
         let revision = match &key.cut {
             Some(cut) => crate::cuts::shape::shown_revision(&key.revision, cut),
@@ -2763,7 +2762,7 @@ impl AssemblyDocument {
     /// The part `id` as `r` pins it, when a definition showing it has it rebuilt.
     pub(crate) fn shown_exact(&self, id: DocumentId, r: &DocRef) -> Option<Arc<Mutex<PartDocument>>> {
         let asked = Some((id, r.pinned.clone(), r.configuration.clone()));
-        self.exact.iter().find(|(def, _)| self.shown_part(**def) == asked).map(|(_, part)| part.clone())
+        self.exact.iter().find(|(def, _)| self.part_shown(**def) == asked).map(|(_, part)| part.clone())
     }
 
     /// What [`AssemblyDocument::exact`] rebuilds a definition's part from, so that the
@@ -2797,7 +2796,7 @@ impl AssemblyDocument {
             return;
         }
         // Placing another part empties `exact`. What a check reads is kept by revision.
-        if let Some(shown) = self.shown_part(def) {
+        if let Some(shown) = self.part_shown(def) {
             self.keep_proof_part(shown, part.clone());
         }
         self.exact.insert(def, part);

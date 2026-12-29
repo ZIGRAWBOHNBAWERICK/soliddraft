@@ -821,17 +821,23 @@ pub fn band(app: &App) -> Rect {
     egui::PanelState::load(&app.ctx, command_line::bar_id()).expect("the bar was laid out").outer_rect
 }
 
+/// Clicks the status on the bar at its right end, which stays where it is when a message
+/// leaves the bar and the rest of the status moves over.
+pub fn click_status(app: &mut App) {
+    let status = button_rect(app, "Status details", band(app));
+    click_at(app, status.right_center() - egui::vec2(4.0, 0.0));
+}
+
 /// Everything the status says: what the bar paints, then the details behind it, opened
 /// and closed again with the pointer.
 pub fn status_lines(app: &mut App) -> Vec<String> {
     let band = band(app);
     let mut lines: Vec<String> = painted_in(app, band).into_iter().map(|p| p.text).collect();
-    let details = button_rect(app, "Status details", band);
-    click_at(app, details.center());
+    click_status(app);
     app.run_steps(3);
     let opened = painted(app);
     lines.extend(opened.iter().filter(|p| p.rect.bottom() <= band.top() + TOLERANCE).map(|p| p.text.clone()));
-    click_at(app, details.center());
+    click_status(app);
     app.run_steps(3);
     lines
 }

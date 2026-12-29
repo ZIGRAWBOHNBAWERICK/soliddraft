@@ -350,7 +350,8 @@ pub struct State {
     bevel: Vec<FaceId>,
     min_mm: String,
     max_mm: String,
-    /// The selection seen last frame: a new face selection is a pick.
+    /// The selection seen last frame: a new face selection is a pick, and so is a click on the
+    /// face that is still selected, which [`Self::chosen_again`] tells of.
     seen: Option<Selection>,
     pub kind: Kind,
     name: String,
@@ -804,6 +805,12 @@ impl State {
                 self.target_point = item.target_point;
             }
         }
+    }
+
+    /// A face was clicked. It is a pick whether or not it was selected already: a form emptied
+    /// for its next item leaves the face of the last one selected.
+    pub(crate) fn chosen_again(&mut self) {
+        self.seen = None;
     }
 
     /// Puts a face picked on the model into the table taking picks, then moves on to

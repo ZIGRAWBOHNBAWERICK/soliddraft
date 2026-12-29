@@ -1968,6 +1968,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
         // A click names the face under it; with the Mate panel open it also picks it.
         let face = texel.and_then(|t| s.scene.lock().expect("the scene lock").decode(t));
         s.picked = face.map(|f| s.doc.selection(&f));
+        state.assembly.solids.chosen_again();
         if let Some(selection) = s.picked.clone().filter(|_| mirroring)
             && let Some(name) = selection.face
         {

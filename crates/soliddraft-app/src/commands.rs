@@ -2760,6 +2760,7 @@ fn registry() -> Vec<CommandSpec> {
             .when(crate::scan::can_fit).undo(Undo::Step),
         cmd("import_report", "Import report", Icon::Import, "List every imported file: what it opened as, and why")
             .run(|_| AppAction::ShowImportReport)
+            .both()
             .app_only("It opens a window listing each imported file, what it opened as and why"),
         cmd("scan_workspace", "Scan workspace", Icon::Import, "Show the scan reference and its deviation maps")
             .run(|_| AppAction::ShowScan).outside_sketch().shown(crate::scan::part_active)
@@ -2796,12 +2797,14 @@ fn registry() -> Vec<CommandSpec> {
             "Open an OpenUSD, glTF, URDF, OBJ or STL file as an assembly of its meshes and solids",
         )
         .run(|_| AppAction::ImportScene(None))
+        .both()
         .when(|_| !cfg!(target_arch = "wasm32"))
         .agents(
             Agents::Mcp,
             "Writes the assembly, its sub-assemblies, its mesh reference bodies and a part for each USD \
              solid, then opens the assembly. The tree, names, units, up axis, transforms, colours and joints \
              come from the file; the result's import record says what each came from and what was left out. \
+             Joints are read and not turned into mates. \
              Measure, mass and mates refuse a mesh until assembly_parts turns it into a part with to_solid.",
             crate::scene_import::params,
         )

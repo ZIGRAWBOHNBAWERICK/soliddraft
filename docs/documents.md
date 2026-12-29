@@ -374,12 +374,13 @@ the status bar says so.
 
 ## Autosave and recovery
 
-While a part or drawing has unsaved changes, a part in another tab included, autosave writes a recovery copy of it into
+While a part, an assembly or a drawing has unsaved changes, a part in another tab included, autosave writes a recovery copy of it into
 this run's session folder, `recovery/session-<pid>-<time>/` in the config directory. A
 copy is due when the interval has passed since the first unsaved edit, or sooner after
 the set number of edits (`soliddraft_document::autosave`). The interface captures an
 immutable snapshot of the document data. A writer thread hashes, serializes and writes
-it without display meshes or the drawing's thumbnail. A part snapshot holds no kernel
+it without a part's display meshes or the drawing's thumbnail. An assembly's copy keeps the display
+copies its file keeps, for parts whose files cannot be found. A part snapshot holds no kernel
 bodies, build cache or undo history. The copy is written atomically and never touches
 the user's file.
 
@@ -393,23 +394,27 @@ ask as they do for any unsaved document.
 Saving a document, or replacing it with New or Open, deletes its copy; quitting deletes
 the session folder.
 
-A recovery copy, `<id>.dwprt.recovery` or `<id>.dwdrw.recovery`, is a zip of
+A recovery copy, `<id>.dwprt.recovery`, `<id>.dwasm.recovery` or `<id>.dwdrw.recovery`, is a zip of
 `recovery.json` (`soliddraft-recovery/1`: id, kind, name, the file's path, when it was
-written, its revision, the open form if there was one) and `document`, the document file's bytes.
+written, its revision, the open form if there was one, and `files`) and `document`, the document file's bytes.
+An assembly can show parts and sub-assemblies that no file has: those a STEP file brought in or a
+command made before its first save, and a part taken in with changes that are not saved. Its copy
+holds their bytes in `files/0`, `files/1` and so on, and Restore holds them again as the session did, so
+the assembly opens with its parts and its first save writes them.
 
 Each running app holds a lock on its session folder's `session.lock`. At start, a session
 folder whose lock is free belonged to an app that ended without quitting. Its copies are
 offered for restore when the document was never saved, its file is gone or unreadable,
-the file has another identity, kind or revision, or a form was open with changes in it. A later file timestamp does not prove
+the file has another identity, kind or revision, a form was open with changes in it, or only how the
+document is shown differs, which is in no revision. A later file timestamp does not prove
 that a divergent unsaved branch was saved. Other copies matching the file's identity, kind
 and revision need no recovery and are deleted. Damaged copies are reported once and moved to
 `recovery/damaged/`. A restored document opens with unsaved changes at its old path, and
 its copy stays protected until it is saved. Offers left undecided stay for the next
 start.
 
-New and Open keep a changed part in its own tab rather than replace it. Copies are kept of
-the part in front and of the open drawing, so a part waiting in its tab has none until it is
-in front again. Unsaved work is not dropped without a question: Save, Discard or Cancel is
+New and Open keep a changed part in its own tab rather than replace it. Restoring an assembly or a
+drawing puts it in place of the open one, which is asked about first. Unsaved work is not dropped without a question: Save, Discard or Cancel is
 asked before a tab closes, before another drawing or assembly takes the place of an unsaved
 one, however it arrives, and before quitting, once for each document with changes.
 

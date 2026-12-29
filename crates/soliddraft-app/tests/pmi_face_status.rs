@@ -243,7 +243,10 @@ fn a_stated_design_size_is_the_nominal_in_the_pane_the_callout_step_and_qif() {
     assert!(limits.iter().zip([8.0, 7.95, 8.05]).all(|(a, b)| (a - b).abs() < 1e-9), "{found}");
     assert_eq!(listed(&mut s, "Bore diameter"), ("\u{d8}7.95 +0.1/0".into(), json!([7.95]), json!([8.0])));
     assert_eq!(listed(&mut s, "Boss height"), ("15.05 \u{b1}0.1".into(), json!([15.05]), json!([15.0])));
-    assert_eq!(listed(&mut s, "Slot"), ("20\u{d7}6.02 +0.1/0 R3".into(), json!([20.0, 6.02, 3.0]), json!([20.0, 6.0, 3.0])));
+    assert_eq!(
+        listed(&mut s, "Slot"),
+        ("20\u{d7}6.02 +0.1/0 R3".into(), json!([20.0, 6.02, 3.0]), json!([20.0, 6.0, 3.0]))
+    );
     // What states nothing stays as it is measured.
     assert_eq!(listed(&mut s, "Boss diameter"), ("\u{d8}16 \u{b1}0.1".into(), Value::Null, json!([16.0])));
     let bore = id_of(&s, &f.bore);

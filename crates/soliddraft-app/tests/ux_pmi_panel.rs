@@ -383,6 +383,43 @@ fn callouts(app: &App) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The face an item was just put on stays selected. A click on it for the next item, or after
+/// Clear, is a pick like any other: nothing has to be clicked in between.
+#[test]
+fn a_click_on_the_face_that_is_still_selected_is_taken() {
+    let case = ribbon::case("ux-pmi-same-face");
+    let mut app = ribbon::app(ribbon::plate());
+    case.run(&mut app, |app| {
+        settle(app);
+        ribbon::switch_workspace(app, "inspect");
+        let top = plane(app, [None, None, Some(20.0)], &[[12.0, 8.0, 20.0], [-12.0, 8.0, 20.0], [40.0, 30.0, 20.0]]);
+        let at = find(app, &top);
+        app.state_mut().state.push(AppAction::Select(None));
+        app.run_steps(4);
+        ribbon::click_button(app, "Manufacturing information", ribbon::left_bar(app));
+        app.run_steps(8);
+        ribbon::pmi_sections(app, &["Add item"]);
+        let click = |app: &mut App| {
+            // Long enough after the last click not to be the second of a double click.
+            app.run_steps(30);
+            ribbon::pick_at(app, at);
+            app.run_steps(4);
+            assert_eq!(app.state().state.doc.selection, Some(Selection::Face(top.face)));
+            assert_eq!(picked(app), 1, "the face is in the form once");
+        };
+        click(app);
+        add(app);
+        choose(app, "Kind", "Geometric tolerance");
+        assert_eq!(app.state().state.doc.selection, Some(Selection::Face(top.face)), "it is still selected");
+        click(app);
+        case.frame(app, "picked-again");
+        press(app, "Clear");
+        assert_eq!(picked(app), 0);
+        click(app);
+        click(app);
+    });
+}
+
 #[test]
 fn a_person_puts_the_bracket_s_fourteen_items_on_its_faces() {
     let case = ribbon::case("ux-pmi-panel");

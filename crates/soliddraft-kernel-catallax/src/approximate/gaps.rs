@@ -252,7 +252,8 @@ impl Approximate {
     /// Follows the edges whose widest gap has no place yet, to find it and its cause, and those
     /// of which only a bound is known, to find the gap.
     fn placed(&self, mut readings: Vec<Reading>) -> KernelResult<Vec<Reading>> {
-        let hidden: BTreeSet<EdgeId> = readings.iter().filter(|own| own.between || own.bound).map(|own| own.edge).collect();
+        let hidden: BTreeSet<EdgeId> =
+            readings.iter().filter(|own| own.between || own.bound).map(|own| own.edge).collect();
         if hidden.is_empty() {
             return Ok(readings);
         }

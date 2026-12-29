@@ -2238,9 +2238,7 @@ fn proven_mass(solid: &Solid) -> KernelResult<Option<MassProperties>> {
     }
     // The interval of a fitted body's inertia is shown with it, however wide.
     let inertia_enclosure = mass.inertia.as_ref().map(|tensor| {
-        tensor
-            .each_ref()
-            .map(|row| row.each_ref().map(|entry| [-step::f64_up(&(-&entry.lo)), step::f64_up(&entry.hi)]))
+        tensor.each_ref().map(|row| row.each_ref().map(|entry| [-step::f64_up(&(-&entry.lo)), step::f64_up(&entry.hi)]))
     });
     Ok(Some(MassProperties {
         volume: convert::midpoint(&mass.volume).into(),

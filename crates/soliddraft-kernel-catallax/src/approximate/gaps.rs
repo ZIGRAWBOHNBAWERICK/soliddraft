@@ -692,19 +692,35 @@ mod tests {
     /// Temporary: which of these the engine reads as uneven.
     #[test]
     fn zz_uneven() {
-        for apart in [0.0025, 0.0001, 0.02, 0.5] {
-            for corner in ["6.003", "6."] {
-                let text = uneven(apart).replacen("6.003", corner, 1);
-                let open = || super::super::cover::tests::open(&text);
+        let files = [
+            ("small", include_str!("../../../soliddraft-app/tests/data/zz-small.step")),
+            ("angle", include_str!("../../../soliddraft-app/tests/data/zz-angle.step")),
+            ("near", include_str!("../../../soliddraft-app/tests/data/zz-near.step")),
+            ("large", include_str!("../../../soliddraft-app/tests/data/zz-large.step")),
+        ];
+        for (name, text) in files {
+            for route in [None, Some(ImportRoute::Tolerant)] {
+                let open = || super::super::cover::tests::open_by(route, text);
                 let Ok(opened) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(open)) else {
-                    eprintln!("ZZ {apart} {corner}: exact, or does not open");
+                    eprintln!("ZZ {name} {route:?}: exact, or does not open");
                     continue;
                 };
-                let numerical = matches!(&opened.geometry, Geometry::Opened(own) if own.numerical().is_some());
-                let recorded: Option<Vec<_>> =
-                    opened.measured_by_catallax().map(|own| own.iter().map(|own| (own.gap, own.bound)).collect());
-                let here: Vec<_> = opened.measured_here(None).unwrap().iter().map(|own| own.gap).collect();
-                eprintln!("ZZ {apart} {corner}: numerical {numerical}, recorded {recorded:?}, here {here:?}");
+                let kind = match &opened.geometry {
+                    Geometry::Opened(own) => match own.file.body(own.bodies[0]) {
+                        Some(BodyView::Certified { .. }) => "certified",
+                        Some(BodyView::Numerical(_)) => "numerical",
+                        Some(BodyView::Tolerant { .. }) => "tolerant",
+                        _ => "surfaces",
+                    },
+                    _ => "made",
+                };
+                let recorded = opened.measured_by_catallax();
+                let most = recorded.iter().flatten().filter_map(|own| own.gap).fold(0.0, f64::max);
+                let wide = recorded.iter().flatten().filter(|own| own.bound).count();
+                let here = opened.measured_here(None).map(|r| r.iter().filter_map(|own| own.gap).fold(0.0, f64::max));
+                let _ = opened.measure_gaps();
+                let fit = opened.fit().map(|fit| (fit.gap_mm, fit.unmeasured));
+                eprintln!("ZZ {name} {route:?}: {kind}, recorded {most:.3e}, {wide} wide, here {here:?}, told {fit:?}");
             }
         }
     }

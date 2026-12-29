@@ -682,7 +682,7 @@ mod tests {
         let mut made = None;
         let work = kernel.measure_work(&mut || {
             made = Some(kernel.either_way(&[body], false, |way| {
-                if way == Way::Recipe {
+                if way == crate::Way::Recipe {
                     while catallax_numbers::OperationAllowance::reserve(1_000_000).is_ok() {}
                     return Err(KernelError::Unavailable("no work left".into()));
                 }

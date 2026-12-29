@@ -771,8 +771,13 @@ fn flat(surface: &Surface, within: f64) -> Result<Option<(Vec3, Option<Vec3>)>, 
             let (origin, normal) = plane_vectors(plane)?;
             Some((origin, normal.normalized()))
         }
-        Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(patch)) => {
-            let spline = patch.carrier();
+        Surface::BSpline(support) => {
+            // A sheet read from a file is kept as one patch, or as charts of one surface.
+            let spline = match support {
+                catallax_shapes::SplineSupport::RationalPatch(patch) => patch.carrier(),
+                catallax_shapes::SplineSupport::RationalAtlas(atlas) => atlas.source(),
+                _ => return Ok(None),
+            };
             let points = spline.controls().iter().map(position).collect::<Result<Vec<_>, _>>()?;
             let net: Vec<Vec<Vec3>> = points.chunks(spline.control_count()[1]).map(<[Vec3]>::to_vec).collect();
             level(&net, within).map(|(point, normal)| (point, Some(normal)))

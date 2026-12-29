@@ -12,7 +12,7 @@ use catallax_numbers::{Answer, Rational, Refusal};
 use catallax_recipe::StepId;
 use serde_json::json;
 use soliddraft_kernel_api::{
-    BodyId, IgesExport, IgesOptions, IgesReport, Kernel, KernelError, KernelResult, NOT_ESTABLISHED, OpKind,
+    BodyId, BodyKind, IgesExport, IgesOptions, IgesReport, Kernel, KernelError, KernelResult, NOT_ESTABLISHED, OpKind,
     StepComponent, StepContent, StepDefinition, StepOptions, StepStructure,
 };
 
@@ -115,19 +115,23 @@ pub(super) fn export(kernel: &CatallaxKernel, bodies: &[BodyId], options: &IgesO
 }
 
 /// IGES of a part that is not exact: its faces and edges as they stand, in binary64. The
-/// file states the part's tolerance as its resolution and says that no deviation is proven.
+/// file states the tolerance stored on them as its resolution and says that no deviation is
+/// proven.
 fn as_it_stands(kernel: &CatallaxKernel, bodies: &[BodyId], requested: &Rational) -> KernelResult<IgesExport> {
+    for &body in bodies {
+        if kernel.body_kind(body)? != BodyKind::Solid {
+            return Err(KernelError::cannot(
+                "A surface body that closes nothing cannot be written as IGES",
+                "export the part as STEP",
+            ));
+        }
+    }
     let file = one_file(kernel, bodies)?;
     let mut bytes = Vec::new();
     let report = on_request_allowance(RequestPolicy::Export, "export_iges", |dec| {
         write_iges(&file, &Default::default(), dec, &mut bytes).map_err(|e| writer_refusal(&e))
     })
-    .map_err(|refusal| match refusal.code {
-        "tolerant.open" => {
-            KernelError::cannot("A surface body that closes nothing cannot be written as IGES", "export it as STEP")
-        }
-        _ => query_error("export_iges", refusal),
-    })?;
+    .map_err(|refusal| query_error("export_iges", refusal))?;
     let text = String::from_utf8(bytes).map_err(|e| KernelError::QueryFailed {
         query: "export_iges".into(),
         code: 0,

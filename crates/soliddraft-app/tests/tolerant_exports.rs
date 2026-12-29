@@ -237,6 +237,15 @@ fn a_part_read_as_its_file_has_it_goes_into_iges_stl_and_3d_pdf() {
     part.tolerant();
     part.meshes_hold(480.0);
     part.iges();
+    // The same file with a surface beside the block. A surface that closes nothing has no IGES.
+    let solid = include_str!("data/native-tolerant-vertex.step");
+    let end = "ENDSEC;\nEND-ISO-10303-21;";
+    let mut beside = Part::new("as-filed-and-surface");
+    let source = solid.replace(end, &format!("{}{end}", crate::surface_import::second_copy()));
+    beside.import("step", source.as_bytes());
+    let path = beside.dir.join("out.iges");
+    let refusal = beside.call("export_iges", json!({ "path": path })).unwrap_err();
+    assert!(refusal.starts_with("A surface body"), "{refusal}");
 }
 
 /// Two blocks of one file go into one IGES, as they were opened and after one was drilled, when

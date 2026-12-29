@@ -7,7 +7,7 @@ SolidDraft exports B-rep parts as STEP AP242, IGES 5.3, STL, 3MF or OBJ. The cod
 | Format | Made from | The report's bound |
 |---|---|---|
 | STEP AP242 (`.step`, `.stp`) | the exact B-rep, written by Catallax's exporter | Catallax's proven largest distance between written and exact geometry, rounded up |
-| IGES 5.3 (`.iges`, `.igs`) | supported exact B-rep definitions through Catallax; a part within a tolerance as it stands | proven whole-boundary displacement, including every face and trim; a part within a tolerance states its tolerance and no bound |
+| IGES 5.3 (`.iges`, `.igs`) | supported exact B-rep definitions through Catallax; a part within a tolerance as it stands | proven whole-boundary displacement, including every face and trim; a part within a tolerance has no bound |
 | STL (`.stl`, binary) | Catallax's qualified print mesh, with its native certificate header | certified model, tessellation and file-rounding bound |
 | 3MF (`.3mf`, core specification) | the same qualified closed mesh | the same certified bound |
 | OBJ (`.obj`, Wavefront) | the same qualified mesh, retaining face groups and normals | the same certified bound |

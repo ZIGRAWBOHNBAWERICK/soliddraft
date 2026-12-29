@@ -15,10 +15,6 @@ use soliddraft_kernel_api::{BodyAccuracy, StepOptions, Vec3};
 const BLOCK: &str = include_str!("data/bored-block.step");
 const WHOLE: f64 = 20.0 * 16.0 * 6.0 - 54.0 * PI;
 
-/// A corner this far off its faces is more than opening puts right, so the part stays as its
-/// file has it, hollows and all.
-const OFF: f64 = 0.02;
-
 type Triangles = Vec<[Vec3; 3]>;
 
 /// The STEP text with the corner at `at` written `by` mm higher and its faces as they were,
@@ -224,12 +220,23 @@ fn a_hollow_opened_part_goes_into_iges_stl_and_3d_pdf() {
             part.iges();
         }
         let mut opened = Part::new(&format!("{name}-file"));
-        opened.import("step", off_corner(&part.step(), [10.0, 8.0, 0.0], OFF).as_bytes());
+        opened.import("step", off_corner(&part.step(), [10.0, 8.0, 0.0], 0.003).as_bytes());
         opened.tolerant();
         assert!((opened.volume() - volume).abs() < 2e-3, "{name} opened: {} of {volume}", opened.volume());
         opened.meshes_hold(volume);
         opened.iges();
     }
+}
+
+/// A part that opening leaves as its file has it.
+#[test]
+fn a_part_read_as_its_file_has_it_goes_into_iges_stl_and_3d_pdf() {
+    // A 10 x 8 x 6 mm block with one corner written 0.1 mm off.
+    let mut part = Part::new("as-filed");
+    part.import("step", include_bytes!("data/native-tolerant-vertex.step"));
+    part.tolerant();
+    part.meshes_hold(480.0);
+    part.iges();
 }
 
 /// Two blocks of one file go into one IGES, as they were opened and after one was drilled, when
@@ -294,7 +301,9 @@ fn the_feature_finder_reads_a_hollow_opened_part() {
         assert_eq!(found(&mut walls), expected, "hollowed here, open: {open}");
         // The hollow part as a file, opened.
         let mut opened = Part::new(if open { "read-cup" } else { "read-sealed" });
-        opened.import("step", off_corner(&walls.step(), [10.0, 8.0, 0.0], OFF).as_bytes());
+        // A corner this far off its faces is more than opening puts right, so the part is read
+        // as its file has it, both of its shells with it.
+        opened.import("step", off_corner(&walls.step(), [10.0, 8.0, 0.0], 0.02).as_bytes());
         opened.tolerant();
         assert_eq!(found(&mut opened), expected, "opened hollow, open: {open}");
     }

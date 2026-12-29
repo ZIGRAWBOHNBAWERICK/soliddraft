@@ -62,6 +62,16 @@ class Judgement(unittest.TestCase):
         points, why = score.judge(good())
         self.assertEqual((set(points.values()), why), ({True}, {}))
 
+    def test_a_hole_in_a_body_that_was_not_weighed_is_judged_by_the_written_files(self):
+        def unweighed(facts):
+            for name in ('measured', 'reopened'):
+                body = stage(facts, name)['bodies'][0]
+                del body['volume']
+                body['unmeasured'] = 'not closed'
+        self.assertEqual(self.lost(unweighed), {'shape'})
+        drilled_less = lambda f: unweighed(f) or f['occ']['parts']['0']['drilled'][0].update(cut=5.0, shared=5.0)
+        self.assertEqual(self.lost(drilled_less), {'shape', 'hole'})
+
     def test_each_fault_costs_its_item(self):
         def solids(count):
             return lambda f: f['declared'].update(solids=count) or f['occ']['source'].update(solids=[SOLID] * count)

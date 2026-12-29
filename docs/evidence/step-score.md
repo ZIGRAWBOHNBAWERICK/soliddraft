@@ -18,7 +18,7 @@ Scored with program 6f83d11dab21 (3347 files), program efea3482291a (92 files). 
 | draws | 421 of 422 | 2893 of 2999 | 12 of 12 |
 | tolerance | 415 of 422 | 2641 of 2999 | 8 of 12 |
 | reopens | 421 of 422 | 2911 of 2999 | 12 of 12 |
-| hole | 414 of 415 | 2723 of 2916 | 11 of 12 |
+| hole | 414 of 415 | 2725 of 2916 | 11 of 12 |
 | Not fully judged, so without full marks: OpenCASCADE gave no answer | 0 | 100 | 0 |
 | Opens and draws in 10 s and 2048 MB | 413 of 422 | 2469 of 2999 | 12 of 12 |
 | Bodies, and exact ones | 746, 203 | 10435, 3006 | 18, 0 |

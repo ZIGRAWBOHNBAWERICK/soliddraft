@@ -760,13 +760,19 @@ def missized(seen, hole, before):
     """What is wrong with what a hole took, or None. OpenCASCADE's own drill says what it takes
     from that body; the volumes shown and the written file must both agree."""
     spot = hole['place']
-    solid = lambda bodies: sum(b.get('volume') or 0 for b in bodies if b['solid'])
-    whole = solid(before)
-    ours = whole - solid(hole['bodies'])
-    # Without a file of the part before the hole, only the volumes shown can be compared.
-    wrote, plain = ours, (seen.get('part') or {}).get('solids')
-    if plain:
-        wrote = sum(s['volume'] for s in plain) - sum(s['volume'] for s in seen['hole']['solids'])
+    shown = [[b.get('volume') for b in bodies if b['solid']] for bodies in (before, hole['bodies'])]
+    plain = (seen.get('part') or {}).get('solids')
+    wrote = sum(s['volume'] for s in plain) - sum(s['volume'] for s in seen['hole']['solids']) if plain else None
+    # A body that is not weighed shows no volume to take from. The written files alone say then.
+    if None not in shown[0] + shown[1]:
+        whole = sum(shown[0])
+        ours = whole - sum(shown[1])
+        # Without a file of the part before the hole, only the volumes shown can be compared.
+        wrote = ours if wrote is None else wrote
+    elif plain:
+        whole, ours = sum(s['volume'] for s in plain), wrote
+    else:
+        return None
     # Either reader's volume of a curved part is off by this much, more than a small hole.
     most = math.pi * (spot['diameter'] / 2) ** 2 * spot['depth']
     slack = 0.02 * most + NOISE * whole

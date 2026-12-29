@@ -1,23 +1,16 @@
 //! Converts a shell request into an origin-named Catallax operation.
 //!
-//! The caller resolves each selected handle against the input solid. This module
+//! The caller names the selected faces against the body the step reads. This module
 //! neither measures geometry nor changes the body arena; construction and proof
 //! remain with the existing native-operation application path.
 
 use catallax_recipe::{FaceRef, Number, Operation, StepId};
-use soliddraft_kernel_api::{FaceId, KernelError, KernelResult};
+use soliddraft_kernel_api::{KernelError, KernelResult};
 
-/// Preserve selected face origins and the application's round-trip decimal.
-/// An empty selection requests a closed shell, as in the kernel API.
-pub(crate) fn operation(
-    body: StepId,
-    open_faces: &[FaceId],
-    thickness: f64,
-    mut resolve: impl FnMut(FaceId) -> KernelResult<FaceRef>,
-) -> KernelResult<Operation> {
-    let thickness = wall(thickness)?;
-    let open = open_faces.iter().map(|face| resolve(*face)).collect::<KernelResult<Vec<_>>>()?;
-    Ok(Operation::Shell { body, open, thickness })
+/// Preserve the names of the open faces and the application's round-trip decimal.
+/// No open face requests a closed shell, as in the kernel API.
+pub(crate) fn operation(body: StepId, open: Vec<FaceRef>, thickness: f64) -> KernelResult<Operation> {
+    Ok(Operation::Shell { body, open, thickness: wall(thickness)? })
 }
 
 /// Opens every face with the one reference `{}`, never a list of the faces' origins, so

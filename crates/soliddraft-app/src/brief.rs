@@ -73,7 +73,6 @@ pub(crate) fn record(record: &RepairRecord) -> Value {
         if change["approval"] == "declined" { f64::INFINITY } else { mm(change, "max_movement_mm") }
     });
     worst(&mut value, "face_tolerances", |face| mm(face, "deviation_upper_mm"));
-    worst(&mut value, "source_incidence", |face| mm(face, "source_to_result_upper_mm"));
     shorten(&mut value);
     value
 }

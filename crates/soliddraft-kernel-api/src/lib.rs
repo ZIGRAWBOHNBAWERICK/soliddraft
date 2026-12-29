@@ -89,9 +89,8 @@ pub use iges::{IgesExport, IgesOptions, IgesReport};
 pub use import::{
     Approval, DecimalBounds, Decision, Disposition, EarlierFace, EarlierNumbering, FaceTolerance, FileReplacement,
     FileReplacementRequest, ImportFormat, ImportOptions, ImportPose, ImportRoute, ImportStepRequest, ImportStepResult,
-    ImportedBody, PROPOSALS_FORMAT, PlanarRepairMethod, Proposal, ProposalSet, REPAIR_FORMAT, RepairChange,
-    RepairDerivative, RepairRecord, RepairSource, ReplacedImport, SharedJson, SourceIncidence, question_id,
-    question_index,
+    ImportedBody, PROPOSALS_FORMAT, Proposal, ProposalSet, REPAIR_FORMAT, RepairChange, RepairDerivative, RepairRecord,
+    RepairSource, ReplacedImport, SharedJson, question_id, question_index,
 };
 pub use interrupt::{Interrupt, Registration, Stopper};
 pub use lookup::Lookup;

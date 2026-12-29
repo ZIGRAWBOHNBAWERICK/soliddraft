@@ -84,7 +84,7 @@ pub struct Proposal {
     pub question: String,
     /// The source entities involved, such as `#12`.
     pub entities: Vec<String>,
-    /// `seam_close`, `planar_incidence`, `body_gap` or `opening`.
+    /// `seam_close`, `body_gap` or `opening`.
     pub kind: String,
     /// The certified lower bound of the gap, in millimetres.
     pub distance_min_mm: String,
@@ -201,49 +201,10 @@ pub struct FaceTolerance {
     pub feature_size_squared_mm2: String,
 }
 
-/// How an inconsistent planar source was made exactly incident.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PlanarRepairMethod {
-    /// Keep shared vertices and refit planar carriers through their boundary wires.
-    RefitPlanes,
-    /// Keep carriers and project each shared vertex onto all its incident planes.
-    SnapSharedVertices,
-}
-
-/// Source interpretation and complete face bounds for one planar incidence repair.
-///
-/// The source face is its vertex boundary projected onto its declared plane.
-/// The measured discrepancy covers the supplied vertices and finite line-carrier
-/// pieces separately from geometric deviation against that projected patch.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SourceIncidence {
-    /// Source solid entity.
-    pub solid: String,
-    /// Source face entity.
-    pub face: String,
-    /// Candidate construction, selected deterministically for the solid.
-    pub method: PlanarRepairMethod,
-    /// Versioned source interpretation, always `projected_vertex_boundary/1`.
-    pub source_definition: String,
-    /// Lower bound on maximum source-to-projection correspondence displacement.
-    pub source_discrepancy_lower_mm: String,
-    /// Upper bound over the complete source fan and finite boundary pieces.
-    pub source_discrepancy_upper_mm: String,
-    /// Whole-face Hausdorff lower bound from the projected source to the result.
-    pub geometric_deviation_lower_mm: String,
-    /// Whole-face Hausdorff upper bound from the projected source to the result.
-    pub geometric_deviation_upper_mm: String,
-    /// Direct bound against source constraints, not a sum of the preceding bounds.
-    pub source_to_result_upper_mm: String,
-    /// Maximum movement of a supplied vertex, separate from face deviation.
-    pub vertex_movement_upper_mm: String,
-}
-
-/// The change record of one import, including source cleanup certificates.
+/// The change record of one import.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepairRecord {
-    /// The versioned record format, including source cleanup or mesh admission.
+    /// The versioned record format, or the one of a mesh.
     pub format: String,
     /// The source file.
     pub source: RepairSource,
@@ -255,9 +216,6 @@ pub struct RepairRecord {
     /// The repaired faces' deviations from the source.
     #[serde(default)]
     pub face_tolerances: Vec<FaceTolerance>,
-    /// Whole-face bounds for repairs of inconsistent source definitions.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub source_incidence: Vec<SourceIncidence>,
     /// Kernel admission controls and evidence for a tolerant STEP import. It describes
     /// this reading of the file and is never saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -275,8 +233,7 @@ impl RepairRecord {
     pub fn largest_movement_mm(&self) -> Option<f64> {
         let changes = self.changes.iter().filter(|c| c.approval != Approval::Declined).map(|c| &c.max_movement_mm);
         let faces = self.face_tolerances.iter().map(|f| &f.deviation_upper_mm);
-        let sources = self.source_incidence.iter().map(|s| &s.source_to_result_upper_mm);
-        changes.chain(faces).chain(sources).filter_map(|mm| mm.parse().ok()).filter(|mm| *mm > 0.0).reduce(f64::max)
+        changes.chain(faces).filter_map(|mm| mm.parse().ok()).filter(|mm| *mm > 0.0).reduce(f64::max)
     }
 }
 

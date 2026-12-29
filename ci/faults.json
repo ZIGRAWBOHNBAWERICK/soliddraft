@@ -117,8 +117,8 @@
       "changes": [
         {
           "file": "crates/soliddraft-kernel-catallax/src/lib.rs",
-          "find": "let operation = shell::operation(state.step(body)?, open, thickness, |face| solid.face_ref(face, body))?;",
-          "put": "let thickness = if FAULT { thickness * 1.1 } else { thickness };\n            let operation = shell::operation(state.step(body)?, open, thickness, |face| solid.face_ref(face, body))?;"
+          "find": "let operation = shell::operation(state.step(body)?, open, thickness)?;",
+          "put": "let thickness = if FAULT { thickness * 1.1 } else { thickness };\n                let operation = shell::operation(state.step(body)?, open, thickness)?;"
         }
       ]
     },

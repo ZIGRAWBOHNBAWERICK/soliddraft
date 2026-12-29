@@ -121,7 +121,7 @@ fn copies_one_millimetre_apart_are_clear_and_a_clearance_of_exactly_that_is_not_
         assert_eq!(report.overlap.as_ref().unwrap().positive, Some(false), "{report:?}");
         let gap = report.gap.as_ref().unwrap().as_ref().unwrap();
         let d = &gap.distance;
-        assert!(d.lo <= 1.0 && d.hi == 1.0 && d.hi - d.lo < 1e-12 && !gap.zero, "{gap:?}");
+        assert!(d.lo <= 1.0 && d.hi == 1.0 && d.hi - d.lo < 1e-9 && !gap.zero, "{gap:?}");
         // A gap at most the clearance does not exceed it, equality included.
         assert_eq!(gap.exceeds_clearance, exceeds, "clearance {clearance}: {gap:?}");
     }

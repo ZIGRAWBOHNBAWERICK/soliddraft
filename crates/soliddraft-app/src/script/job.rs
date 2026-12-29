@@ -231,7 +231,8 @@ pub(crate) fn start(state: &mut AppState, task: Task, whose: Whose) -> Result<()
 /// The part a task works on: a copy of the open one, or an empty one for a standard part.
 fn copy_for(state: &AppState, whose: &Whose) -> Document {
     match whose {
-        Whose::Place(placing) => crate::generators::empty(state, placing.generator.title),
+        // Nobody sees it before it is placed, so it is not drawn here.
+        Whose::Place(placing) => crate::generators::empty(state, placing.generator.title).scratch(),
         _ => state.doc.scratch(),
     }
 }

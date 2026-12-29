@@ -422,7 +422,6 @@ fn parts_the_exact_solids_settle_are_not_searched() {
 
 /// A shaft in its hole, both leaning: what rounding leaves of it is no overlap.
 #[test]
-#[ignore = "waits for contacts told to within the tolerance"]
 fn a_leaning_shaft_in_its_hole_is_not_searched() {
     let leaning = |y: f64| Placement::new(DQuat::from_rotation_x(0.7), DVec3::new(0.0, y, 0.0));
     not_searched(&[([Kind::Pierced, Kind::Disc], [16.0, 8.0], leaning((-40.0_f64).next_up()), Outcome::Touching)]);

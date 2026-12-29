@@ -8,23 +8,35 @@ use egui_kittest::kittest::Queryable;
 use soliddraft_app::{
     commands,
     document::{Document, FeatureKind, FeatureStatus, PlaneKind, SketchPlane},
+    import::{Preview, Review, commit},
     state::AppAction,
 };
 use soliddraft_kernel_api::ImportFormat;
 
 const BOX: &[u8] = include_bytes!("../../../ci/fixtures/import/occt-box.igs");
 const SPHERE: &[u8] = include_bytes!("../../../ci/fixtures/import/occt-sphere.igs");
+const STRETCHED: &[u8] = include_bytes!("../../../ci/fixtures/import/stretched-sphere.igs");
 const REFUSAL: &str =
     "This IGES file uses a transform that changes lengths or angles. It cannot be imported without changing the shape.";
+
+/// The transform of the sphere is a turn with its sines and cosines rounded, and is read as the turn.
+#[test]
+fn a_rounded_turn_opens_as_the_turn() {
+    let mut doc = Document::new("Sphere", soliddraft_app::startup::kernel());
+    let preview = Preview::from_source(&doc, "sphere.igs", SPHERE.to_vec(), ImportFormat::Iges).unwrap();
+    commit(&mut doc, &preview, &Review::default()).unwrap();
+    let volume = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
+    assert!((volume - 32.0 / 3.0 * std::f64::consts::PI).abs() < 1e-6, "{volume}");
+}
 
 #[test]
 fn corpus_iges_review_cancel_accept_reopen_and_refusal_in_edit_suite() {
     let case = ribbon::case("iges-import");
     // The extension deliberately disagrees. Reopening must use the saved format.
     let source = case.path("box.step");
-    let refused = case.path("sphere.igs");
+    let refused = case.path("stretched.igs");
     std::fs::write(&source, BOX).unwrap();
-    std::fs::write(&refused, SPHERE).unwrap();
+    std::fs::write(&refused, STRETCHED).unwrap();
     {
         let layout = "edit_suite";
         let mut app = ribbon::app(Document::new("IGES import", soliddraft_app::startup::kernel()));

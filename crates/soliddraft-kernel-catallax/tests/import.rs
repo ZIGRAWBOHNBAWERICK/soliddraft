@@ -27,8 +27,10 @@ fn certified_record(name: &str, source: &[u8]) -> RepairRecord {
 }
 
 #[test]
-fn source_incidence_certificates_round_trip() {
-    let source = include_bytes!("fixtures/planar-source-incidence.step");
+fn a_solid_whose_flats_were_rounded_opens_exact_and_reopens_the_same() {
+    // A side of the block leans off its corners by a third of a millionth of a micrometre.
+    let source = include_str!("fixtures/planar-source-incidence.step").replace("(0.000001,0,1)", "(0.00000000001,0,1)");
+    let source = source.as_bytes();
     let feature = ImportStepFeature::new("incidence.step", source.to_vec());
     let certificate = certified_record(&feature.source_name, source);
     let kernel = CatallaxKernel::new();
@@ -50,8 +52,7 @@ fn source_incidence_certificates_round_trip() {
         kernel.body_accuracy(imported.bodies[0].result.body).unwrap(),
         soliddraft_kernel_api::BodyAccuracy::Exact
     );
-    assert_eq!(imported.record.format, catallax_import::INCIDENCE_REPAIR_FORMAT);
-    assert_eq!(imported.record.source_incidence.len(), 1);
+    assert_eq!(imported.record.format, soliddraft_kernel_api::REPAIR_FORMAT);
     assert_eq!(imported.record, certificate);
     let saved = ImportStepRequest { route: Some(imported.record.route()), ..request };
     let reopened = kernel.import_step(&OpTag::new("reopened"), &saved).unwrap();
@@ -251,7 +252,7 @@ fn spheres_tori_and_non_unit_cones_import_display_and_replay() {
 }
 
 #[test]
-fn saved_binary_noise_cleanup_keeps_its_measured_bounds_on_reopen() {
+fn a_cylinder_whose_corners_are_off_by_rounding_opens_exact_and_replays() {
     let source = exported_source(serde_json::json!({"op":"cylinder","radius":"2","height":"5"}));
     let text = String::from_utf8(source).unwrap();
     let noisy = text
@@ -259,8 +260,7 @@ fn saved_binary_noise_cleanup_keeps_its_measured_bounds_on_reopen() {
         .replace("(2.,0.,5.)", "(2.,-7.3478807948841188E-16,5.)");
     let certificate = certified_record("noisy.step", noisy.as_bytes());
     let record = round_trip_source("noisy.step", noisy.as_bytes(), 20.0 * std::f64::consts::PI, Some(&certificate));
-    assert!(record.derivative.is_some());
-    assert_eq!(record.face_tolerances.len(), 3);
+    assert!(record.tolerant.is_none(), "it is exact");
     assert!(record.face_tolerances.iter().all(|f| f.deviation_upper_mm.parse::<f64>().unwrap() < 1e-9));
 }
 

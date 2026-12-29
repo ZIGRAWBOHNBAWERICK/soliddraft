@@ -3,12 +3,13 @@
 use glam::DVec3;
 use soliddraft_assembly::{
     AssemblyCut, AssemblyDocument, CutKind, CutProfile, CutScope, CutStart, LastHole, NewCut, OccurrencePath,
-    SharedParts, WritePlan, hole_sizes,
+    SharedParts, StartFace, WritePlan, hole_sizes,
 };
 use soliddraft_model::hole_wizard::HoleFit;
 use soliddraft_model::thread::INTERNAL_CLASSES;
 
 use super::{CutAction, CutTool, Request, make};
+use crate::assembly::AssemblySession;
 use crate::number_field::NumberField;
 use crate::state::{AppState, NoteKind};
 use crate::theme;
@@ -23,6 +24,12 @@ pub struct Draft {
     start: Option<CutStart>,
     /// How far the start moved from where it was picked, along the face.
     nudge: [f64; 2],
+    /// The face `start` is on, or why it could not be read, and the start it was read for.
+    face: Option<(CutStart, Result<StartFace, String>)>,
+    /// The two edges of it that distances are given from.
+    sides: Option<[usize; 2]>,
+    /// What the last click snapped to.
+    snapped: Option<&'static str>,
     /// The parts offered, and what the list says of one that is not shown on the line.
     offered: Vec<(OccurrencePath, &'static str)>,
     /// Whether each part offered so far is cut. One left out stays left out.
@@ -61,6 +68,9 @@ impl Default for Draft {
             was: None,
             start: None,
             nudge: [0.0; 2],
+            face: None,
+            sides: None,
+            snapped: None,
             offered: Vec::new(),
             ticks: Vec::new(),
             apart: Vec::new(),
@@ -99,6 +109,7 @@ impl Draft {
         if self.start != start {
             self.start = start;
             self.nudge = [0.0; 2];
+            (self.sides, self.snapped) = (None, None);
         }
         // A part put in later may be given the place of one that went, not its tick. A cut being
         // changed keeps the parts it has, there or not.
@@ -150,10 +161,34 @@ impl Draft {
     /// The start as the fields move it.
     fn start(&self) -> Option<CutStart> {
         let mut start = self.start.clone()?;
+        if self.nudge == [0.0; 2] {
+            return Some(start);
+        }
         let [normal, across] = [start.normal, start.x_dir].map(DVec3::from_array);
         let moved = DVec3::from_array(start.point) + across * self.nudge[0] + normal.cross(across) * self.nudge[1];
-        start.point = moved.to_array();
+        start.point = moved.to_array().map(|v| (v * 1e9).round() / 1e9 + 0.0);
         Some(start)
+    }
+
+    /// Reads the face the start is on when that is another one, and picks the edges to measure from.
+    fn read_face(&mut self, doc: &mut AssemblyDocument) {
+        let Some(start) = &self.start else { return };
+        if self.face.as_ref().is_some_and(|(of, _)| of == start) {
+            return;
+        }
+        let read = doc.start_face(start);
+        let at = DVec3::from_array(start.point);
+        self.sides = read.as_ref().ok().and_then(|face| face.nearest_sides(at));
+        self.face = Some((start.clone(), read));
+    }
+
+    /// Puts the start at `to`, a point of its face.
+    fn put_at(&mut self, to: DVec3) {
+        let Some(start) = &self.start else { return };
+        let [from, normal, across] = [start.point, start.normal, start.x_dir].map(DVec3::from_array);
+        let moved = to - from;
+        self.nudge = [moved.dot(across), moved.dot(normal.cross(across))];
+        self.snapped = None;
     }
 
     fn kind(&self) -> CutKind {
@@ -252,13 +287,149 @@ pub(super) fn edit(state: &mut AppState, id: u32) {
 pub(super) fn pick(state: &mut AppState, path: &OccurrencePath, origin: DVec3, dir: DVec3) {
     let Some(s) = state.assembly.session.as_mut() else { return };
     match s.doc.cut_start_under(path, origin, dir) {
-        Ok(start) => {
+        Ok(mut start) => {
+            let face = s.doc.start_face(&start);
+            let snap = face.as_ref().ok().and_then(|face| snap(s, &start, face));
+            if let Some((centre, _)) = snap {
+                start.point = centre.to_array();
+            }
             let draft = &mut state.assembly.cuts;
+            draft.sides = face.as_ref().ok().and_then(|face| face.nearest_sides(start.point.into()));
+            draft.snapped = snap.map(|(_, words)| words);
+            draft.face = Some((start.clone(), face));
             draft.start = Some(start);
             draft.nudge = [0.0; 2];
             draft.asked = None;
         }
         Err(why) => state.note(crate::geometry_message::for_user(&why), NoteKind::Info),
+    }
+}
+
+/// How near a click comes to a centre, and to a round edge, to be on it, in points.
+const NEAR_CENTRE: f32 = 12.0;
+const NEAR_EDGE: f32 = 8.0;
+
+/// The centre a click at `start` is meant for, as the view shows it: that of the round edge it is
+/// on, or one it is next to. In the part's frame.
+fn snap(s: &AssemblySession, start: &CutStart, face: &StartFace) -> Option<(DVec3, &'static str)> {
+    let rect = s.viewport.rect;
+    if !rect.is_positive() {
+        return None;
+    }
+    let world = s.doc.table().world(s.doc.table().find(&start.path)?);
+    let project = |p: DVec3| s.viewport.camera.project(world.apply(p).as_vec3(), rect);
+    let at = DVec3::from_array(start.point);
+    let clicked = project(at)?;
+    let away = |p: DVec3| project(p).map_or(f32::INFINITY, |p| p.distance(clicked));
+    let round = |centre| (centre, "On the centre of the round edge");
+    let centres = face.rounds.iter().map(|r| round(r.centre)).chain([(face.middle, "On the middle of the face")]);
+    let near = centres.map(|(p, words)| (away(p), (p, words))).filter(|(d, _)| *d <= NEAR_CENTRE);
+    let edges = face.rounds.iter().filter(|r| r.whole).filter_map(|r| {
+        let on = r.centre + (at - r.centre).try_normalize()? * r.radius;
+        Some((away(on), round(r.centre))).filter(|(d, _)| *d <= NEAR_EDGE)
+    });
+    near.chain(edges).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, found)| found)
+}
+
+/// What a straight edge of the face is called: where it is on the face when it runs along one of
+/// the face's directions.
+fn edge_name(face: &StartFace, side: usize) -> String {
+    let [a, b] = face.sides[side].map(|p| face.position(p));
+    let same = |i: usize| (a[i] - b[i]).abs() < 1e-6;
+    match (same(0), same(1)) {
+        (true, _) => format!("Edge at X {}", (a[0] * 1e3).round() / 1e3 + 0.0),
+        (_, true) => format!("Edge at Y {}", (a[1] * 1e3).round() / 1e3 + 0.0),
+        _ => format!("Slanted edge {}", side + 1),
+    }
+}
+
+fn placing(ui: &mut egui::Ui, value: &mut f64, name: &str) -> bool {
+    let response = ui.add(NumberField::new(value).speed(0.1).max_decimals(4).suffix(" mm"));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, name));
+    response.changed()
+}
+
+/// Where the cut starts on its face: its position there, as a Hole's, and how far it is from two
+/// edges. Each says where the start is now and moves it when typed.
+fn place_fields(ui: &mut egui::Ui, draft: &mut Draft, doc: &mut AssemblyDocument) {
+    draft.read_face(doc);
+    let Some(at) = draft.start().map(|start| DVec3::from_array(start.point)) else { return };
+    let face = match &draft.face {
+        Some((_, Ok(face))) => face.clone(),
+        Some((_, Err(why))) => {
+            crate::look::warning(ui, crate::geometry_message::for_user(why));
+            return;
+        }
+        None => return,
+    };
+    let mut to = None;
+    let mut position = face.position(at);
+    ui.label("Position on the face");
+    ui.horizontal(|ui| {
+        let mut changed = false;
+        for (value, name) in position.iter_mut().zip(["X", "Y"]) {
+            ui.label(name);
+            changed |= placing(ui, value, &format!("Position {name}"));
+        }
+        if changed {
+            to = Some(face.origin + face.x * position[0] + face.y * position[1]);
+        }
+    });
+    if let Some(sides) = &mut draft.sides {
+        ui.label("Distance from two edges");
+        for i in 0..2 {
+            let other = sides[1 - i];
+            ui.horizontal(|ui| {
+                let picked = sides[i];
+                egui::ComboBox::from_id_salt(("cut_edge", i)).selected_text(edge_name(&face, picked)).show_ui(
+                    ui,
+                    |ui| {
+                        for side in face.crossing(other) {
+                            ui.selectable_value(&mut sides[i], side, edge_name(&face, side));
+                        }
+                    },
+                );
+                let mut distance = face.from_side(sides[i], at);
+                if placing(ui, &mut distance, ["Distance from the first edge", "Distance from the second edge"][i]) {
+                    to = Some(face.at_distance(at, sides[i], other, distance));
+                }
+            });
+        }
+    }
+    if let Some(to) = to {
+        draft.put_at(to);
+    }
+    if let Some(words) = draft.snapped {
+        note(ui, words);
+    }
+}
+
+/// Marks where the cut starts, with the distances to the two edges it is measured from.
+pub(crate) fn paint(painter: &egui::Painter, draft: &Draft, s: &AssemblySession, rect: egui::Rect) {
+    let (Some(_), Some(start), Some((_, Ok(face)))) = (draft.open, draft.start(), &draft.face) else { return };
+    let Some(row) = s.doc.table().find(&start.path) else { return };
+    let world = s.doc.table().world(row);
+    let painter = painter.with_clip_rect(rect);
+    let project = |p: DVec3| s.viewport.camera.project(world.apply(p).as_vec3(), rect);
+    let at = DVec3::from_array(start.point);
+    let Some(centre) = project(at) else { return };
+    let stroke = egui::Stroke::new(1.5, theme::accent());
+    for side in draft.sides.into_iter().flatten() {
+        let Some(foot) = project(face.foot(side, at)) else { continue };
+        painter.line_segment([centre, foot], stroke);
+        if let Some(ends) = face.sides[side].iter().map(|p| project(*p)).collect::<Option<Vec<_>>>() {
+            painter.line_segment([ends[0], ends[1]], egui::Stroke::new(3.0, theme::accent_alpha(140)));
+        }
+        let distance = (face.from_side(side, at) * 1e3).round() / 1e3 + 0.0;
+        let words = painter.layout_no_wrap(distance.to_string(), theme::font(theme::text::SMALL), theme::accent());
+        let place = centre + (foot - centre) * 0.5;
+        let label = egui::Align2::CENTER_CENTER.anchor_size(place, words.size());
+        painter.rect_filled(label.expand(3.0), 3.0, theme::panel());
+        painter.galley(label.min, words, theme::accent());
+    }
+    painter.circle_stroke(centre, 5.0, stroke);
+    for arm in [egui::vec2(9.0, 0.0), egui::vec2(0.0, 9.0)] {
+        painter.line_segment([centre - arm, centre + arm], stroke);
     }
 }
 
@@ -422,19 +593,15 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState) {
         let label = |doc: &AssemblyDocument, path: &OccurrencePath| {
             doc.table().find(path).map_or_else(|| path.to_string(), |row| names[row.0 as usize].clone())
         };
-        match &draft.start {
+        match draft.start.as_ref().map(|start| start.path.clone()) {
             None => {
                 ui.label("Click a flat face in the view where it starts");
+                note(ui, "A click on a round edge, or by the middle of the face, takes its centre.");
             }
-            Some(start) => {
-                ui.label(format!("Starts on {}", label(doc, &start.path)));
-                ui.horizontal(|ui| {
-                    ui.label("Move");
-                    for value in &mut draft.nudge {
-                        ui.add(NumberField::new(value).speed(0.1).suffix(" mm"));
-                    }
-                });
-                note(ui, "Click another face to start there instead.");
+            Some(path) => {
+                ui.label(format!("Starts on {}", label(doc, &path)));
+                place_fields(ui, draft, doc);
+                note(ui, "Click the face again, or another one, to start there instead.");
             }
         }
         ui.add_space(4.0);
@@ -565,6 +732,90 @@ pub(crate) mod tests {
     fn click(h: &mut Harness<'static, AppState>, label: &str) {
         h.get_by_label(label).click();
         h.run_steps(3);
+    }
+
+    /// Types `text` over the number field called `label`.
+    fn enter(h: &mut Harness<'static, AppState>, label: &str, text: &str) {
+        h.get_by_label(label).focus();
+        h.run_steps(3);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+    }
+
+    /// The start of the cut the panel would make, on the face it is on.
+    fn at(h: &Harness<'static, AppState>) -> [f64; 3] {
+        h.state().assembly.cuts.start().expect("a start").point
+    }
+
+    /// The plates are 40 by 40, so the hole typed 5 and 12 from their middle is 15 from the edge at
+    /// X 20 and 8 from the one at Y 20. It is there in the assembly, and the fields say so again.
+    #[test]
+    fn a_hole_series_goes_where_it_is_typed_and_says_where_it_is() {
+        let (mut state, [upper, ..], _) = stack("placed");
+        open(&mut state, CutTool::Holes);
+        pick(&mut state, &upper, DVec3::new(6.8338, 4.754, 50.0), DVec3::NEG_Z);
+        let mut h = panel(state);
+        assert_eq!(at(&h), [6.8338, 4.754, 10.0]);
+        enter(&mut h, "Position X", "5");
+        enter(&mut h, "Position Y", "15");
+        assert_eq!(at(&h), [5.0, 15.0, 10.0]);
+        click(&mut h, "Create hole series");
+        let made = doc(h.state_mut()).assembly().cuts[0].clone();
+        assert_eq!(made.start.point, [5.0, 15.0, 10.0]);
+        // The clearance hole of an M6 screw is 6.6 wide: its wall is there on the part shown.
+        let row = doc(h.state_mut()).table().find(&upper).unwrap();
+        let shown = doc(h.state_mut()).table().definition(row);
+        let mesh = doc(h.state_mut()).store().get(shown).mesh.clone().unwrap();
+        let wall = mesh.positions.iter().map(|p| DVec3::new(p[0].into(), p[1].into(), 0.0));
+        let near = wall.map(|p| p.distance(DVec3::new(5.0, 15.0, 0.0))).filter(|d| *d < 4.0).fold(f64::MAX, f64::min);
+        assert!((near - 3.3).abs() < 1e-3, "{near}");
+
+        edit(h.state_mut(), made.id);
+        h.run_steps(3);
+        let face = h.state().assembly.cuts.face.clone().unwrap().1.unwrap();
+        assert_eq!(face.position(at(&h).into()), [5.0, 15.0]);
+        let sides = h.state().assembly.cuts.sides.unwrap();
+        assert_eq!(sides.map(|side| edge_name(&face, side)), ["Edge at Y 20", "Edge at X 20"]);
+        assert_eq!(sides.map(|side| face.from_side(side, at(&h).into())), [5.0, 15.0]);
+        // A distance typed moves it square to that edge, and leaves the other distance.
+        enter(&mut h, "Distance from the first edge", "8");
+        assert_eq!(at(&h), [5.0, 12.0, 10.0]);
+        enter(&mut h, "Distance from the second edge", "30");
+        assert_eq!(at(&h), [-10.0, 12.0, 10.0]);
+        click(&mut h, "Apply");
+        assert_eq!(doc(h.state_mut()).assembly().cuts[0].start.point, [-10.0, 12.0, 10.0]);
+    }
+
+    /// A round plate of 30 across about (7, -3), seen from above: a click on its rim or by its
+    /// middle starts there, and one elsewhere starts where it is.
+    #[test]
+    fn a_click_by_a_centre_or_on_a_round_edge_takes_the_centre() {
+        let dir = std::env::temp_dir().join(format!("soliddraft-cut-panel-{}-round", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = AppState::new(crate::startup::new_document());
+        let circle = json!({ "shape": "circle", "center": [7, -3, 0], "diameter": 30 });
+        tool(&mut state, "sketch", json!({ "plane": "top", "shapes": [circle] }));
+        tool(&mut state, "extrude", json!({ "sketch": "Sketch1", "depth": 10, "flip": false }));
+        tool(&mut state, "save", json!({ "path": dir.join("round.dwprt") }));
+        let made = tool(&mut state, "make_assembly", json!({}));
+        let round: OccurrencePath = made["assembly"]["components"][0]["path"].as_str().unwrap().parse().unwrap();
+        let view = &mut state.assembly.session.as_mut().unwrap().viewport;
+        view.rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        view.camera.fit(Some((glam::Vec3::new(-8.0, -18.0, 0.0), glam::Vec3::new(22.0, 12.0, 10.0))));
+        open(&mut state, CutTool::Cut);
+        let mut start = |x: f64, y: f64| {
+            pick(&mut state, &round, DVec3::new(x, y, 50.0), DVec3::NEG_Z);
+            let cuts = &state.assembly.cuts;
+            (cuts.start.clone().unwrap().point, cuts.snapped)
+        };
+        let centre = Some("On the centre of the round edge");
+        assert_eq!(start(7.3, -2.8), ([7.0, -3.0, 10.0], centre));
+        assert_eq!(start(21.9, -3.0), ([7.0, -3.0, 10.0], centre));
+        assert_eq!(start(14.0, 2.0), ([14.0, 2.0, 10.0], None));
     }
 
     #[test]

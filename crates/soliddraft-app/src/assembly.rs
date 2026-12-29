@@ -2037,6 +2037,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     };
     crate::part_ops::preview::paint(ui, &mut state.assembly.part_ops, s, rect);
     crate::screws::panel::paint(ui.painter(), &mut state.assembly.screws, s, rect);
+    crate::assembly_cuts::panel::paint(ui.painter(), &state.assembly.cuts, s, rect);
     s.paint_handle(ui, checks.push);
     if let Some(v) = events.set_view {
         s.viewport.camera.set_view(v);

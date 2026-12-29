@@ -88,7 +88,8 @@ pub use cuts::files::HeldChange;
 pub use cuts::parts::{PartsWrite, SharedPart, SharedParts, WritePlan};
 pub use cuts::shape::{CutPartState, CutRole, Reached};
 pub use cuts::{
-    AssemblyCut, CutInto, CutKind, CutProfile, CutScope, CutStart, LastHole, NewCut, WrittenPart, hole_sizes,
+    AssemblyCut, CutInto, CutKind, CutProfile, CutScope, CutStart, LastHole, NewCut, RoundEdge, StartFace, WrittenPart,
+    hole_sizes,
 };
 pub use document::{
     AssemblyDocument, Changes, EditError, ExactInput, LookedBelow, Opening, RebuildReport, RefChange, Selection,

@@ -1210,7 +1210,12 @@ The start is kept in its part's own frame, on the face it names, and every other
 found by the line, so the cut follows the parts when they move and follows that face when
 its part changes. A start whose face is gone cuts nothing and says so. While the part it
 starts on is suppressed, the holes in the other parts stay where they last were: only that
-one part is gone. Deleting that part deletes the cut. A cut on a pattern's copy stays with
+one part is gone. In the panel the start is given by its position on the face, counted from the
+part's origin square onto the face as a Hole's is, or by its distances from two straight edges.
+Both say where it is, also when the cut is opened again, and move it when typed. The view shows
+the point and the two distances. A click on a round edge, or by its centre or the middle of the
+face, starts at that centre. The distances are not kept as such: when the part changes size the
+start keeps its position. Deleting that part deletes the cut. A cut on a pattern's copy stays with
 that copy when the pattern changes. Suppression is per configuration (`cuts_off` in a
 configuration's state). A new cut is in the active configuration only unless it is asked for
 all. A sub-assembly's cuts apply wherever it is placed, and its opposite hand has them

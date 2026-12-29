@@ -948,6 +948,7 @@ impl SolidDraftApp {
                         s.selection.clear();
                         s.diagnostics = Some(crate::sketch_diagnostics::Inspection::new(&s.sketch));
                         self.state.ribbon_tab = crate::state::RibbonTab::Sketch;
+                        self.state.show_properties();
                     } else {
                         s.diagnostics = None;
                     }

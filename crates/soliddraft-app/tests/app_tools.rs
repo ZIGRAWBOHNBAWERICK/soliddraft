@@ -88,7 +88,8 @@ impl Session {
         self.ran.insert(name.to_owned());
         assert!(!out.is_error, "{name} {arguments}: {}", out.content);
         assert!(
-            undoes_as_said(row.undo, before, after),
+            // This one goes to another document, whose own steps are then counted.
+            name == "show_document" || undoes_as_said(row.undo, before, after),
             "{name}: its row says {:?}, and the undo depths went from {before:?} to {after:?}",
             row.undo
         );
@@ -455,6 +456,8 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     s.call("drawing_replace_model", json!({ "path": copy }));
     let iso = views.iter().map(name).find(|n| n != &first && n != &child).unwrap();
     s.call("drawing_delete", json!({ "view": iso, "annotation": null }));
+    // The changes since the save go with the drawing.
+    s.call("drawing_close", json!({}));
     s.call("open", json!({ "path": drawing_file }));
     let reopened = s.drawing();
     assert_eq!(reopened["sheets"].as_array().unwrap().len(), 2, "the saved drawing has the added sheet: {reopened}");
@@ -980,7 +983,7 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     let flexible = s.call("assembly_set_flexible", json!({ "path": placed, "flexible": true }));
     assert_eq!(flexible["assembly"]["occurrences"][&placed]["flexible"], true);
 
-    // A scene file opens as a new assembly of mesh bodies in place of this one.
+    // A scene file opens as a new assembly of mesh bodies.
     let stl = concat!(env!("CARGO_MANIFEST_DIR"), "/../../ci/fixtures/scene-import/sand3d-bracket/bracket.stl");
     let scene = s.call("import_scene", json!({ "path": stl, "out": s.path("bracket.dwasm") }));
     assert_eq!(scene["assembly"]["occurrences"]["2"]["kind"], "mesh");
@@ -1017,7 +1020,7 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     // The holes go into the part files only with the part closed in its tab.
     s.call("assembly_show_part", json!({}));
     s.call("new_part", json!({}));
-    s.call("show_assembly", json!({}));
+    s.call("show_document", json!({ "name": "stack.dwasm" }));
     let written = s.call("assembly_write_holes", json!({ "cut_id": series }));
     assert_eq!(written["files"], json!([slab]), "{written}");
 

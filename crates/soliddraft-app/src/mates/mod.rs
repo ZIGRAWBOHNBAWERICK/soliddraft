@@ -2,6 +2,7 @@
 //! are `soliddraft-assembly`'s (see `docs/mates.md`); this module holds the commands, the
 //! Mate panel and the rows `model_summary` reports.
 
+pub(crate) mod edit;
 pub(crate) mod panel;
 pub(crate) mod pick;
 pub(crate) mod registry;

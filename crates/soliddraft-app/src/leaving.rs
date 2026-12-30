@@ -15,7 +15,6 @@ use crate::document::FeatureId;
 use crate::drawing::DrawingAction;
 use crate::state::{AppAction, AppState, EditorParams, FeatureEditor};
 use crate::theme;
-use crate::top_bar::CloseTarget;
 
 /// What waits for the answer about the open form.
 #[derive(Clone, Debug, PartialEq)]
@@ -80,7 +79,11 @@ fn leaves(state: &AppState, action: &AppAction) -> bool {
             let own = matches!(state.editor.as_ref().map(|form| &form.params), Some(EditorParams::Form(_)));
             !own && !state.drawing.is_active() && !state.assembly.is_active()
         }
-        AppAction::ShowPart(id) | AppAction::BringPartForward(id) | AppAction::SavePart(id) => another(id),
+        AppAction::BringPartForward(id) => another(id),
+        // An assembly or a drawing leaves the part and its form as they are.
+        AppAction::ShowTab(id) | AppAction::SaveTab(id) => {
+            another(id) && crate::tabs::kind(state, *id) == Some(soliddraft_document::DocKind::Part)
+        }
         AppAction::Drawing(drawing) => matches!(drawing, DrawingAction::MakeDrawing),
         AppAction::Assembly(assembly) => {
             matches!(assembly, AssemblyAction::FromPart | AssemblyAction::EditPartInContext(_))
@@ -115,7 +118,7 @@ pub(crate) fn asks(state: &mut AppState, action: &AppAction) -> bool {
     }
     // Closing the form's own tab has asked already, and its Save finishes the form first. One that
     // would not finish keeps the tab.
-    let own = CloseTarget::Part(state.doc.instance());
+    let own = state.doc.instance();
     if !state.closing.as_ref().is_some_and(|closing| closing.saving && closing.target == own) {
         state.leaving = Some(Leaving { then: action.clone() });
     }

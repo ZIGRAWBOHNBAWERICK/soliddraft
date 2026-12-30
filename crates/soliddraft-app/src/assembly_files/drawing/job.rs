@@ -104,8 +104,7 @@ mod tests {
     #[test]
     fn cancel_drops_a_job_that_is_still_working() {
         let mut state = AppState::new(crate::startup::new_document());
-        let mut dock = egui_dock::DockState::new(vec![crate::app::Tab::Assembly]);
-        assembly::apply(&mut state, &mut dock, AssemblyAction::New);
+        assembly::apply(&mut state, AssemblyAction::New);
         // Work that lasts until the test lets go, so it cannot finish before the click.
         let (release, held) = mpsc::channel::<()>();
         start(&mut state, move || {

@@ -187,6 +187,14 @@ impl Scene {
             self.slot_of_row[r as usize] = slot;
             self.instances[slot as usize] = self.instance(table, OccurrenceIndex(r));
         }
+        self.keys = store.iter().map(|(_, d)| d.key.clone()).collect();
+        self.dirty.clear();
+        self.offer_again(store);
+        self.generation += 1;
+    }
+
+    /// Offers everything to the renderer again: for one that let go of it to show another assembly.
+    pub fn offer_again(&mut self, store: &DefinitionStore) {
         self.new_meshes = store.iter().filter(|(_, d)| d.mesh.is_some()).map(|(i, _)| i).collect();
         self.new_levels = store
             .iter()
@@ -194,10 +202,7 @@ impl Scene {
                 [Level::Coarse, Level::Fine].into_iter().filter(|l| d.level_mesh(*l).is_some()).map(move |l| (i, l))
             })
             .collect();
-        self.keys = store.iter().map(|(_, d)| d.key.clone()).collect();
-        self.dirty.clear();
         self.all_dirty = true;
-        self.generation += 1;
     }
 
     fn instance(&self, table: &OccurrenceTable, r: OccurrenceIndex) -> Instance {

@@ -121,8 +121,13 @@ pub(crate) fn drive(truth: &mut Assembly, values: &[(MateId, f64)]) -> Result<()
         let value = match driven(mate) {
             _ if !value.is_finite() => return Err(MateRefusal::invalid(format!("{name} needs a finite value"))),
             Some(Driven::Degrees) => MateValue::Angle { degrees: wrapped(value) },
-            Some(Driven::Percent) => MateValue::Percent { percent: super::command::check_percent(value)? },
-            _ => MateValue::Distance { distance: super::command::literal(&format!("{value} mm"))? },
+            Some(Driven::Percent) => {
+                MateValue::Percent { percent: super::command::check_percent(value)?, flipped: mate.flipped() }
+            }
+            _ => {
+                let distance = super::command::literal(&format!("{value} mm"))?;
+                MateValue::Distance { distance, flipped: mate.flipped() }
+            }
         };
         driven_mate(truth, id).expect("found above").set_value(&value);
     }

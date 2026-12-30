@@ -466,7 +466,7 @@ fn assembly_colour_replaces_and_reveals_the_part_finish_after_reopen() {
         loop {
             app.run_steps(1);
             let assembly = &app.state().state.assembly;
-            if assembly.opening.is_none()
+            if assembly.opening.is_empty()
                 && assembly.session.as_ref().is_some_and(|s| s.doc.id() == id && !s.doc.is_loading())
             {
                 break;

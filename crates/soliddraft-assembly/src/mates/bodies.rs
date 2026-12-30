@@ -343,6 +343,12 @@ impl Held {
     }
 }
 
+/// The signed distance along the first plane's normal, of one measured to the other side when
+/// `flipped`.
+fn to_side(distance: f64, flipped: bool) -> f64 {
+    if flipped && distance != 0.0 { -distance } else { distance }
+}
+
 fn sign(alignment: &Alignment) -> i8 {
     alignment.sign()
 }
@@ -1015,9 +1021,9 @@ impl AssemblyDocument {
                                     frame,
                                 }
                             }
-                            Mate::Distance { alignment, distance, picked, .. } => Rule::Parallel {
+                            Mate::Distance { alignment, distance, flipped, picked, .. } => Rule::Parallel {
                                 sign: sign(alignment),
-                                distance: Some(length(distance)?),
+                                distance: Some(to_side(length(distance)?, *flipped)),
                                 coincident: false,
                             }
                             .on_picked(*picked),
@@ -1099,13 +1105,15 @@ impl AssemblyDocument {
                                     frame,
                                 }
                             }
-                            Mate::LimitDistance { alignment, min, max, picked, .. } => {
-                                Rule::Limit { sign: sign(alignment), min: length(min)?, max: length(max)? }
-                                    .on_picked(*picked)
+                            Mate::LimitDistance { alignment, min, max, flipped, picked, .. } => {
+                                let (near, far) = (length(min)?, length(max)?);
+                                let (min, max) = if *flipped { (far, near) } else { (near, far) };
+                                let (min, max) = (to_side(min, *flipped), to_side(max, *flipped));
+                                Rule::Limit { sign: sign(alignment), min, max }.on_picked(*picked)
                             }
-                            Mate::ProfileCenter { alignment, distance, lock_rotation, .. } => Rule::Profile {
+                            Mate::ProfileCenter { alignment, distance, flipped, lock_rotation, .. } => Rule::Profile {
                                 sign: sign(alignment),
-                                distance: length(distance)?,
+                                distance: to_side(length(distance)?, *flipped),
                                 lock: *lock_rotation,
                             },
                             Mate::Slot { alignment, constraint, lock_rotation, .. } => {

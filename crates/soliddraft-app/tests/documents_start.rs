@@ -624,7 +624,7 @@ fn documents_are_called_by_their_files() {
     let mut app = app_at(blank(), WINDOW, 1.0);
     app.state_mut().state.push(AppAction::Open(Some(arm.clone())));
     app.run_steps(6);
-    assert_eq!(app.state().open_parts.total(), 1);
+    assert_eq!(app.state().state.tabs.parts().count() + 1, 1);
     assert!(app.query_by_label("arm.dwprt").is_some());
 
     let mut app = app_at(file::open(&arm, kernel(), None).unwrap(), WINDOW, 1.0);

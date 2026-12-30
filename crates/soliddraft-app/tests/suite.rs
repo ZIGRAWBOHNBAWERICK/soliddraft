@@ -186,6 +186,8 @@ mod mate_by_picking;
 mod mate_distance;
 #[path = "mate_drag_loop.rs"]
 mod mate_drag_loop;
+#[path = "mate_edit.rs"]
+mod mate_edit;
 #[path = "mate_panel.rs"]
 mod mate_panel;
 #[path = "measure_answers.rs"]
@@ -316,6 +318,8 @@ mod section_scale;
 mod section_view;
 #[path = "settings_storage.rs"]
 mod settings_storage;
+#[path = "several_documents.rs"]
+mod several_documents;
 #[path = "sheet_drawing.rs"]
 mod sheet_drawing;
 #[path = "sheet_ink.rs"]

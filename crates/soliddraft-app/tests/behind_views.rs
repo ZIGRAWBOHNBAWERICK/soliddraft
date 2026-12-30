@@ -303,7 +303,7 @@ fn a_part_open_in_two_tabs_is_one_part() {
     let kernel = app.state().state.doc.kernel().clone();
     let copy = soliddraft_app::file::open_in_window(&file, kernel, None).unwrap();
     let window = app.state_mut();
-    window.open_parts.park_active(&mut window.state, copy);
+    soliddraft_app::tabs::park(&mut window.state, copy);
     app.run_steps(6);
     deepen(&mut app, 25.0);
     tool(&mut app, "save", json!({ "path": file }));

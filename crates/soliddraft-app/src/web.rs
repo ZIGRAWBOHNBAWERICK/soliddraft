@@ -36,8 +36,9 @@ pub fn feedback_event(value: serde_json::Value) {
 
 thread_local!(static WAITING_UNSAVED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) });
 
-/// Says whether a part waiting in its tab has unsaved changes, which no recovery copy holds.
-pub(crate) fn keep_for_waiting_parts(unsaved: bool) {
+/// Says whether a document waiting in its tab has unsaved changes, the last of which may be in no
+/// recovery copy.
+pub(crate) fn keep_for_waiting_documents(unsaved: bool) {
     WAITING_UNSAVED.set(unsaved);
 }
 

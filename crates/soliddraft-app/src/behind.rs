@@ -111,14 +111,8 @@ pub struct State {
     updated: Vec<Updated>,
     files: files::Files,
     disk: disk::Disk,
-    /// The drawing waits for its assembly to open.
-    waiting: Option<(Instant, Asked)>,
-    /// The open copy of a part edited since the assembly last looked at it.
-    edited: Option<DocumentId>,
-    /// The drawing and the assembly's revision it was last seen beside.
-    beside: Option<(DocumentId, ContentHash)>,
-    /// The drawn assembly changed since.
-    redraw: bool,
+    /// The drawing of this tab waits for its assembly to open.
+    waiting: Option<(DocumentId, Instant, Asked)>,
 }
 
 /// Why the last press of a banner's button changed nothing. It stands until something it was
@@ -176,7 +170,8 @@ fn remember_update(state: &mut AppState, shown: Shown, head: String, detail: Str
 }
 
 fn forget_update(state: &mut AppState, shown: Shown) {
-    state.behind.updated.retain(|u| u.shown != shown);
+    let of = subject(state, shown).map(|of| of.instance);
+    state.behind.updated.retain(|u| u.shown != shown || Some(u.of) != of);
 }
 
 /// The names as a sentence has them.
@@ -423,7 +418,7 @@ fn unsaved(state: &AppState) -> Option<Notice> {
     let part = state.open_parts().into_iter().find(|part| part.unsaved && pins(part))?;
     let head = format!("{} is not saved", part.name);
     let mut notice = behind(Shown::Assembly, head, "The assembly shows changes that its file does not have.".into());
-    notice.buttons = vec![("Save part", AppAction::SavePart(part.instance))];
+    notice.buttons = vec![("Save part", AppAction::SaveTab(part.instance))];
     Some(notice)
 }
 
@@ -533,7 +528,7 @@ fn undo_button(shown: Shown) -> (&'static str, AppAction) {
 
 /// A report stays with the part it was made of when another comes to the front.
 fn of_another_part(state: &AppState, shown: Shown, of: DocumentId, name: &str) -> Notice {
-    let open = state.parked.iter().any(|part| part.instance == of);
+    let open = state.tabs.open_parts().any(|part| part.instance == of);
     let detail =
         if open { format!("The part in front is {}.", state.doc.shown_name()) } else { format!("{name} is closed.") };
     let mut notice = behind(shown, format!("This report is of {name}"), detail);
@@ -750,7 +745,6 @@ pub(crate) fn brought(state: &mut AppState, shown: Shown, done: Result<(), Strin
 
 /// Opens the sub-assembly at `path` for its own update.
 pub fn open_subassembly(state: &mut AppState, shown: Shown, path: &OccurrencePath) {
-    // It opens in place of the assembly, which asks first when it would lose something.
     match crate::assembly::file_of(state, path) {
         Ok(file) => state.push(AppAction::Open(Some(file))),
         Err(why) => brought(state, shown, Err(why), Asked::ByUser),
@@ -818,30 +812,32 @@ pub(crate) fn drew(state: &mut AppState, detail: String) {
 
 /// This open copy of a part was edited while the assembly is open.
 pub(crate) fn part_edited(state: &mut AppState, copy: DocumentId) {
-    state.behind.edited = Some(copy);
+    state.assembly.edited = Some(copy);
 }
 
 /// The drawing waits for its assembly, which was asked to open.
 pub(crate) fn wait_for_assembly(state: &mut AppState, asked: Asked) {
-    state.behind.waiting = Some((Instant::now(), asked));
+    let drawing = state.drawing.session.as_ref().map(|s| s.instance);
+    state.behind.waiting = drawing.map(|drawing| (drawing, Instant::now(), asked));
 }
 
 /// Runs once a frame: goes on with a drawing whose assembly has opened, and brings what is on
 /// screen up to date by itself where the user has that on and the last time was quick. It
 /// follows changes made while the document is open. One that was behind when it opened waits for
 /// the button, as does one whose update was undone.
-pub(crate) fn frame(state: &mut AppState, dock: &mut egui_dock::DockState<crate::app::Tab>, ctx: &egui::Context) {
+pub(crate) fn frame(state: &mut AppState, ctx: &egui::Context) {
     disk::frame(state, ctx);
-    if let Some((since, asked)) = state.behind.waiting {
+    let here = state.drawing.session.as_ref().map(|s| s.instance);
+    // The user went to another drawing: this one says that it is behind when it is looked at again.
+    state.behind.waiting.take_if(|(drawing, ..)| Some(*drawing) != here);
+    if let Some((_, since, asked)) = state.behind.waiting {
         let loading = state.assembly.session.as_ref().is_some_and(|s| s.doc.is_loading());
         if draws_open_assembly(state) && !loading {
             state.behind.waiting = None;
-            crate::drawing::show_drawing_tab(dock);
-            state.drawing.active = true;
-            state.assembly.active = false;
+            crate::tabs::set_front(state, crate::app::Tab::Drawing);
             crate::drawing::reference::refresh(state);
             start(state, Shown::Drawing, asked);
-        } else if !loading && state.assembly.opening.is_none() && since.elapsed() > OPENS_WITHIN {
+        } else if !loading && state.assembly.opening.is_empty() && since.elapsed() > OPENS_WITHIN {
             state.behind.waiting = None;
             brought(state, Shown::Drawing, Err("The drawing's assembly could not be opened.".into()), asked);
         }
@@ -865,10 +861,10 @@ fn assembly_rests(state: &AppState) -> bool {
 
 /// The assembly follows a part once it is saved: an edit that is not saved may never be.
 fn follow_part(state: &mut AppState) {
-    let Some(copy) = state.behind.edited else { return };
+    let Some(copy) = state.assembly.edited else { return };
     let watched = state.assembly.is_active() || (state.drawing.is_active() && draws_open_assembly(state));
     if copy != state.doc.instance() || !state.part_tab_stands() {
-        state.behind.edited = None;
+        state.assembly.edited = None;
         return;
     }
     let proof = state.doc.proof_state();
@@ -881,7 +877,7 @@ fn follow_part(state: &mut AppState) {
     {
         return;
     }
-    state.behind.edited = None;
+    state.assembly.edited = None;
     let part = state.doc.model().id();
     let quick = state.assembly.session.as_ref().is_some_and(|s| is_quick(s.update_took));
     // One inside a sub-assembly waits for that to be updated.
@@ -894,25 +890,27 @@ fn follow_part(state: &mut AppState) {
 
 /// An assembly's drawing follows it as a part's does, by the drawing's own setting.
 fn follow_assembly(state: &mut AppState) {
-    if !draws_open_assembly(state) {
-        state.behind.beside = None;
-        state.behind.redraw = false;
+    let open = draws_open_assembly(state);
+    let (Some(d), Some(a)) = (state.drawing.session.as_mut(), &state.assembly.session) else { return };
+    if !open {
+        (d.beside, d.redraw) = (None, false);
         return;
     }
-    let (Some(d), Some(a)) = (&state.drawing.session, &state.assembly.session) else { return };
-    let now = (d.instance, a.doc.revision());
-    let seen = state.behind.beside.replace(now.clone());
-    state.behind.redraw |= seen.is_some_and(|(drawing, revision)| drawing == now.0 && revision != now.1);
+    let now = a.doc.revision();
+    d.redraw |= d.beside.replace(now.clone()).is_some_and(|seen| seen != now);
+    let redraw = d.redraw;
     #[cfg(not(target_arch = "wasm32"))]
     let busy = state.assembly.drawing_job.is_some();
     #[cfg(target_arch = "wasm32")]
     let busy = false;
     let allowed = d.doc.drawing.settings.automatic_update && is_quick(d.redraw_took);
-    let old = d.doc.drawing.model.pinned != now.1;
-    if !state.behind.redraw || !state.drawing.is_active() || busy || !assembly_rests(state) {
+    let old = d.doc.drawing.model.pinned != now;
+    if !redraw || !state.drawing.is_active() || busy || !assembly_rests(state) {
         return;
     }
-    state.behind.redraw = false;
+    if let Some(d) = state.drawing.session.as_mut() {
+        d.redraw = false;
+    }
     if allowed && old && moved_in(state).own.is_empty() {
         bring_by_itself(state, Shown::Drawing);
     }

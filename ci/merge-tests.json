@@ -130,7 +130,7 @@
       "tests": [
         "soliddraft-app unsaved_work::quitting_asks_about_a_part_waiting_in_its_tab",
         "soliddraft-app unsaved_work::quitting_asks_about_a_drawing_that_was_not_saved",
-        "soliddraft-app unsaved_work::a_drawing_with_unsaved_changes_is_replaced_only_after_an_answer",
+        "soliddraft-app unsaved_work::no_drawing_takes_the_place_of_one_with_unsaved_changes",
         "soliddraft-app recovery_test::copies_follow_saves_and_only_newer_ones_are_offered",
         "soliddraft-app documents_start::an_app_killed_mid_edit_offers_its_work_at_the_next_start",
         "soliddraft-app journeys::a_file_opened_again_is_first_in_the_recent_files_and_there_once",

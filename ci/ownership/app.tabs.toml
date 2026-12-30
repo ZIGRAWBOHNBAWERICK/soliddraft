@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.tabs"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/tabs.rs"]
+module = ["tabs"]

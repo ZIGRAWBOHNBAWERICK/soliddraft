@@ -3,7 +3,7 @@
 //! held in memory as the browser holds every file, and the first save writes them in a
 //! folder beside the assembly. Nothing asks for a folder before that.
 
-use super::{AssemblySession, AssemblyState, hold, options, refresh};
+use super::{Arriving, AssemblySession, AssemblyState, hold, options, refresh};
 use crate::state::{AppState, NoteKind};
 use soliddraft_assembly::{AssemblyDocument, AssemblyPackage, HeldMember, Scene};
 use soliddraft_document::recovery::{KeptFile, Record};
@@ -44,24 +44,30 @@ pub(crate) fn free_name(state: &AppState, name: &str) -> String {
 
 /// Opens the assembly in `root` unsaved, with `files` as the documents it places. `name` is
 /// what it came from.
-pub(crate) fn open(state: &mut AppState, name: &str, root: Vec<u8>, files: &[(String, Vec<u8>)]) {
+/// `note` is said once it is shown.
+pub(crate) fn open(
+    state: &mut AppState,
+    name: &str,
+    root: Vec<u8>,
+    files: &[(String, Vec<u8>)],
+    note: (String, NoteKind),
+) {
     hold_new(state, files);
     if let Ok(identity) = soliddraft_document::identify(std::io::Cursor::new(&root)) {
         state.revisions.record(identity.id, &identity.revision, &root);
     }
     state.note(format!("Opening {name}…"), NoteKind::Info);
     let opening = AssemblyDocument::open_bytes_in_background(root, None, options(state));
-    state.assembly.opening = Some((PathBuf::from(name), opening));
+    state.assembly.opening.push(Arriving { note: Some(note), ..Arriving::new(PathBuf::from(name), opening) });
 }
 
-impl AssemblyState {
-    /// Lets go of the unsaved files `doc`, about to be shown, does not place.
-    pub(super) fn keep_unsaved_of(&mut self, doc: &AssemblyDocument) {
-        let placed: BTreeSet<DocumentId> = doc.store().iter().map(|(_, d)| d.key.document).collect();
-        let unsaved = &mut self.unsaved;
-        self.held.retain(|d| !unsaved.contains(&d.id) || placed.contains(&d.id));
-        unsaved.retain(|id| placed.contains(id));
-    }
+/// Lets go of the unsaved files no open assembly places.
+pub(crate) fn keep_unsaved_of_open(state: &mut AppState) {
+    let placed: BTreeSet<DocumentId> =
+        crate::tabs::assemblies(state).flat_map(|s| s.doc.store().iter().map(|(_, d)| d.key.document)).collect();
+    let AssemblyState { held, unsaved, .. } = &mut state.assembly;
+    held.retain(|d| !unsaved.contains(&d.id) || placed.contains(&d.id));
+    unsaved.retain(|id| placed.contains(id));
 }
 
 /// A document the open assembly shows whose bytes may be in no file, for its recovery copy.
@@ -71,13 +77,13 @@ pub(crate) struct Wanted {
     path: Option<PathBuf>,
 }
 
-/// The documents `assembly` shows, to be read by [`kept_files`] on the writer's thread.
-pub(crate) fn wanted_files(assembly: &AssemblyState) -> Vec<Wanted> {
-    let Some(session) = &assembly.session else { return Vec::new() };
+/// The documents `session` shows, to be read by [`kept_files`] on the writer's thread. `window` has
+/// the files the window holds.
+pub(crate) fn wanted_files(session: &AssemblySession, window: &AssemblyState) -> Vec<Wanted> {
     let mut pinned = session.doc.pinned();
     let placed: BTreeSet<DocumentId> = pinned.keys().map(|(id, _)| *id).collect();
     let mut wanted = Vec::new();
-    for held in assembly.held.iter().filter(|held| placed.contains(&held.id)) {
+    for held in window.held.iter().filter(|held| placed.contains(&held.id)) {
         pinned.remove(&(held.id, held.revision.clone()));
         let name = held.path.as_ref().and_then(|p| p.file_name()).unwrap_or_default();
         let file = KeptFile {
@@ -85,7 +91,7 @@ pub(crate) fn wanted_files(assembly: &AssemblyState) -> Vec<Wanted> {
             revision: held.revision.clone(),
             name: name.to_string_lossy().into_owned(),
             held: true,
-            unsaved: assembly.unsaved.contains(&held.id),
+            unsaved: window.unsaved.contains(&held.id),
             bytes: Arc::default(),
         };
         wanted.push(Wanted { file, path: None });
@@ -199,6 +205,11 @@ pub(crate) fn save(state: &mut AppState, path: Option<&Path>) -> Result<(PathBuf
             soliddraft_document::DocKind::Assembly,
             &bytes,
         );
+        // Another assembly the page has may place it.
+        #[cfg(target_arch = "wasm32")]
+        if let Some(held) = state.assembly.held.iter_mut().find(|held| held.id == s.doc.id()) {
+            held.revision = s.doc.revision();
+        }
     }
     let places = members.places();
     state.assembly.unsaved.retain(|id| !places.contains_key(id));
@@ -320,7 +331,7 @@ mod tests {
         assert!(open_zip(&mut state, "none.zip", &none).unwrap_err().contains("holds no SolidDraft assembly"));
         open_zip(&mut state, "rig.zip", &crate::zip::stored(&files).unwrap()).unwrap();
         assert!(state.assembly.choice.is_none(), "it does not ask which assembly opens");
-        let (_, opening) = state.assembly.opening.take().unwrap();
+        let opening = state.assembly.opening.pop().unwrap().opening;
         let (mut doc, _) = loop {
             match opening.try_take() {
                 Some(opened) => break opened.unwrap(),
@@ -342,7 +353,7 @@ mod tests {
         let file = ("Pin.dwprt".to_owned(), pin.model().to_bytes().unwrap());
         let mut state = AppState::new(pin);
         let session = super::super::new_session(&state, "Rig".into());
-        super::super::install(&mut state, session);
+        super::super::show(&mut state, session);
         assert!(!state.assembly.session.as_ref().unwrap().doc.is_unsaved(), "nothing is in it yet");
         hold_new(&mut state, std::slice::from_ref(&file));
         super::super::insert_bytes(&mut state, vec![file]);

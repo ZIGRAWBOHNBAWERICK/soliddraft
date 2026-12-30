@@ -176,7 +176,7 @@ fn distance_params() -> Vec<(&'static str, Value)> {
         ("name", string("A name for the mate")),
         ("a", face("The face the distance is measured from, along its outward normal")),
         ("b", face("The face, axis or point the distance is measured to; an axis lies parallel to the plane")),
-        ("distance", string("A length such as 5 mm or 1.2 cm")),
+        ("distance", string("A length such as 5 mm or 1.2 cm; a negative one goes to the plane's other side")),
         ("alignment", one_of(&["aligned", "opposed"], ALIGNMENT)),
         ("require_fully_constrained", optional(boolean("true refuses a result with any freedom left"))),
     ]
@@ -400,7 +400,7 @@ fn edit_params() -> Vec<(&'static str, Value)> {
         (
             "flipped",
             optional(boolean(
-                "For a Width or a Slot by dimension, distance or percent: true measures from the second face or end",
+                "true measures a Width or a Slot from its second face or end, and a distance from a plane to its other side",
             )),
         ),
         ("plane_alignment", optional(one_of(&["aligned", "opposed"], "For a Hinge: how its planes relate"))),

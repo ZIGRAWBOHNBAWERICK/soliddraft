@@ -413,10 +413,14 @@ and revision need no recovery and are deleted. Damaged copies are reported once 
 its copy stays protected until it is saved. Offers left undecided stay for the next
 start.
 
-New and Open keep a changed part in its own tab rather than replace it. Restoring an assembly or a
-drawing puts it in place of the open one, which is asked about first. Unsaved work is not dropped without a question: Save, Discard or Cancel is
-asked before a tab closes, before another drawing or assembly takes the place of an unsaved
-one, however it arrives, and before quitting, once for each document with changes.
+Every part, assembly and drawing opens in a tab of its own, whether it is new, opened or restored, so
+none takes the place of another. Opening a file that is open already goes to its tab, and says so when
+that has changes that are not saved. One changed on the disk since is read again into its tab. Unsaved work is not dropped without a question: Save, Discard or Cancel is asked before a tab
+closes and before quitting, once for each document with changes.
+
+Commands, Undo and Save act on the document in front. An agent's tools do too: `model_summary` lists
+the open documents and `show_document` goes to one. With several assemblies open and none in front, a
+tool for assemblies asks for that first, and so for drawings.
 
 The settings file holds the policy under `documents`:
 

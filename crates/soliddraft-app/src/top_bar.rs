@@ -2,18 +2,14 @@
 //! quick Save/Undo/Redo, open document tabs with close and +, coral Donate pill with real
 //! project links, Preferences gear, Report a bug, and crate version label.
 
-use crate::app::Tab;
 use crate::commands;
-use crate::document::Document;
-use crate::file;
 use crate::icons::{self, Icon};
 use crate::state::{AppAction, AppState, NoteKind};
+use crate::tabs;
 use crate::theme;
-use crate::viewport::ViewportState;
 use crate::windows::Place;
 use egui::{Align2, Color32, CornerRadius, Rect, RectAlign, Sense, Stroke, StrokeKind, pos2, vec2};
-use egui_dock::DockState;
-use soliddraft_document::DocumentId;
+use soliddraft_document::{DocKind, DocumentId};
 
 /// Real project donation and issue links (from `site/app/src/content.ts` & `design-brief.md`).
 pub const KOFI_URL: &str = "https://ko-fi.com/pedropaiva56920";
@@ -68,351 +64,8 @@ pub const FILE_MENU_COMMANDS: &[&str] = &[
 /// Every registry command id exposed on top-bar quick-access / utility buttons.
 pub const TOP_BAR_COMMANDS: &[&str] = &["save", "assembly_save", "drawing_save", "undo", "redo", "settings", "about"];
 
-/// A parked part tab when multiple parts are open in the top tab strip.
-pub struct ParkedPart {
-    pub doc: Document,
-    pub viewport: ViewportState,
-    /// The units this part's readouts use.
-    pub unit: crate::state::DisplayUnit,
-    /// The part as the documents that show it see it: it does not change while it is parked.
-    open: crate::state::OpenPart,
-}
-
-/// Manages open part tabs alongside the active part in `AppState::doc`.
-#[derive(Default)]
-pub struct OpenParts {
-    /// Parked parts before the active part in tab order.
-    pub before: Vec<ParkedPart>,
-    /// Parked parts after the active part in tab order.
-    pub after: Vec<ParkedPart>,
-    next_number: usize,
-    /// The part the window opened with, while nothing was asked of it: a blank page rather
-    /// than a document.
-    blank: Option<DocumentId>,
-}
-
-impl OpenParts {
-    /// The open parts of a window that starts with `doc`.
-    pub(crate) fn starting_with(doc: &Document) -> OpenParts {
-        OpenParts { blank: untouched(doc).then(|| doc.instance()), ..OpenParts::default() }
-    }
-
-    /// True while the window's blank part has no tab: it is the only part, nothing was done
-    /// with it, and an assembly or a drawing is in front.
-    fn blank_is_hidden(&self, state: &AppState) -> bool {
-        self.total() == 1
-            && self.blank == Some(state.doc.instance())
-            && untouched(&state.doc)
-            && (state.assembly.is_active() || state.drawing.is_active())
-    }
-
-    /// Lets the window's blank part go now that a file takes its place, whatever way it
-    /// was opened: a parked one is closed, and true says the active part is that blank one,
-    /// which the opened part then replaces.
-    pub(crate) fn retire_blank(&mut self, active: &Document) -> bool {
-        let Some(blank) = self.blank.take() else { return false };
-        let is_blank = |doc: &Document| doc.instance() == blank && untouched(doc);
-        self.before.retain(|p| !is_blank(&p.doc));
-        self.after.retain(|p| !is_blank(&p.doc));
-        is_blank(active)
-    }
-
-    pub fn total(&self) -> usize {
-        self.before.len() + 1 + self.after.len()
-    }
-
-    pub fn active_index(&self) -> usize {
-        self.before.len()
-    }
-
-    /// The tab index of the open part `instance`, the active one included.
-    fn index_of(&self, instance: DocumentId, active: &Document) -> Option<usize> {
-        if active.instance() == instance {
-            return Some(self.before.len());
-        }
-        let parked = |p: &ParkedPart| p.doc.instance() == instance;
-        self.before
-            .iter()
-            .position(parked)
-            .or_else(|| self.after.iter().position(parked).map(|j| self.before.len() + 1 + j))
-    }
-
-    /// The part in the tab at `index`, the active one included.
-    fn part<'a>(&'a self, index: usize, active: &'a Document) -> Option<&'a Document> {
-        let here = self.before.len();
-        match index.cmp(&here) {
-            std::cmp::Ordering::Less => self.before.get(index).map(|p| &p.doc),
-            std::cmp::Ordering::Equal => Some(active),
-            std::cmp::Ordering::Greater => self.after.get(index - here - 1).map(|p| &p.doc),
-        }
-    }
-
-    /// Names of all open part tabs in display order: `(name, dirty, is_active, index)`.
-    pub fn list(&self, active_doc: &Document) -> Vec<(String, bool, bool, usize)> {
-        let mut out = Vec::with_capacity(self.total());
-        for (i, p) in self.before.iter().enumerate() {
-            out.push((part_tab_title(&p.doc), p.doc.dirty, false, i));
-        }
-        let active_i = self.before.len();
-        out.push((part_tab_title(active_doc), active_doc.dirty, true, active_i));
-        for (j, p) in self.after.iter().enumerate() {
-            out.push((part_tab_title(&p.doc), p.doc.dirty, false, active_i + 1 + j));
-        }
-        out
-    }
-
-    /// Puts `doc` in front of the part tabs without closing anything. It takes the place of the
-    /// blank part the window starts with, or of an unchanged copy of its own file, which it
-    /// reloads; else it takes a tab of its own, so no work is lost and no document inherits
-    /// another's view.
-    pub fn arrive(&mut self, state: &mut AppState, doc: Document) {
-        // An open sketch or editor ends first, however the part arrives, and puts back the
-        // rollback it set for its view. No caller does it.
-        state.end_document_views();
-        let replaces_blank = self.retire_blank(&state.doc) || untouched(&state.doc);
-        let reloads = !state.doc.dirty && state.doc.path.is_some() && state.doc.path == doc.path;
-        if reloads {
-            state.doc = doc;
-        } else if replaces_blank {
-            state.viewport = fresh_view(state);
-            state.doc = doc;
-        } else {
-            self.park_active(state, doc);
-        }
-    }
-
-    /// Brings a tab that holds the file at `path` unchanged to the front, so opening it
-    /// again reads it there. A tab with unsaved changes stays as it is, the file beside it.
-    pub fn bring_file_forward(&mut self, path: &std::path::Path, state: &mut AppState) {
-        let holds = |doc: &Document| !doc.dirty && doc.path.as_deref() == Some(path);
-        if !holds(&state.doc)
-            && let Some(id) = self.before.iter().chain(&self.after).find(|p| holds(&p.doc)).map(|p| p.doc.instance())
-        {
-            self.bring_forward(id, state);
-        }
-    }
-
-    /// A new part for New part: the blank one the window starts with while nothing was done
-    /// with it, else a blank one in a tab of its own.
-    pub fn new_part(&mut self, state: &mut AppState, dock: &mut DockState<Tab>) {
-        state.end_document_views();
-        if self.blank == Some(state.doc.instance()) && untouched(&state.doc) {
-            self.blank = None;
-            state.viewport = fresh_view(state);
-            state.doc = crate::startup::new_document();
-            crate::drawing::show_part_tab(dock);
-            state.drawing.active = false;
-            state.assembly.active = false;
-            state.note("New part", NoteKind::Info);
-        } else {
-            self.open_new_part(state, dock);
-        }
-    }
-
-    /// Parks the currently active part and activates a fresh blank part in a new tab.
-    pub fn open_new_part(&mut self, state: &mut AppState, dock: &mut DockState<Tab>) {
-        // A blank part with no tab is the new part.
-        let blank = self.blank_is_hidden(state);
-        self.blank = None;
-        state.start = None;
-        state.chat.preview = None;
-        state.import_dialog = None;
-        state.scan = Default::default();
-        let name = if blank {
-            state.doc.name.clone()
-        } else {
-            self.next_number = self.next_number.max(self.total()) + 1;
-            let name = format!("Part{}", self.next_number);
-            self.park_active(state, Document::new(&name, crate::startup::kernel()));
-            name
-        };
-        crate::drawing::show_part_tab(dock);
-        state.drawing.active = false;
-        state.assembly.active = false;
-        state.note(format!("Opened new tab {name}"), NoteKind::Info);
-    }
-
-    /// Takes the active part out of `state` for its tab, `doc` and `viewport` in its place. Its
-    /// unsaved edits are in no file, so the revision store has them for the documents that show it.
-    fn take_active(state: &mut AppState, doc: Document, viewport: ViewportState) -> ParkedPart {
-        state.remember_unsaved();
-        let open = state.open_part();
-        let doc = std::mem::replace(&mut state.doc, doc);
-        let viewport = std::mem::replace(&mut state.viewport, viewport);
-        ParkedPart { doc, viewport, unit: std::mem::take(&mut state.display_unit), open }
-    }
-
-    /// Tells the documents that show these parts which are open beside the active one.
-    fn tell(&self, state: &mut AppState) {
-        state.parked = self.before.iter().chain(&self.after).map(|p| p.open.clone()).collect();
-        // The browser keeps no recovery copy of a waiting part, so leaving the page asks.
-        #[cfg(target_arch = "wasm32")]
-        crate::web::keep_for_waiting_parts(self.before.iter().chain(&self.after).any(|p| p.doc.dirty));
-    }
-
-    /// Parks the active part and its view, and makes `new_doc` the active part in a new
-    /// tab at the end of the strip. An open editor or sketch ends first, and puts back the
-    /// rollback it set for its view, so the parked part keeps the rollback the user left.
-    pub fn park_active(&mut self, state: &mut AppState, new_doc: Document) {
-        state.end_document_views();
-        let new_viewport = fresh_view(state);
-        self.before.push(Self::take_active(state, new_doc, new_viewport));
-        self.before.append(&mut self.after);
-        self.tell(state);
-    }
-
-    /// Switches to the tab of the open part `instance`.
-    pub fn show(&mut self, instance: DocumentId, state: &mut AppState, dock: &mut DockState<Tab>) {
-        if let Some(index) = self.index_of(instance, &state.doc) {
-            self.activate(index, state, dock);
-        }
-    }
-
-    /// Makes the parked part `id` the active one, whatever the window shows: one open copy by its
-    /// instance, or the parked copy of that document changed last. A caller that asks for a
-    /// document the tab in front may already hold looks there first.
-    pub fn bring_forward(&mut self, id: DocumentId, state: &mut AppState) {
-        let named = |p: &&ParkedPart| p.open.instance == id || p.open.document.id == id;
-        let parked = self.before.iter().chain(&self.after).filter(named);
-        let Some(instance) = parked.max_by_key(|p| p.doc.changed()).map(|p| p.open.instance) else { return };
-        if let Some(index) = self.index_of(instance, &state.doc) {
-            self.swap_in(index, state);
-        }
-    }
-
-    /// Switches to the part tab at `index`.
-    pub fn activate(&mut self, index: usize, state: &mut AppState, dock: &mut DockState<Tab>) {
-        state.start = None;
-        crate::drawing::show_part_tab(dock);
-        state.drawing.active = false;
-        state.assembly.active = false;
-
-        self.swap_in(index, state);
-    }
-
-    fn swap_in(&mut self, index: usize, state: &mut AppState) {
-        let active = self.before.len();
-        if index == active || index >= self.total() {
-            return;
-        }
-        // The part going back to its tab keeps the rollback the user left, not the one an
-        // editor or sketch set for its view.
-        state.end_document_views();
-        state.chat.preview = None;
-
-        // Flatten all parts into one ordered list, swap the chosen one into `state`.
-        let mut all: Vec<ParkedPart> = Vec::with_capacity(self.total());
-        all.append(&mut self.before);
-        let swap = Document::new("_swap", crate::startup::kernel());
-        all.push(Self::take_active(state, swap, ViewportState::default()));
-        all.append(&mut self.after);
-
-        let chosen = all.remove(index);
-        state.doc = chosen.doc;
-        state.viewport = chosen.viewport;
-        state.viewport.appearance = state.appearance.clone();
-        state.display_unit = chosen.unit;
-        let rest = all.split_off(index);
-        self.before = all;
-        self.after = rest;
-        self.tell(state);
-    }
-
-    /// Closes the part tab at `index`. Returns true if no other open document remains
-    /// (caller should open the Start page).
-    pub fn close(&mut self, index: usize, state: &mut AppState, dock: &mut DockState<Tab>) -> bool {
-        let in_front = index == self.before.len();
-        let last = self.close_tab(index, state, dock);
-        // A blank part left standing in does not take over the view of the one that was closed.
-        if in_front && self.blank == Some(state.doc.instance()) {
-            state.viewport = fresh_view(state);
-        }
-        self.tell(state);
-        last
-    }
-
-    fn close_tab(&mut self, index: usize, state: &mut AppState, dock: &mut DockState<Tab>) -> bool {
-        let active = self.before.len();
-        if index < active {
-            self.before.remove(index);
-            return false;
-        }
-        if index > active {
-            let after_idx = index - active - 1;
-            if after_idx < self.after.len() {
-                self.after.remove(after_idx);
-            }
-            return false;
-        }
-        // Closing the currently active part tab.
-        if let Some(next) = (!self.after.is_empty()).then(|| self.after.remove(0)) {
-            state.end_document_views();
-            state.doc = next.doc;
-            state.viewport = next.viewport;
-            state.viewport.appearance = state.appearance.clone();
-            state.display_unit = next.unit;
-            return false;
-        }
-        if let Some(prev) = self.before.pop() {
-            state.end_document_views();
-            state.doc = prev.doc;
-            state.viewport = prev.viewport;
-            state.viewport.appearance = state.appearance.clone();
-            state.display_unit = prev.unit;
-            return false;
-        }
-        // Last part tab closed: what it held goes, and a blank part stands in for it. Switch to
-        // Assembly or Drawing if open, else Start page.
-        state.end_document_views();
-        state.doc = crate::startup::new_document();
-        self.blank = Some(state.doc.instance());
-        if state.assembly.session.is_some() {
-            crate::assembly::show_tab(dock);
-            state.assembly.active = true;
-            return false;
-        }
-        if state.drawing.session.is_some() {
-            crate::drawing::show_drawing_tab(dock);
-            state.drawing.active = true;
-            return false;
-        }
-        true
-    }
-}
-
-/// The view a document that was not shown before starts with: the window's choices of how
-/// things are drawn, and a camera of its own.
-fn fresh_view(state: &AppState) -> ViewportState {
-    let mut view = ViewportState::default();
-    view.appearance = state.appearance.clone();
-    view.preset = state.viewport.preset;
-    view.references = state.viewport.references;
-    view.grid_style = state.viewport.grid_style;
-    view.scene = state.viewport.scene;
-    view.display = state.viewport.display;
-    view.camera.fit_framed(None);
-    view
-}
-
-/// True for a part nothing was ever done with.
-fn untouched(doc: &Document) -> bool {
-    doc.path.is_none() && !doc.dirty && doc.features.is_empty()
-}
-
-/// The name of the part's file, which leaves out the size a standard part's name has. A
-/// part with no file yet is called by its whole name.
-fn part_tab_title(doc: &Document) -> String {
-    match &doc.path {
-        Some(path) => {
-            let extension = path.extension().and_then(|e| e.to_str()).unwrap_or(file::EXTENSION);
-            format!("{}.{extension}", doc.file_name())
-        }
-        None => format!("{}.{}", doc.name, file::EXTENSION),
-    }
-}
-
 /// Renders the D1 Clear Bench 36px top bar.
-pub fn show(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<Tab>, open_parts: &mut OpenParts) {
+pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let rect = ui.max_rect();
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, theme::line()));
 
@@ -494,170 +147,82 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<Tab>, 
             donate_button(ui);
 
             // Centre: the document tabs and `+`, hidden on the start page. They keep to the
-            // room left of the buttons above: more tabs than fit scroll there instead of
-            // running under Donate.
+            // room left of the buttons above: more tabs than fit grow narrower, and then scroll
+            // there instead of running under Donate.
             if !on_start {
                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    egui::ScrollArea::horizontal()
-                        .id_salt("document_tabs")
-                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.horizontal_centered(|ui| {
-                                ui.spacing_mut().item_spacing.x = 3.0;
-                                document_tabs(ui, state, dock, open_parts);
-                            });
-                        });
+                    ui.spacing_mut().item_spacing.x = TAB_GAP;
+                    document_tabs(ui, state);
+                    new_tab_button(ui, state);
                 });
             }
         });
     });
-    close_question(ui.ctx(), state, dock, open_parts);
+    close_question(ui.ctx(), state);
 }
 
 /// A document tab the user asked to close while it holds unsaved changes.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Closing {
-    pub target: CloseTarget,
+    /// The tab: one open copy, by its instance.
+    pub target: DocumentId,
     /// The tab's title, as the question names it.
     pub title: String,
     /// Save was chosen: the tab closes once the save has left the document clean.
     pub(crate) saving: bool,
-    after: After,
-}
-
-/// What waits for a document to close.
-#[derive(Clone, Debug, PartialEq)]
-pub enum After {
-    Nothing,
-    Run(Box<AppAction>),
-    /// The assembly or drawing that is waiting to take its place.
-    Open,
-}
-
-/// Which document tab closes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CloseTarget {
-    /// One open copy of a part, by its instance: two tabs of one file are two copies.
-    Part(DocumentId),
-    Assembly,
-    Drawing,
-}
-
-/// The title of the assembly's or the drawing's tab when it is open with unsaved changes.
-fn unsaved_document(state: &AppState, target: CloseTarget) -> Option<String> {
-    match target {
-        CloseTarget::Part(_) => None,
-        CloseTarget::Assembly => {
-            state.assembly.session.as_ref().filter(|s| s.doc.is_unsaved()).map(|s| format!("{}.dwasm", s.doc.name()))
-        }
-        CloseTarget::Drawing => {
-            state.drawing.session.as_ref().filter(|s| s.doc.dirty).map(|s| format!("{}.dwdrw", s.title()))
-        }
-    }
-}
-
-/// The title of `target`'s tab when it is open with unsaved changes.
-fn unsaved(state: &AppState, open_parts: &OpenParts, target: CloseTarget) -> Option<String> {
-    match target {
-        CloseTarget::Part(instance) => {
-            let doc = open_parts.part(open_parts.index_of(instance, &state.doc)?, &state.doc)?;
-            let form = instance == state.doc.instance() && state.form_holds_work();
-            (doc.dirty || form).then(|| part_tab_title(doc))
-        }
-        _ => unsaved_document(state, target),
-    }
-}
-
-/// Asks Save, Discard or Cancel before an assembly or drawing with unsaved changes
-/// closes, for `after` to follow. Returns true while it asks: the document stays until the answer.
-pub(crate) fn ask_before_closing(state: &mut AppState, target: CloseTarget, after: After) -> bool {
-    match unsaved_document(state, target) {
-        // The same question is not asked over again, and an answer under way is waited for.
-        Some(_) if state.closing.as_ref().is_some_and(|c| (c.target, &c.after) == (target, &after)) => true,
-        Some(title) => {
-            state.closing = Some(Closing { target, title, saving: false, after });
-            true
-        }
-        None => false,
-    }
+    /// The document that was in front when it was asked, which is gone back to.
+    from: Option<DocumentId>,
+    /// What waits for the document to close.
+    after: Option<Box<AppAction>>,
 }
 
 /// Asks about the first open document that quitting would lose changes of, an open form's work
 /// included. The answer quits again, which asks about the next. Returns true while it asks.
-pub(crate) fn ask_before_quitting(state: &mut AppState, open_parts: &OpenParts) -> bool {
-    let parts = (0..open_parts.total()).filter_map(|index| open_parts.part(index, &state.doc));
-    let mut targets: Vec<CloseTarget> = parts.map(|part| CloseTarget::Part(part.instance())).collect();
-    targets.extend([CloseTarget::Assembly, CloseTarget::Drawing]);
-    let first = targets.into_iter().find_map(|target| Some((target, unsaved(state, open_parts, target)?)));
-    let Some((target, title)) = first else { return false };
-    let after = After::Run(Box::new(AppAction::Quit));
-    if state.closing.as_ref().is_none_or(|c| (c.target, &c.after) != (target, &after)) {
-        state.closing = Some(Closing { target, title, saving: false, after });
+pub(crate) fn ask_before_quitting(state: &mut AppState) -> bool {
+    let Some(tab) = tabs::list(state).into_iter().find(|tab| tab.unsaved) else { return false };
+    let after = Some(Box::new(AppAction::Quit));
+    if state.closing.as_ref().is_none_or(|c| (c.target, &c.after) != (tab.id, &after)) {
+        // What the question is about is behind it, unless going there would close what is open on the
+        // part in front.
+        if tab.kind != DocKind::Part || state.editor.is_none() && !state.in_sketch() {
+            tabs::show(state, tab.id);
+        }
+        state.closing = Some(Closing { target: tab.id, title: tab.title, saving: false, from: None, after });
     }
     true
 }
 
 /// Closes a document tab, or asks first when it holds unsaved changes.
-fn request_close(target: CloseTarget, state: &mut AppState, dock: &mut DockState<Tab>, open_parts: &mut OpenParts) {
-    match unsaved(state, open_parts, target) {
-        Some(title) => state.closing = Some(Closing { target, title, saving: false, after: After::Nothing }),
-        None => close_now(target, state, dock, open_parts),
+pub(crate) fn request_close(state: &mut AppState, target: DocumentId) {
+    let from = tabs::in_front(state);
+    match tabs::unsaved(state, target) {
+        Some(title) => state.closing = Some(Closing { target, title, saving: false, from, after: None }),
+        None => close_now(state, target),
     }
 }
 
 /// Closes a document tab, dropping what it holds.
-fn close_now(target: CloseTarget, state: &mut AppState, dock: &mut DockState<Tab>, open_parts: &mut OpenParts) {
-    match target {
-        CloseTarget::Part(instance) => {
-            if let Some(index) = open_parts.index_of(instance, &state.doc)
-                && open_parts.close(index, state, dock)
-            {
-                state.push(AppAction::ShowStartPage);
-            }
-        }
-        CloseTarget::Assembly => {
-            state.assembly.session = None;
-            state.assembly.active = false;
-            if let Some(loc) = dock.find_tab(&Tab::Assembly) {
-                dock.remove_tab(loc);
-            }
-        }
-        CloseTarget::Drawing => {
-            state.drawing.session = None;
-            state.drawing.active = false;
-            if let Some(loc) = dock.find_tab(&Tab::Drawing) {
-                dock.remove_tab(loc);
-            }
-        }
+fn close_now(state: &mut AppState, target: DocumentId) {
+    if tabs::close(state, target) {
+        state.push(AppAction::ShowStartPage);
     }
 }
 
 /// Closes the document the question was about and goes on with what waited for it.
-fn close_for(closing: Closing, state: &mut AppState, dock: &mut DockState<Tab>, open_parts: &mut OpenParts) {
+fn close_for(closing: Closing, state: &mut AppState) {
     state.closing = None;
-    close_now(closing.target, state, dock, open_parts);
-    if let After::Run(action) = closing.after {
-        state.push(*action);
+    close_now(state, closing.target);
+    if let Some(from) = closing.from.filter(|from| *from != closing.target) {
+        tabs::show(state, from);
     }
-}
-
-/// Leaves the document open, and what waited for it undone.
-fn keep_open(state: &mut AppState) {
-    let Some(closing) = state.closing.take().filter(|closing| closing.after == After::Open) else { return };
-    if closing.target == CloseTarget::Drawing {
-        state.drawing.waiting = None;
-    } else {
-        state.assembly.opening = None;
-        state.assembly.opened_note = None;
+    if let Some(action) = closing.after {
+        state.push(*action);
     }
 }
 
 /// The save that was to close a document did not come to it, so the document stays open.
 pub(crate) fn keep_unsaved(state: &mut AppState) {
-    if state.closing.as_ref().is_some_and(|closing| closing.saving) {
-        keep_open(state);
-    }
+    state.closing.take_if(|closing| closing.saving);
 }
 
 #[derive(Clone, Copy)]
@@ -669,21 +234,21 @@ enum CloseChoice {
 
 /// Asks whether to save a document whose tab the user is closing: Save saves it and
 /// closes the tab, Discard closes it without saving, Cancel leaves it open.
-fn close_question(ctx: &egui::Context, state: &mut AppState, dock: &mut DockState<Tab>, open_parts: &mut OpenParts) {
+fn close_question(ctx: &egui::Context, state: &mut AppState) {
     let Some(closing) = state.closing.clone() else { return };
     // The save has not run yet: a form open on another part is asked about before it.
     if closing.saving && (state.leaving.is_some() || state.has_actions()) {
         return;
     }
-    if unsaved(state, open_parts, closing.target).is_none() {
+    if tabs::unsaved(state, closing.target).is_none() {
         // Saved, or saved and closed some other way: nothing is lost by closing.
-        close_for(closing, state, dock, open_parts);
+        close_for(closing, state);
         return;
     }
     if closing.saving {
         // The save ran with the last frame's actions and left changes unsaved: it was
         // cancelled or refused, so the tab stays open. A refusal already says why.
-        keep_open(state);
+        state.closing = None;
         if state.note.as_ref().is_none_or(|note| note.kind != NoteKind::Error) {
             state.note(format!("{} was not saved, so its tab stays open", closing.title), NoteKind::Error);
         }
@@ -698,11 +263,10 @@ fn close_question(ctx: &egui::Context, state: &mut AppState, dock: &mut DockStat
                 .size(theme::text::HEADING),
         );
         ui.add_space(4.0);
-        let never = closing.target == CloseTarget::Assembly
-            && state.assembly.session.as_ref().is_some_and(|s| s.doc.path().is_none());
+        let never = tabs::assemblies(state).any(|s| s.instance == closing.target && s.doc.path().is_none());
         let loses = match (never, &closing.after) {
             (true, _) => "It has not been saved yet, so closing it without saving loses it.",
-            (_, After::Nothing) => "Closing the tab without saving loses the changes made since it was last saved.",
+            (_, None) => "Closing the tab without saving loses the changes made since it was last saved.",
             _ => "Closing it without saving loses the changes made since it was last saved.",
         };
         ui.label(egui::RichText::new(loses).color(theme::muted()));
@@ -725,29 +289,14 @@ fn close_question(ctx: &egui::Context, state: &mut AppState, dock: &mut DockStat
     }
     match choice {
         None => {}
-        Some(CloseChoice::Cancel) => keep_open(state),
-        Some(CloseChoice::Discard) => close_for(closing, state, dock, open_parts),
+        Some(CloseChoice::Cancel) => state.closing = None,
+        Some(CloseChoice::Discard) => close_for(closing, state),
         Some(CloseChoice::Save) => {
-            let save = match closing.target {
-                CloseTarget::Part(instance) if instance == state.doc.instance() => {
-                    if state.form_holds_work() {
-                        // What is saved has the open form's work in it.
-                        state.push(AppAction::Editor(crate::app::EditorAction::Commit));
-                    }
-                    AppAction::Save
-                }
-                // Save writes the active part, so this one comes forward. The part in front may
-                // have a form open, which is asked about first.
-                CloseTarget::Part(instance) => AppAction::SavePart(instance),
-                CloseTarget::Assembly => {
-                    use crate::assembly::AssemblyAction;
-                    // One without a file asks for its place at once: the answer is awaited here.
-                    let has_file = state.assembly.session.as_ref().is_some_and(|s| s.doc.path().is_some());
-                    AppAction::Assembly(if has_file { AssemblyAction::Save(None) } else { AssemblyAction::SaveAs })
-                }
-                CloseTarget::Drawing => AppAction::Drawing(crate::drawing::DrawingAction::Save(None)),
-            };
-            state.push(save);
+            if closing.target == state.doc.instance() && state.form_holds_work() {
+                // What is saved has the open form's work in it.
+                state.push(AppAction::Editor(crate::app::EditorAction::Commit));
+            }
+            state.push(AppAction::SaveTab(closing.target));
             state.closing = Some(Closing { saving: true, ..closing });
         }
     }
@@ -1109,53 +658,64 @@ fn file_menu_contents(ui: &mut egui::Ui, st: &mut AppState) {
     menu_command(ui, st, "quit", "Quit");
 }
 
-enum TabAction {
-    SelectPart(usize),
-    ClosePart(usize),
-    SelectAssembly,
-    CloseAssembly,
-    SelectDrawing,
-    CloseDrawing,
+const TAB_GAP: f32 = 3.0;
+const NARROWEST_TAB: f32 = 96.0;
+/// How narrow a tab with a longer name gets.
+const TIGHT_TAB: f32 = 124.0;
+const NEW_TAB: f32 = 26.0;
+
+/// The width no tab goes over, so that tabs as wide as `wanted` fit in `room`: the widest give way
+/// first, and none gets narrower than [`TIGHT_TAB`] for it.
+fn widest_tab(mut wanted: Vec<f32>, room: f32) -> f32 {
+    wanted.sort_by(f32::total_cmp);
+    let (count, mut left) = (wanted.len(), room);
+    for (at, width) in wanted.into_iter().enumerate() {
+        let share = left / (count - at) as f32;
+        if width > share {
+            return share.max(TIGHT_TAB);
+        }
+        left -= width;
+    }
+    f32::INFINITY
 }
 
-fn document_tabs(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<Tab>, open_parts: &mut OpenParts) {
-    let mut action: Option<TabAction> = None;
-    let on_start = state.start.is_some();
-    let part_active = !on_start && !state.assembly.is_active() && !state.drawing.is_active();
-    let asm_active = !on_start && state.assembly.is_active();
-    let drw_active = !on_start && state.drawing.is_active();
+fn document_tabs(ui: &mut egui::Ui, state: &mut AppState) {
+    let tabs = tabs::list(state);
+    let room = ui.available_width() - NEW_TAB - TAB_GAP;
+    let wanted: Vec<f32> = tabs.iter().map(|tab| tab_width(ui, tab, &tab.title)).collect();
+    let widest = widest_tab(wanted.clone(), room - TAB_GAP * tabs.len() as f32);
+    let front = tabs.iter().find(|tab| tab.in_front).map(|tab| tab.id);
+    // The tab that has come to the front is scrolled to, once.
+    let (memory, now) = (egui::Id::new("document_tab_in_front"), (front, tabs.len(), room as i32));
+    let moved = ui.data_mut(|data| data.get_temp_mut_or_default::<Option<_>>(memory).replace(now)) != Some(now);
+    // The wheel goes along the tabs, which is the only way there is.
+    ui.style_mut().always_scroll_the_only_direction = true;
+    let strip = egui::ScrollArea::horizontal()
+        .id_salt("document_tabs")
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .max_width(room);
+    strip.show(ui, |ui| {
+        ui.horizontal_centered(|ui| {
+            for (at, (tab, wanted)) in tabs.iter().zip(wanted).enumerate() {
+                let tight = wanted > widest;
+                let width = if tight { tab_width(ui, tab, bare(tab)).min(widest) } else { wanted };
+                let (click, rect) = tab_pill(ui, at, tab, width, tight);
+                if tab.in_front && moved {
+                    ui.scroll_to_rect(rect, None);
+                }
+                match click {
+                    TabClick::Select => state.push(AppAction::ShowTab(tab.id)),
+                    TabClick::Close => state.push(AppAction::CloseTab(tab.id)),
+                    TabClick::None => {}
+                }
+            }
+        });
+    });
+}
 
-    let parts = if open_parts.blank_is_hidden(state) { Vec::new() } else { open_parts.list(&state.doc) };
-    for (title, dirty, is_current, idx) in parts {
-        let active = part_active && is_current;
-        let dirty = dirty || is_current && state.form_holds_work();
-        match tab_pill(ui, idx, Icon::Extrude, &title, dirty, active) {
-            TabClick::Select => action = Some(TabAction::SelectPart(idx)),
-            TabClick::Close => action = Some(TabAction::ClosePart(idx)),
-            TabClick::None => {}
-        }
-    }
-
-    if let Some(session) = state.assembly.session.as_ref() {
-        let title = format!("{}.dwasm", session.doc.name());
-        match tab_pill(ui, usize::MAX - 1, Icon::Assembly, &title, session.doc.is_unsaved(), asm_active) {
-            TabClick::Select => action = Some(TabAction::SelectAssembly),
-            TabClick::Close => action = Some(TabAction::CloseAssembly),
-            TabClick::None => {}
-        }
-    }
-
-    if let Some(session) = state.drawing.session.as_ref() {
-        let title = format!("{}.dwdrw", session.title());
-        match tab_pill(ui, usize::MAX, Icon::Sheet, &title, session.doc.dirty || session.has_issues(), drw_active) {
-            TabClick::Select => action = Some(TabAction::SelectDrawing),
-            TabClick::Close => action = Some(TabAction::CloseDrawing),
-            TabClick::None => {}
-        }
-    }
-
-    // `+` button to open a new or existing part, assembly, or drawing
-    let (plus_rect, plus_resp) = ui.allocate_exact_size(vec2(26.0, 26.0), Sense::click());
+/// The `+` after the tabs, which opens a new or existing part, assembly or drawing.
+fn new_tab_button(ui: &mut egui::Ui, state: &mut AppState) {
+    let (plus_rect, plus_resp) = ui.allocate_exact_size(vec2(NEW_TAB, 26.0), Sense::click());
     plus_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "New tab"));
     #[cfg(target_arch = "wasm32")]
     crate::web::show_control("New tab", plus_rect);
@@ -1195,7 +755,10 @@ fn document_tabs(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<T
                 new_part_tab = true;
                 ui.close();
             }
-            if ui.button("New assembly (.dwasm)").clicked() {
+            let new_assembly = ui.button("New assembly (.dwasm)");
+            #[cfg(target_arch = "wasm32")]
+            crate::web::show_control("New assembly (.dwasm)", new_assembly.rect);
+            if new_assembly.clicked() {
                 if let Some(cmd) = commands::get("new_assembly") {
                     state.run_command(cmd);
                 }
@@ -1220,35 +783,6 @@ fn document_tabs(ui: &mut egui::Ui, state: &mut AppState, dock: &mut DockState<T
     if new_part_tab {
         state.push(AppAction::NewPartTab);
     }
-
-    if let Some(act) = action {
-        match act {
-            TabAction::SelectPart(idx) => {
-                if let Some(instance) = open_parts.part(idx, &state.doc).map(Document::instance) {
-                    state.push(AppAction::ShowPart(instance));
-                }
-            }
-            TabAction::ClosePart(idx) => {
-                if let Some(instance) = open_parts.part(idx, &state.doc).map(Document::instance) {
-                    request_close(CloseTarget::Part(instance), state, dock, open_parts);
-                }
-            }
-            TabAction::SelectAssembly => {
-                state.start = None;
-                crate::assembly::show_tab(dock);
-                state.assembly.active = true;
-                state.drawing.active = false;
-            }
-            TabAction::CloseAssembly => request_close(CloseTarget::Assembly, state, dock, open_parts),
-            TabAction::SelectDrawing => {
-                state.start = None;
-                crate::drawing::show_drawing_tab(dock);
-                state.drawing.active = true;
-                state.assembly.active = false;
-            }
-            TabAction::CloseDrawing => request_close(CloseTarget::Drawing, state, dock, open_parts),
-        }
-    }
 }
 
 enum TabClick {
@@ -1257,13 +791,43 @@ enum TabClick {
     Close,
 }
 
-/// One document tab. `slot` keeps the ids of two tabs with the same file name apart.
-fn tab_pill(ui: &mut egui::Ui, slot: usize, icon: Icon, title: &str, dirty: bool, active: bool) -> TabClick {
-    let font = if active { theme::font_semibold(theme::text::LABEL) } else { theme::font_medium(theme::text::LABEL) };
+fn tab_font(active: bool) -> egui::FontId {
+    if active { theme::font_semibold(theme::text::LABEL) } else { theme::font_medium(theme::text::LABEL) }
+}
+
+fn dot_space(tab: &tabs::Listed) -> f32 {
+    if tab.marked { 12.0 } else { 0.0 }
+}
+
+/// The room of a tab beside its title: the icon and the close button.
+const TAB_SIDES: f32 = 50.0;
+
+/// The title of a tab without its extension.
+fn bare(tab: &tabs::Listed) -> &str {
+    tab.title.rsplit_once('.').map_or(&tab.title, |(name, _)| name)
+}
+
+/// How wide a tab is that shows the whole of `name`.
+fn tab_width(ui: &egui::Ui, tab: &tabs::Listed, name: &str) -> f32 {
+    let title = ui.painter().layout_no_wrap(name.to_owned(), tab_font(tab.in_front), theme::ink());
+    (title.size().x.ceil() + TAB_SIDES + dot_space(tab)).clamp(NARROWEST_TAB, 210.0)
+}
+
+/// One document tab and where it is. `slot` keeps the ids of two tabs with the same file name apart. A
+/// `tight` one goes without the extension, which its icon says too.
+fn tab_pill(ui: &mut egui::Ui, slot: usize, tab: &tabs::Listed, width: f32, tight: bool) -> (TabClick, Rect) {
+    let (title, dirty, active) = (tab.title.as_str(), tab.marked, tab.in_front);
+    let icon = match tab.kind {
+        DocKind::Assembly => Icon::Assembly,
+        DocKind::Drawing => Icon::Sheet,
+        _ => Icon::Extrude,
+    };
     let ink = if active { theme::ink() } else { theme::muted() };
-    let galley = ui.painter().layout_no_wrap(title.to_owned(), font, ink);
-    let dot_space = if dirty { 12.0 } else { 0.0 };
-    let width = (galley.size().x + 48.0 + dot_space).clamp(96.0, 210.0);
+    let dot_space = dot_space(tab);
+    let name = if tight { bare(tab) } else { title };
+    let mut words = egui::text::LayoutJob::simple_singleline(name.to_owned(), tab_font(active), ink);
+    words.wrap = egui::text::TextWrapping::truncate_at_width(width - TAB_SIDES - dot_space + 0.5);
+    let galley = ui.painter().layout_job(words);
     let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
 
     let close_rect = Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(16.0, 16.0));
@@ -1274,6 +838,7 @@ fn tab_pill(ui: &mut egui::Ui, slot: usize, icon: Icon, title: &str, dirty: bool
 
     let close_resp = ui.interact(close_rect, ui.id().with(("doc_tab_close", slot)), Sense::click());
     close_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Close {title}")));
+    let main_resp = if tight || galley.elided { main_resp.on_hover_text(title) } else { main_resp };
     #[cfg(target_arch = "wasm32")]
     {
         crate::web::show_control(format!("Tab {title}"), main_rect);
@@ -1298,10 +863,7 @@ fn tab_pill(ui: &mut egui::Ui, slot: usize, icon: Icon, title: &str, dirty: bool
         icon_color,
     );
 
-    let text_x = rect.left() + 25.0;
-    let text_max = close_rect.left() - 4.0 - dot_space;
-    let clip = Rect::from_min_max(pos2(text_x, rect.top()), pos2(text_max.max(text_x), rect.bottom()));
-    ui.painter().with_clip_rect(clip).galley(pos2(text_x, rect.center().y - galley.size().y / 2.0), galley, ink);
+    ui.painter().galley(pos2(rect.left() + 25.0, rect.center().y - galley.size().y / 2.0), galley, ink);
 
     if dirty {
         ui.painter().circle_filled(pos2(close_rect.left() - 6.0, rect.center().y), 3.0, theme::accent());
@@ -1317,13 +879,14 @@ fn tab_pill(ui: &mut egui::Ui, slot: usize, icon: Icon, title: &str, dirty: bool
         if close_resp.hovered() { theme::ink() } else { theme::muted().gamma_multiply(0.75) },
     );
 
-    if close_resp.clicked() {
+    let click = if close_resp.clicked() {
         TabClick::Close
     } else if main_resp.clicked() {
         TabClick::Select
     } else {
         TabClick::None
-    }
+    };
+    (click, rect)
 }
 
 /// Dialogs launched from the single `File` menu (`Design Properties…` and `Customize App Bar…`).

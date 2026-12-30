@@ -265,9 +265,8 @@ fn drawings_never_pair_requested_definitions_with_a_retained_body() {
     let said = |state: &AppState| behind::notice(state, behind::Shown::Drawing).unwrap();
     assert!(said(&state).head.ends_with("has changed"), "{:?}", said(&state));
     // Its button says why it cannot bring the views along, where it was clicked.
-    let mut dock = egui_dock::DockState::new(vec![soliddraft_app::app::Tab::Drawing]);
     let rebuild = soliddraft_app::drawing::DrawingAction::Rebuild;
-    soliddraft_app::drawing::apply(&mut state, &mut dock, &egui::Context::default(), rebuild);
+    soliddraft_app::drawing::apply(&mut state, &egui::Context::default(), rebuild);
     assert!(said(&state).detail.starts_with("Not updated: The part edit failed"), "{:?}", said(&state));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -299,9 +298,8 @@ fn a_rebuild_refused_for_an_unsaved_part_stops_saying_so_once_it_is_saved() {
         let banner = soliddraft_app::behind::notice(state, soliddraft_app::behind::Shown::Drawing);
         banner.map(|banner| banner.text()).filter(|text| text.starts_with("Not updated"))
     };
-    let mut dock = egui_dock::DockState::new(vec![soliddraft_app::app::Tab::Drawing]);
     let rebuild = soliddraft_app::drawing::DrawingAction::Rebuild;
-    soliddraft_app::drawing::apply(&mut state, &mut dock, &egui::Context::default(), rebuild);
+    soliddraft_app::drawing::apply(&mut state, &egui::Context::default(), rebuild);
     soliddraft_app::drawing::follow_part(&mut state);
     let said = refusal(&state).unwrap();
     assert!(said.contains("Save or close"), "{said}");

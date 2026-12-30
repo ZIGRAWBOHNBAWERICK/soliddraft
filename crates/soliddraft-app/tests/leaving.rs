@@ -149,14 +149,14 @@ fn tabs_and_files_ask_before_they_take_the_place_of_a_form() {
     push(&mut app, AppAction::Open(Some(file.clone())));
     assert_eq!(cage(&mut app).as_ref(), Some(&kept));
     answer(&mut app, "Keep editing");
-    assert_eq!((cage(&mut app).as_ref(), app.state().open_parts.total()), (Some(&kept), 1));
+    assert_eq!((cage(&mut app).as_ref(), app.state().state.tabs.parts().count() + 1), (Some(&kept), 1));
 
     // A new tab, then back: finished on the way out, the shape is in the part that waits.
     push(&mut app, AppAction::NewPartTab);
     answer(&mut app, "Finish");
-    assert_eq!(app.state().open_parts.total(), 2);
+    assert_eq!(app.state().state.tabs.parts().count() + 1, 2);
     assert!(app.state().state.doc.features.is_empty());
-    let first = app.state().open_parts.before[0].doc.model().id();
+    let first = app.state().state.tabs.parts().next().unwrap().doc.model().id();
     let kept = shape(&mut app);
     push(&mut app, AppAction::BringPartForward(first));
     assert_eq!(cage(&mut app).as_ref(), Some(&kept));
@@ -242,12 +242,12 @@ fn saving_another_tab_asks_about_the_form_in_front() {
     answer(&mut app, "Keep editing");
     assert_eq!(cage(&mut app).as_ref(), Some(&kept), "the shape is still open");
     assert!(app.state().state.closing.is_none() && saved() == before, "and nothing was saved or closed");
-    assert_eq!(app.state().open_parts.total(), 2);
+    assert_eq!(app.state().state.tabs.parts().count() + 1, 2);
 
     ask_to_save(&mut app);
     answer(&mut app, "Finish");
     assert_ne!(saved(), before, "the part that waited is saved");
-    let parts = app.state().open_parts.before.iter().chain(&app.state().open_parts.after).map(|part| &part.doc);
+    let parts = app.state().state.tabs.parts().map(|part| &part.doc);
     let shapes = parts.chain([&app.state().state.doc]).filter(|part| part.features.iter().any(|f| f.name == "Form1"));
     assert_eq!(shapes.count(), 1, "and the shape is in its own part");
     std::fs::remove_dir_all(dir).unwrap();
@@ -281,8 +281,7 @@ fn an_undo_does_not_take_a_finished_form_away() {
     assert!(format!("{kind:?}").contains("depth: 25.0"), "{kind:?}");
 }
 
-/// After a crash with several things open, every one of them comes back, and none takes the place
-/// of another without asking.
+/// After a crash with several things open, every one of them comes back, in a tab of its own.
 #[test]
 fn every_copy_a_crash_left_can_be_restored() {
     use soliddraft_app::drawing::document::DrawingDoc;
@@ -322,24 +321,21 @@ fn every_copy_a_crash_left_can_be_restored() {
     for copy in parts {
         push(&mut app, AppAction::RestoreRecovery(copy));
     }
-    let open = &app.state().open_parts;
-    let mut found: Vec<_> = open.before.iter().chain(&open.after).map(|part| part.doc.model().id()).collect();
+    let mut found: Vec<_> = app.state().state.tabs.parts().map(|part| part.doc.model().id()).collect();
     found.push(app.state().state.doc.model().id());
     assert_eq!(found.len(), 2, "each has a tab, and the blank part gave way");
     assert!(ids.iter().all(|(part, _)| found.contains(part)));
 
-    // One drawing is open at a time, so the second one asks about the first.
+    // The drawings come back beside each other in the same way.
     let drawings = copies(&app, DocKind::Drawing);
     push(&mut app, AppAction::RestoreRecovery(drawings[0].clone()));
     let first = app.state().state.drawing.session.as_ref().unwrap().doc.id;
     push(&mut app, AppAction::RestoreRecovery(drawings[1].clone()));
-    assert!(app.state().state.closing.is_some());
-    assert_eq!(app.state().state.drawing.session.as_ref().unwrap().doc.id, first);
-    answer(&mut app, "Cancel");
-    assert_eq!(copies(&app, DocKind::Drawing), drawings[1..], "the second is still offered");
-    push(&mut app, AppAction::RestoreRecovery(drawings[1].clone()));
-    answer(&mut app, "Discard");
+    assert!(app.state().state.closing.is_none() && copies(&app, DocKind::Drawing).is_empty());
     assert_ne!(app.state().state.drawing.session.as_ref().unwrap().doc.id, first);
+    let tabs = soliddraft_app::tabs::list(&app.state().state);
+    let unsaved = tabs.iter().filter(|tab| tab.kind == DocKind::Drawing && tab.unsaved).count();
+    assert_eq!((tabs.len(), unsaved), (4, 2));
     drop(app);
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -82,10 +82,10 @@ pub(crate) fn build(import: StepImport, name: &Path) -> Result<Built, String> {
 /// deserves a word for is said in one notice, once for a file; `key` knows it again.
 pub(crate) fn open_built(state: &mut AppState, built: Built, source: &Path, key: &ContentHash) {
     let Built { documents, root } = built;
-    state.assembly.opened_note = Some(note_of(state, &documents, source));
+    let note = note_of(state, &documents, source);
     let name = source.file_name().unwrap_or(source.as_os_str()).to_string_lossy().into_owned();
     // The root names the sub-assemblies, so it opens without asking which.
-    crate::assembly::members::open(state, &name, root, &documents.files);
+    crate::assembly::members::open(state, &name, root, &documents.files, note);
     let remarks = crate::file_notice::Remarks {
         parts: documents.parts,
         inexact: documents.inexact,
@@ -249,8 +249,8 @@ pub(crate) fn saving_window(ctx: &egui::Context, state: &mut AppState) {
         Ok(Saved::Exported(result)) => export_note(state, result),
         Ok(Saved::Part(path, result)) => part_export_note(state, &path, result),
         Ok(Saved::Scene(Ok(scene))) => {
-            state.assembly.opened_note = Some(crate::scene_import::note(&scene.record));
-            crate::assembly::members::open(state, &scene.name, scene.root, &scene.files);
+            let note = crate::scene_import::note(&scene.record);
+            crate::assembly::members::open(state, &scene.name, scene.root, &scene.files, note);
         }
         Ok(Saved::Scene(Err(e))) => state.note(e, NoteKind::Error),
     }
@@ -322,8 +322,6 @@ pub(crate) fn run(state: &mut AppState, input: &serde_json::Value) -> Result<ser
         .ok_or("This file holds one part; import it with preview_import and import_step")?;
     let (out, mut documents) = import.write(Path::new(path), Path::new(out), replace)?;
     let opened = crate::assembly::tools::open(state, out)?;
-    state.assembly.active = true;
-    state.drawing.active = false;
     // The sentence names the problems too, so it is cut with their list.
     let total = documents.problems.len();
     if input["full_report"] != true {

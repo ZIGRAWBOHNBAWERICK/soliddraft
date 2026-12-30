@@ -837,6 +837,9 @@ pub(crate) fn rows(s: &mut AssemblySession) -> (Value, Value, Value) {
                     };
                 }
             }
+            if m.sided() {
+                row["flipped"] = json!(m.flipped());
+            }
             if let Some(alignment) = m.alignment() {
                 row["alignment"] = json!(alignment);
                 // One answer either way round, as with a corner.

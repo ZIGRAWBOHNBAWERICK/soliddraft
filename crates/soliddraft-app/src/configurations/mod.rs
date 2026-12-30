@@ -309,10 +309,9 @@ mod tests {
 
     /// What the window does with a command: the actions it asks for, carried out.
     fn act(state: &mut AppState) {
-        let mut dock = egui_dock::DockState::new(vec![crate::app::Tab::Assembly]);
         for action in state.take_actions() {
             let crate::state::AppAction::Assembly(action) = action else { panic!("{action:?}") };
-            crate::assembly::apply(state, &mut dock, action);
+            crate::assembly::apply(state, action);
         }
     }
 

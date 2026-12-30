@@ -24,6 +24,7 @@ use crate::app::Tab;
 use crate::behind::{Asked, Shown};
 use crate::command_line::{Status, StatusNote};
 use crate::icons::{self, Icon};
+use crate::mates::MateAction;
 use crate::menu::{self, Row};
 use crate::state::{AppAction, AppState, NoteKind};
 use crate::theme;
@@ -2240,7 +2241,7 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                             ..RowSpec::plain()
                         };
                         let resp = row(ui, spec).on_hover_text(why);
-                        mate_menu(&resp, mate, &mut actions);
+                        mate_menu(&resp, mate, &mut actions, false);
                     }
                     Some(mate) if waiting.contains(&mate.id()) => {
                         let why = "It holds nothing while a part of it is suppressed.";
@@ -2252,18 +2253,22 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                             ..RowSpec::plain()
                         };
                         let resp = row(ui, spec).on_hover_text(why);
-                        mate_menu(&resp, mate, &mut actions);
+                        mate_menu(&resp, mate, &mut actions, true);
                     }
                     Some(mate) => {
                         let off =
                             s.doc.known_solver().is_some_and(|solver| solver.broken.iter().any(|b| b == mate.name()));
-                        let spec = RowSpec { icon: Icon::Relation, name: mate.name(), ..RowSpec::plain() };
+                        let value = crate::mates::edit::value(assembly, mate).unwrap_or_default();
+                        let spec = RowSpec { icon: Icon::Relation, name: mate.name(), sub: &value, ..RowSpec::plain() };
                         let why = "Its parts are not where the mate asks.";
                         let resp = match off {
                             true => row(ui, RowSpec { sub: "does not hold", error: Some(why), ..spec }),
                             false => row(ui, spec),
                         };
-                        mate_menu(&resp, mate, &mut actions);
+                        if resp.double_clicked() {
+                            actions.push(AppAction::Assembly(AssemblyAction::Mate(MateAction::Edit(mate.id()))));
+                        }
+                        mate_menu(&resp, mate, &mut actions, true);
                     }
                     None => {
                         ui.label("A mate this version cannot read");
@@ -2321,17 +2326,26 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
-/// What a right-click on a mate's row offers.
-fn mate_menu(resp: &egui::Response, mate: &soliddraft_assembly::Mate, actions: &mut Vec<AppAction>) {
-    use crate::mates::MateAction;
+/// What a right-click on a mate's row offers. One that has lost a face cannot be edited.
+fn mate_menu(resp: &egui::Response, mate: &soliddraft_assembly::Mate, actions: &mut Vec<AppAction>, whole: bool) {
     use soliddraft_assembly::Alignment;
     let mut ask = |action| actions.push(AppAction::Assembly(AssemblyAction::Mate(action)));
     menu::context(resp, mate.name(), |ui| {
+        let editable = whole && crate::mates::edit::editable(mate);
+        if editable && Row::new(Icon::Pencil, "Edit mate").lead().show(ui) {
+            ask(MateAction::Edit(mate.id()));
+        }
+        let sided = mate.sided();
+        if sided && Row::new(Icon::Mirror, "Flip direction").show(ui) {
+            ask(MateAction::FlipSide(mate.name().to_owned(), !mate.flipped()));
+        }
         if let Some(now) = mate.alignment() {
             let other = if now == Alignment::Aligned { Alignment::Opposed } else { Alignment::Aligned };
-            if Row::new(Icon::Mirror, "Flip direction").lead().show(ui) {
+            if Row::new(Icon::Mirror, if sided { "Turn over" } else { "Flip direction" }).show(ui) {
                 ask(MateAction::Flip(mate.name().to_owned(), other));
             }
+        }
+        if editable || sided || mate.alignment().is_some() {
             menu::line(ui);
         }
         if Row::new(Icon::Trash, "Delete mate").danger(true).show(ui) {

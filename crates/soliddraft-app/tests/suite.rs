@@ -184,6 +184,8 @@ mod mate_by_picking;
 mod mate_distance;
 #[path = "mate_drag_loop.rs"]
 mod mate_drag_loop;
+#[path = "mate_edit.rs"]
+mod mate_edit;
 #[path = "mate_panel.rs"]
 mod mate_panel;
 #[path = "measure_answers.rs"]

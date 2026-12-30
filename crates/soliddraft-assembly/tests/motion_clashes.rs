@@ -339,7 +339,8 @@ fn touching_parts_clash_only_where_they_run_into_each_other() {
     r.fix(3);
     // The stop's face is at 105 and the block's front 10 ahead of its middle.
     r.doc.set_motion_keys("Slide", &[(0.0, 0.0), (1.0, 100.0), (2.0, 0.0), (3.0, 100.0), (4.0, 20.0)]).unwrap();
-    r.doc.set_motion_keys("Fly", &[(0.0, -60.0), (0.4, 140.0)]).unwrap();
+    // Fly starts 60 mm away on the other side, and a key counts from the side its mate is on.
+    r.doc.set_motion_keys("Fly", &[(0.0, 60.0), (0.4, -140.0)]).unwrap();
     let card = |x: f64| (x + 60.0) / 500.0;
     r.expect(&[([2, 3], card(0.31 - 0.5), card(0.31 + 0.5)), ([0, 1], 0.95, 1.05), ([0, 1], 2.95, 3.0 + 5.0 / 80.0)]);
     r.done();

@@ -107,13 +107,13 @@ pub use mass::{MassReport, NamedPart, PartMass};
 pub use mates::controller::DrivableMate;
 pub use mates::{
     Aim, Alignment, BoundedProof, ControllerPosition, EndView, EndpointSelector, Entity, FaceEndpoint, FaceSelector,
-    FreeMotion, Freedom, GeneratorChoice, Mate, MateEdit, MateEntry, MateId, MateRefusal, MateValue, PartEndpoint,
-    PartPlane, PathOptions, PlaneMeasurement, PlaneProof, ProofIdentity, Pull, Pulls, RefusalCode, SlotConstraint,
-    SlotInput, SolverState, SolverStatus, Steer, StoredPiece, StoredSpline, StoredSupport, StoredTurn, SupportProof,
-    WidthConstraint, WidthInput, controller_values,
+    FreeMotion, Freedom, GeneratorChoice, Mate, MateEdit, MateEntry, MateId, MateRefusal, MateValue, Mechanism,
+    PartEndpoint, PartPlane, PathOptions, PlaneMeasurement, PlaneProof, ProofIdentity, Pull, Pulls, RefusalCode,
+    SlotConstraint, SlotInput, SolverState, SolverStatus, Steer, StoredPiece, StoredSpline, StoredSupport, StoredTurn,
+    SupportProof, WidthConstraint, WidthInput, controller_values,
 };
 pub use mates::{Kinematics, Motion, Relative, SlideCoupling, Stop, mate_axis};
-pub use mates::{PairMate, PickKind, Reach, Reference, flips, mates_for, nearest_alignment};
+pub use mates::{PairMate, PickKind, Reach, Reference, flips, mates_for, nearest_alignment, sided};
 pub use members::{HeldMember, MemberFiles};
 pub use mesh::{DisplayMesh, MeshBounds, MeshFace, SharedMesh};
 pub use occurrence::{Counts, Flags, OccurrenceIndex, OccurrenceTable};

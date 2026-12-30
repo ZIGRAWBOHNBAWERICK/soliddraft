@@ -682,7 +682,7 @@ fn widest_tab(mut wanted: Vec<f32>, room: f32) -> f32 {
 fn document_tabs(ui: &mut egui::Ui, state: &mut AppState) {
     let tabs = tabs::list(state);
     let room = ui.available_width() - NEW_TAB - TAB_GAP;
-    let wanted: Vec<f32> = tabs.iter().map(|tab| tab_width(ui, tab)).collect();
+    let wanted: Vec<f32> = tabs.iter().map(|tab| tab_width(ui, tab, &tab.title)).collect();
     let widest = widest_tab(wanted.clone(), room - TAB_GAP * tabs.len() as f32);
     let front = tabs.iter().find(|tab| tab.in_front).map(|tab| tab.id);
     // The tab that has come to the front is scrolled to, once.
@@ -697,7 +697,9 @@ fn document_tabs(ui: &mut egui::Ui, state: &mut AppState) {
     strip.show(ui, |ui| {
         ui.horizontal_centered(|ui| {
             for (at, (tab, wanted)) in tabs.iter().zip(wanted).enumerate() {
-                let (click, rect) = tab_pill(ui, at, tab, wanted.min(widest), wanted > widest);
+                let tight = wanted > widest;
+                let width = if tight { tab_width(ui, tab, bare(tab)).min(widest) } else { wanted };
+                let (click, rect) = tab_pill(ui, at, tab, width, tight);
                 if tab.in_front && moved {
                     ui.scroll_to_rect(rect, None);
                 }
@@ -800,9 +802,14 @@ fn dot_space(tab: &tabs::Listed) -> f32 {
 /// The room of a tab beside its title: the icon and the close button.
 const TAB_SIDES: f32 = 50.0;
 
-/// How wide a tab is when there is room.
-fn tab_width(ui: &egui::Ui, tab: &tabs::Listed) -> f32 {
-    let title = ui.painter().layout_no_wrap(tab.title.clone(), tab_font(tab.in_front), theme::ink());
+/// The title of a tab without its extension.
+fn bare(tab: &tabs::Listed) -> &str {
+    tab.title.rsplit_once('.').map_or(&tab.title, |(name, _)| name)
+}
+
+/// How wide a tab is that shows the whole of `name`.
+fn tab_width(ui: &egui::Ui, tab: &tabs::Listed, name: &str) -> f32 {
+    let title = ui.painter().layout_no_wrap(name.to_owned(), tab_font(tab.in_front), theme::ink());
     (title.size().x.ceil() + TAB_SIDES + dot_space(tab)).clamp(NARROWEST_TAB, 210.0)
 }
 
@@ -817,7 +824,7 @@ fn tab_pill(ui: &mut egui::Ui, slot: usize, tab: &tabs::Listed, width: f32, tigh
     };
     let ink = if active { theme::ink() } else { theme::muted() };
     let dot_space = dot_space(tab);
-    let name = if tight { title.rsplit_once('.').map_or(title, |(name, _)| name) } else { title };
+    let name = if tight { bare(tab) } else { title };
     let mut words = egui::text::LayoutJob::simple_singleline(name.to_owned(), tab_font(active), ink);
     words.wrap = egui::text::TextWrapping::truncate_at_width(width - TAB_SIDES - dot_space + 0.5);
     let galley = ui.painter().layout_job(words);
@@ -831,7 +838,7 @@ fn tab_pill(ui: &mut egui::Ui, slot: usize, tab: &tabs::Listed, width: f32, tigh
 
     let close_resp = ui.interact(close_rect, ui.id().with(("doc_tab_close", slot)), Sense::click());
     close_resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, format!("Close {title}")));
-    let main_resp = if tight { main_resp.on_hover_text(title) } else { main_resp };
+    let main_resp = if tight || galley.elided { main_resp.on_hover_text(title) } else { main_resp };
     #[cfg(target_arch = "wasm32")]
     {
         crate::web::show_control(format!("Tab {title}"), main_rect);

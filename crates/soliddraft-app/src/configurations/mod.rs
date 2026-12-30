@@ -8,6 +8,7 @@ pub(crate) mod tools;
 
 pub(crate) mod handles;
 
+use crate::assembly::AssemblyAction;
 use crate::state::{AppState, NoteKind};
 use crate::theme;
 use glam::DVec3;
@@ -146,6 +147,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         return;
     }
     let mut actions = Vec::new();
+    let mut suppressing = Vec::new();
+    let to_suppress = crate::assembly::not_suppressible(state).is_none() && !crate::assembly::all_suppressed(state);
     let Some(s) = state.assembly.session.as_ref() else { return };
     let truth = s.doc.assembly();
     let chosen = if s.chosen.is_empty() { usize::from(s.selected.is_some()) } else { s.chosen.len() };
@@ -195,6 +198,26 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             }
         });
     });
+    let left_out = s.doc.suppressed();
+    if !left_out.is_empty() {
+        ui.label("Left out of this one:");
+        for (path, name) in left_out.iter().zip(s.doc.listed_names(&left_out)) {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(&name).color(theme::muted()));
+                let back = ui.small_button("Unsuppress").on_hover_text(format!("Take {name} back"));
+                if back.clicked() {
+                    suppressing.push(AssemblyAction::SetSuppressed(Some(path.clone()), false));
+                }
+            });
+        }
+    }
+    if to_suppress {
+        let words =
+            if chosen == 1 { "Suppress the chosen part".into() } else { format!("Suppress the {chosen} chosen") };
+        if ui.button(words).on_hover_text("Leave out of the active configuration").clicked() {
+            suppressing.push(AssemblyAction::SetSuppressed(None, true));
+        }
+    }
     ui.label(
         egui::RichText::new(
             "Each keeps its own suppression, part configurations, placements, mate values, values and exploded \
@@ -268,7 +291,100 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
     if let Some(e) = &d.error {
         crate::look::error(ui, e);
     }
-    for a in actions {
-        state.push(crate::state::AppAction::Assembly(crate::assembly::AssemblyAction::Configure(a)));
+    for a in actions.into_iter().map(AssemblyAction::Configure).chain(suppressing) {
+        state.push(crate::state::AppAction::Assembly(a));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assembly_cuts::panel::tests::{stack, tool};
+    use egui_kittest::{Harness, kittest::Queryable};
+    use serde_json::{Value, json};
+
+    fn said(state: &AppState) -> String {
+        state.note.as_ref().map(|note| note.text.clone()).unwrap_or_default()
+    }
+
+    /// What the window does with a command: the actions it asks for, carried out.
+    fn act(state: &mut AppState) {
+        let mut dock = egui_dock::DockState::new(vec![crate::app::Tab::Assembly]);
+        for action in state.take_actions() {
+            let crate::state::AppAction::Assembly(action) = action else { panic!("{action:?}") };
+            crate::assembly::apply(state, &mut dock, action);
+        }
+    }
+
+    /// The parts counted and weighed in the configuration shown.
+    fn counted(state: &mut AppState) -> (Value, f64) {
+        let count = tool(state, "assembly_bom", json!({}))["lines"][0]["quantity"].clone();
+        let volume =
+            tool(state, "assembly_mass_properties", json!({}))["mass_properties"]["volume_mm3"].as_f64().unwrap();
+        (count, volume)
+    }
+
+    /// Three plates of 40 x 40 x 10, the lowest held 0 mm under the middle one. One
+    /// configuration leaves the lowest out, from the command and from the panel, and the other
+    /// keeps it. Its mate holds nothing while it is out, and holds again once it is back.
+    #[test]
+    fn a_configuration_leaves_a_part_out_from_the_window() {
+        let (mut state, [_, middle, lower], _) = stack("suppress");
+        let state = &mut state;
+        let cap = |path: &OccurrencePath, side: &str| json!({ "component": path.steps()[0].component, "feature": "Boss-Extrude1", "generator": side });
+        let on = json!({
+            "name": "Seat", "a": cap(&middle, "start_cap"), "b": cap(&lower, "end_cap"), "distance": "0 mm",
+            "alignment": "opposed",
+        });
+        tool(state, "assembly_mate_distance", on);
+        tool(state, "assembly_add_configuration", json!({ "name": "Short" }));
+        tool(state, "assembly_activate_configuration", json!({ "name": "Short" }));
+        assert_eq!(counted(state), (json!(3), 48_000.0));
+
+        let command = crate::commands::get("assembly_set_suppressed").expect("the palette has it");
+        state.assembly.session.as_mut().unwrap().select(None);
+        assert!(!command.is_enabled(state), "nothing is chosen");
+        state.assembly.session.as_mut().unwrap().select(Some(lower.clone()));
+        assert!(command.is_enabled(state));
+        assert_eq!(command.label_in(state), "Suppress");
+        let action = command.action.unwrap()(state);
+        state.push(action);
+        act(state);
+        assert_eq!(said(state), "Suppressed plate<3> in Short. Not held until it is back: Seat");
+        assert_eq!(counted(state), (json!(2), 32_000.0));
+        assert_eq!(command.label_in(state), "Unsuppress");
+        // It moves nothing and stops no edit while it is out.
+        tool(state, "assembly_activate_configuration", json!({ "name": "Default" }));
+        assert_eq!(counted(state), (json!(3), 48_000.0));
+        tool(state, "assembly_activate_configuration", json!({ "name": "Short" }));
+        assert_eq!(counted(state), (json!(2), 32_000.0));
+
+        // The panel lists what is left out and takes it back.
+        state.assembly.configure.open = true;
+        let mut ready = false;
+        let draw = move |ui: &mut egui::Ui, state: &mut AppState| {
+            if ready {
+                show(ui, state);
+            } else {
+                theme::install(ui.ctx(), theme::Mode::Light);
+                ready = true;
+            }
+            act(state);
+        };
+        let mut h = Harness::builder()
+            .with_size([360.0, 900.0])
+            .build_ui_state(draw, std::mem::replace(state, AppState::new(crate::startup::new_document())));
+        h.run_steps(4);
+        assert!(h.query_by_label("plate<3>").is_some());
+        h.get_by_label("Unsuppress").click();
+        h.run_steps(4);
+        assert_eq!(said(h.state()), "Unsuppressed plate<3> in Short. Held again: Seat");
+        assert_eq!(counted(h.state_mut()), (json!(3), 48_000.0));
+        h.get_by_label("Suppress the chosen part").click();
+        h.run_steps(4);
+        assert_eq!(counted(h.state_mut()), (json!(2), 32_000.0));
+        // One Undo takes it back.
+        crate::assembly::step(h.state_mut(), true).unwrap();
+        assert_eq!(counted(h.state_mut()), (json!(3), 48_000.0));
     }
 }

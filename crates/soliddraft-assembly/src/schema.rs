@@ -480,6 +480,9 @@ pub struct DrivenPlace {
     pub by: Placement,
     /// Where it is in the followed part's frame.
     pub at: [f64; 3],
+    /// How many places the feature had before it when it was read. The seed's place, number 0,
+    /// need not come first.
+    pub order: u32,
     /// Which of the feature's places it is, when the feature tells them apart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub key: Option<PlaceKey>,

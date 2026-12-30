@@ -84,6 +84,15 @@ candidate is a square of a signed quantity over a positive one, so it stays accu
 zero. A clearance is met only when the lower bound less the margin is more than the
 clearance.
 
+Two flush faces have as many triangles near each other as the product of theirs, and one pair of
+them says it all. So once two faces are known to be as near as the boxes of their other triangles
+allow, those triangles are not measured. A result names the pairs of faces that come within the
+margin, the nearest first and those that touch by their order.
+
+A part's faces lie along its own axes, so a pair is compared along those of its first part, and
+searched for shared material there too. How long a check takes, and what it can settle, does not
+depend on how the assembly is turned.
+
 No distance or containment test trusts a rounded number. Each is computed first in binary64
 with a running bound on the error of every operation. That decides nearly every sign and
 bounds nearly every distance to a few units in the last place. A sign the bound leaves open,
@@ -128,14 +137,18 @@ two insides:
 | Parts | What is searched for |
 |---|---|
 | Two solids | A point of either that is deeper in the other than the margin, however thin its own solid is there (`depth::sunk`). |
-| Surfaces and a solid | A point of the surfaces that is deeper in the solid than the margin. Each triangle is divided until every piece is near one triangle of the solid, all outside, or holds such a point, so it does not matter where the corners are. |
+| Surfaces and a solid | A point of the surfaces that is deeper in the solid than the margin (`depth::pierced`), by the same search. |
 | Surfaces and surfaces | An edge of one that goes through the other from farther than the margin on one side to farther than that on the other, away from its rim. One that goes less far leaves the pair undecided. |
 
 A part that is surfaces encloses nothing, so no point is inside it. The exact queries are about
 solids, so a pair with exact surfaces in it that they leave open is settled this way too. A part that should be a solid
 and whose mesh does not close has an unknown inside: it interferes where something goes through its
 faces, it is clear where nothing comes into its box, and else it is undecided. Drags and motions
-take parts that are not exact with the same meshes, and leave both kinds out.
+take parts that are not exact with the same meshes, and leave both kinds out. A mesh closes when every side
+of its triangles is walked both ways. A triangle that shrank to a line has no sides to walk.
+
+The search is made from one part's frame, and from the other's when that leaves it open: a hole
+bored askew lies along no axis of its own part, but along one of its pin's.
 
 ## Parts that move
 
@@ -291,7 +304,7 @@ and a sentence saying what was proven.
 
 `AssemblyDocument::begin_check` takes an `AssemblyCheck` (interference, a clearance or hole alignment) and
 runs it on a copy of the assembly where the motion checks run. `check_progress` says which part is read or
-which pair is compared, `poll_check` has the answer with the revision it is of, and `cancel_check` stops it,
+which pair is compared, of those whose meshes do not show them apart, and how much of all the work is done, `poll_check` has the answer with the revision it is of, and `cancel_check` stops it,
 inside one pair too. The panel, the assistant and MCP clients ask at once: one check runs at a time and
 answers all who asked the same of the same revision. An edit ends a check of the assembly before it, and
 those who waited are told to ask again. The panel shows whichever check runs, and its Cancel stops it

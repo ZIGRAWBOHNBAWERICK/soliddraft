@@ -23,6 +23,8 @@ use soliddraft_model::hole_wizard::{HoleFit, HoleStandard, HoleType, fastener_ta
 use soliddraft_model::thread::is_internal_class;
 use soliddraft_model::{FaceRef, FeatureId};
 
+pub use place::{RoundEdge, StartFace};
+
 use crate::cuts::parts::{PartsWrite, SharedParts};
 use crate::document::{AssemblyDocument, EditError};
 use crate::path::OccurrencePath;
@@ -31,6 +33,7 @@ use crate::schema::{Assembly, Invalid};
 mod entry;
 pub(crate) mod files;
 pub mod parts;
+mod place;
 pub mod shape;
 
 /// The thread class a tapped hole has unless the user picks another.

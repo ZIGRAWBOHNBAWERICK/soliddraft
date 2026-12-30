@@ -902,7 +902,13 @@ fn every_tool_runs_without_a_window_and_undoes_as_its_row_says() {
     assert_eq!(held(s.call("assembly_set_fixed", json!({ "paths": [pin], "fixed": true }))), true);
     assert_eq!(held(s.call("assembly_parts", json!({ "action": "float", "paths": [pin] }))), false);
     assert_eq!(held(s.call("assembly_parts", json!({ "action": "fix", "paths": [pin] }))), true);
-    for _ in 0..3 {
+    // It is left out and taken back, by both.
+    let out =
+        |answer: serde_json::Value| answer["assembly"]["occurrences"][pin.as_str().unwrap()]["suppressed"].clone();
+    assert_eq!(out(s.call("assembly_set_suppressed", json!({ "paths": [pin], "suppressed": true }))), true);
+    assert_eq!(out(s.call("assembly_parts", json!({ "action": "unsuppress", "paths": [pin] }))), false);
+    assert_eq!(out(s.call("assembly_parts", json!({ "action": "suppress", "paths": [pin] }))), true);
+    for _ in 0..6 {
         s.call("undo", json!({}));
     }
     let with = json!({ "path": pin, "with": s.path("pin.dwprt") });

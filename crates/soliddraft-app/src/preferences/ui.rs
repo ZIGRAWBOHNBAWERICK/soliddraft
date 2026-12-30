@@ -656,7 +656,7 @@ fn autosave_page(p: &mut Preferences, ui: &mut egui::Ui) {
     let mut a = p.autosave;
     ui.label(
         egui::RichText::new(
-            "While a part or drawing has unsaved changes, SolidDraft keeps a recovery copy of it. \
+            "While a part, assembly or drawing has unsaved changes, SolidDraft keeps a recovery copy of it. \
              After a crash, the next start offers to restore it. Your own files are only written when you save.",
         )
         .color(theme::muted()),

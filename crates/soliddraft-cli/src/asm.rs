@@ -38,7 +38,7 @@ usage: soliddraft asm new <file.dwasm> [--name <name>]
        soliddraft asm pattern <file.dwasm> --edit <pattern> [--count <n>] [--spacing <mm>] [--angle <deg>] [--skip <n,n,...>]
        soliddraft asm delete-pattern <file.dwasm> <pattern>
        soliddraft asm replace <file.dwasm> <component> <part.dwprt | sub.dwasm> [--every-copy]
-       soliddraft asm mirror <file.dwasm> <component>... (--plane right|front|top | --face <path>=<face>) [--opposite] [--part <path>=opposite|same[:x|y|z]]...
+       soliddraft asm mirror <file.dwasm> <component>... (--plane right|front|top | --face <path>=<face>) [--same | --opposite] [--part <path>=opposite|same[:x|y|z]]...
        soliddraft asm move <file.dwasm> <path>... (--to x,y,z | --by x,y,z) [--rotate ax,ay,az,deg]
        soliddraft asm hide|show|suppress|unsuppress <file.dwasm> <path>...
        soliddraft asm fix|float <file.dwasm> <component>...
@@ -88,9 +88,10 @@ replace     Puts another file in a component's place, or in that of every
 
 mirror      Copies components as their mirror image across an assembly plane, or
             the flat face --face names, such as '4=Boss-Extrude1 · End cap': the
-            same files turned (exact when a part is symmetric), or with
-            --opposite new opposite-hand files beside the sources, which follow
-            them on rebuild. --part chooses for one component, or one part inside
+            same file turned when a part is symmetric, and otherwise a new
+            opposite-hand file beside the source, which follows it on rebuild.
+            --opposite makes new files of all, --same turns all and says which
+            are then not the mirror image. --part chooses for one component, or one part inside
             an opposite-hand sub-assembly, by its path; same:x flips its X axis.
 
 move        Places occurrences: --to sets the position relative to the assembly
@@ -243,7 +244,7 @@ fn parse(args: &[String]) -> Result<Args, String> {
             "--saved" => a.saved = true,
             "--search" => a.search.push(PathBuf::from(it.next().ok_or("--search needs a folder")?)),
             f @ ("--none" | "--no-part-files" | "--flatten" | "--drawings" | "--exploded" | "--every-copy"
-            | "--opposite" | "--replace") => a.values.push((f.to_owned(), String::new())),
+            | "--opposite" | "--same" | "--replace") => a.values.push((f.to_owned(), String::new())),
             f @ ("--name" | "--depth" | "--at" | "--rotate" | "--linear" | "--spacing" | "--count" | "--second"
             | "--spacing2" | "--count2" | "--circular" | "--angle" | "--to" | "--by" | "--rgb" | "--metallic"
             | "--roughness" | "--unique" | "--placements" | "--modules" | "--seed" | "--size" | "--frames"
@@ -561,9 +562,11 @@ fn mirror(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), S
         }
         _ => return Err("mirror needs --plane right, front or top, or --face <path>=<face name>".into()),
     };
-    let all = match a.value("--opposite") {
-        Some(_) => MirrorChoice::Opposite { file: None },
-        None => MirrorChoice::Same { flip: None },
+    let all = match (a.value("--same"), a.value("--opposite")) {
+        (None, None) => MirrorChoice::Automatic,
+        (Some(_), None) => MirrorChoice::Same { flip: None },
+        (None, Some(_)) => MirrorChoice::Opposite { file: None },
+        (Some(_), Some(_)) => return Err("mirror takes --same or --opposite, not both".into()),
     };
     let mut inner = BTreeMap::new();
     for (_, part) in a.values.iter().filter(|(flag, _)| flag == "--part") {

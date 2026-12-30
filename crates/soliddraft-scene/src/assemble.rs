@@ -197,6 +197,7 @@ pub fn write(scene: &Scene, source: &Path, out: &Path) -> Result<Written, Import
     documents.sort();
     let mut notes = scene.notes.clone();
     notes.append(&mut w.notes);
+    notes.extend(joints_note(scene));
     let record = record(
         scene,
         &notes,
@@ -785,6 +786,20 @@ fn record(
         "meshes": documents,
         "notes": notes,
     })
+}
+
+/// What the assembly does not do that the file's joints did.
+fn joints_note(scene: &Scene) -> Option<String> {
+    let names: Vec<&str> = scene.joints.iter().map(|joint| joint.name.as_str()).collect();
+    let (joints, were, mates) = match names.len() {
+        0 => return None,
+        1 => ("1 joint".to_owned(), "was", "a mate"),
+        n => (format!("{n} joints"), "were", "mates"),
+    };
+    Some(format!(
+        "{joints} {were} read and not turned into {mates}, so nothing holds or moves the parts: {}",
+        names.join(", ")
+    ))
 }
 
 #[cfg(test)]

@@ -50,6 +50,7 @@ use crate::store::LoadState;
 use crate::worked_out::Unsettled;
 use exact::{ExactRelation, refine};
 use geometry::{Bounds, Inside, Solid};
+use material::Body;
 
 /// The chord bound asked of the kernel unless a request names another, in millimetres.
 pub const DEFAULT_CHORD_MM: f64 = 0.01;
@@ -336,14 +337,16 @@ pub fn left_out(skipped: &[SkippedPart]) -> String {
 }
 
 /// How far a check is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CheckProgress {
     /// What it is doing.
     pub stage: CheckStage,
     /// How many parts or pairs it is done with.
     pub done: usize,
-    /// How many there are.
+    /// How many there are. Pairs whose meshes show them apart are not among them.
     pub of: usize,
+    /// How much of all its work is done, from 0 to 1.
+    pub share: f32,
 }
 
 /// What a check does first and last.
@@ -355,6 +358,9 @@ pub enum CheckStage {
     /// Pairs of parts are compared.
     Comparing,
 }
+
+/// How much of a check reading its parts is taken to be: little beside comparing them.
+const READING: f32 = 0.2;
 
 /// Ends a check nobody waits for any more.
 fn stop_when_told() -> Result<(), CheckRefusal> {
@@ -576,7 +582,7 @@ impl AssemblyDocument {
         let of = entries.len();
         for (done, entry) in entries.into_iter().enumerate() {
             stop_when_told()?;
-            tell(CheckProgress { stage: CheckStage::Reading, done, of });
+            tell(CheckProgress { stage: CheckStage::Reading, done, of, share: READING * done as f32 / of as f32 });
             match self.placed(&entry, request.chord) {
                 Ok(placed) => {
                     parts.push(CheckedPart {
@@ -602,29 +608,37 @@ impl AssemblyDocument {
         // A pair that is clear, and by the clearance asked for, is counted and not listed, so
         // how far apart it is need not be measured.
         let meshes: Vec<Option<&Solid>> = solids.iter().map(|(_, p)| p.mesh.as_ref().map(|(s, _)| s)).collect();
-        let of = solids.len() * solids.len().saturating_sub(1) / 2;
-        tell(CheckProgress { stage: CheckStage::Comparing, done: 0, of });
-        let settled = clear_pairs(&meshes, request.clearance, self.options.loads_here());
+        let settled = clear_pairs(&solids, request.clearance, self.options.loads_here());
+        // What is left to compare: a pair takes about as long as it has triangles.
+        let work = |i: usize, j: usize| meshes[i].map_or(1, Solid::count) + meshes[j].map_or(1, Solid::count);
+        let (mut of, mut all, mut done, mut worked) = (0, 0, 0, 0);
+        for (i, row) in settled.iter().enumerate() {
+            for (j, _) in row.iter().enumerate().filter(|(_, settled)| !**settled) {
+                of += 1;
+                all += work(i, i + 1 + j);
+            }
+        }
         for i in 0..solids.len() {
             for j in i + 1..solids.len() {
                 stop_when_told()?;
                 pairs += 1;
-                if !settled[i][j - i - 1] {
-                    tell(CheckProgress { stage: CheckStage::Comparing, done: pairs - 1, of });
-                }
-                let (a, b) = (&solids[i], &solids[j]);
-                let mesh_pair = a.1.mesh.as_ref().zip(b.1.mesh.as_ref());
                 if settled[i][j - i - 1] {
                     clear += 1;
                     met += usize::from(request.clearance.is_some());
                     continue;
                 }
+                let share = READING + (1.0 - READING) * worked as f32 / all as f32;
+                tell(CheckProgress { stage: CheckStage::Comparing, done, of, share });
+                done += 1;
+                worked += work(i, j);
+                let (a, b) = (&solids[i], &solids[j]);
+                let mesh_pair = a.1.mesh.as_ref().zip(b.1.mesh.as_ref());
                 // The exact solids say nothing of a part that is not exact.
                 let about = a.1.about() || b.1.about();
                 let mut exact = None;
-                let (mut result, near) = mesh_pair.map_or_else(
+                let (mut result, near) = a.1.beside(&b.1).map_or_else(
                     || (undecided_pair(request.clearance), Vec::new()),
-                    |((x, _), (y, _))| {
+                    |(x, y)| {
                         // The exact solids are asked first: when they settle whether the parts share
                         // material, the meshes only have to show where.
                         let deep = || {
@@ -640,7 +654,7 @@ impl AssemblyDocument {
                                 _ => shared(),
                             }
                         };
-                        compare(x, y, deep, request.clearance)
+                        compare(x, &y, deep, request.clearance)
                     },
                 );
                 result.a = a.0.path.clone();
@@ -835,8 +849,12 @@ impl AssemblyDocument {
     /// A part occurrence's certified mesh, or its exact-query source for a field.
     fn placed(&mut self, entry: &Entry, chord: f64) -> Result<Placed, (CheckCode, String)> {
         let (source, mesh) = self.part_mesh(entry.row, &entry.path, &entry.label, chord)?;
-        let Some(mesh) = mesh else { return Ok(Placed { mesh: None, bodies: Vec::new(), source }) };
-        let solid = mesh.solid().placed(&self.checked_world(entry.row));
+        let Some(mesh) = mesh else {
+            let at = Placement::IDENTITY;
+            return Ok(Placed { mesh: None, level: None, usual: None, bodies: Vec::new(), at, source });
+        };
+        let at = self.checked_world(entry.row);
+        let solid = mesh.solid().placed(&at);
         if !(0..solid.count() as u32).all(|t| solid.triangle(t).iter().all(|p| p.is_finite())) {
             return Err((
                 CheckCode::UnsupportedBody,
@@ -844,12 +862,13 @@ impl AssemblyDocument {
             ));
         }
         let mut bodies = Vec::new();
+        let mut usual = Some(mesh.clone());
         if chord != DEFAULT_CHORD_MM || mesh.solids().len() > 1 {
-            let at = self.checked_world(entry.row);
-            let usual = self.certified_mesh(&source, DEFAULT_CHORD_MM)?;
+            usual = self.certified_mesh(&source, DEFAULT_CHORD_MM)?;
             bodies = usual.iter().flat_map(|mesh| mesh.solids()).map(|solid| solid.placed(&at)).collect();
         }
-        Ok(Placed { mesh: Some((solid, mesh)), bodies, source })
+        let level = (!at.is_square()).then(|| mesh.solid().clone().rounded(solid.rounding));
+        Ok(Placed { mesh: Some((solid, mesh)), level, usual, bodies, at, source })
     }
 
     /// The reference and the certified mesh of the part shown at `path`; no mesh for a field.
@@ -1120,19 +1139,36 @@ fn mm(v: f64) -> String {
 struct Placed {
     source: DocRef,
     mesh: Option<(Solid, Arc<LocalMesh>)>,
-    /// Its bodies' meshes at [`DEFAULT_CHORD_MM`], unless `mesh` is that of its one body.
+    /// The mesh in the part's own frame, when it stands along no axes of the assembly.
+    level: Option<Solid>,
+    /// Its bodies' meshes at [`DEFAULT_CHORD_MM`], in the part's frame.
+    usual: Option<Arc<LocalMesh>>,
+    /// The same placed, unless `mesh` is that of its one body.
     bodies: Vec<Solid>,
+    /// Where it stands.
+    at: Placement,
 }
 
 impl Placed {
     /// The bodies that say whether the part is into another: the same whatever is asked for, and
     /// those a drag or a motion looks at.
-    fn deep(&self) -> Vec<&Solid> {
-        if self.bodies.is_empty() {
-            self.mesh.iter().map(|(solid, _)| solid).collect()
-        } else {
-            self.bodies.iter().collect()
-        }
+    fn deep(&self) -> Vec<Body<'_>> {
+        let one = self.mesh.iter().filter(|_| self.bodies.is_empty()).map(|(solid, _)| solid);
+        Body::all(one.chain(&self.bodies), self.usual.as_ref().map_or(&[], |mesh| mesh.solids()), &self.at)
+    }
+
+    /// The meshes of this part and another to compare, along this one's axes: a part's faces lie along
+    /// those, so what is a flat box there would be a thick one across them, with much in it that is
+    /// not near.
+    fn beside<'a>(&'a self, other: &'a Placed) -> Option<(&'a Solid, Cow<'a, Solid>)> {
+        let ((own, _), (placed, mesh)) = self.mesh.as_ref().zip(other.mesh.as_ref())?;
+        Some(match &self.level {
+            None => (own, Cow::Borrowed(placed)),
+            Some(level) => {
+                let seen = mesh.solid().placed(&other.at.seen_from(&self.at));
+                (level, Cow::Owned(seen.rounded(placed.rounding)))
+            }
+        })
     }
 
     /// Whether the part is not exact.
@@ -1170,9 +1206,14 @@ fn undecided_pair(clearance: Option<f64>) -> PairResult {
 
 /// Which later solids each one is [`clear_by`] of. No pair bears on another, so they are
 /// settled on every core, unless `here` keeps them on this thread.
-fn clear_pairs(solids: &[Option<&Solid>], clearance: Option<f64>, here: bool) -> Vec<Vec<bool>> {
+fn clear_pairs(solids: &[(Entry, Placed)], clearance: Option<f64>, here: bool) -> Vec<Vec<bool>> {
     let row = |i: usize| -> Vec<bool> {
-        let pair = |b: &Option<&Solid>| solids[i].zip(*b).is_some_and(|(a, b)| clear_by(a, b, clearance));
+        let (_, a) = &solids[i];
+        let pair = |(_, b): &(Entry, Placed)| {
+            let placed = a.mesh.as_ref().zip(b.mesh.as_ref());
+            placed.is_some_and(|((x, _), (y, _))| boxes_clear(x, y, clearance))
+                || a.beside(b).is_some_and(|(x, y)| clear_by(x, &y, clearance))
+        };
         solids[i + 1..].iter().map(pair).collect()
     };
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 8);
@@ -1205,12 +1246,21 @@ fn clear_pairs(solids: &[Option<&Solid>], clearance: Option<f64>, here: bool) ->
     rows.into_iter().map(|(_, row)| row).collect()
 }
 
+/// How near two solids' meshes may come before they are not clear.
+fn reach_of(a: &Solid, b: &Solid, clearance: Option<f64>) -> f64 {
+    certified::add_up(certified::add_up(a.slack(), b.slack()), clearance.unwrap_or(0.0))
+}
+
+/// Whether the boxes around two solids say that they are [`clear_by`].
+fn boxes_clear(a: &Solid, b: &Solid, clearance: Option<f64>) -> bool {
+    a.bounds.distance(&b.bounds) > reach_of(a, b, clearance)
+}
+
 /// Whether two placed solids are proven clear of each other, and farther apart than the
 /// clearance when one is given: what [`compare`] says of them, without measuring how far.
 fn clear_by(a: &Solid, b: &Solid, clearance: Option<f64>) -> bool {
-    let margin = certified::add_up(a.slack(), b.slack());
-    let reach = certified::add_up(margin, clearance.unwrap_or(0.0));
-    if a.bounds.distance(&b.bounds) > reach {
+    let reach = reach_of(a, b, clearance);
+    if boxes_clear(a, b, clearance) {
         return true;
     }
     // Surfaces that do not meet leave each piece wholly inside the other part or outside it.

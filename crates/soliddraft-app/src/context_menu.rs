@@ -382,7 +382,14 @@ pub static MENUS: [(Target, MenuSpec); 15] = [
                 ),
                 group(
                     Target::Component,
-                    &[C("assembly_hide"), C("assembly_isolate"), Colour, Configuration, C("assembly_set_flexible")],
+                    &[
+                        C("assembly_hide"),
+                        C("assembly_isolate"),
+                        C("assembly_set_suppressed"),
+                        Colour,
+                        Configuration,
+                        C("assembly_set_flexible"),
+                    ],
                 ),
                 group(
                     Target::Component,

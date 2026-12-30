@@ -1,7 +1,7 @@
 //! Mirror components across a plane. A placement cannot reflect, so each copy is either
-//! the same file placed as the mirror image as nearly as a rigid move can (exactly so
-//! when the part is symmetric), or a new opposite-hand file, a true mirror image that
-//! follows its source.
+//! the same file turned, which is the mirror image when the part is symmetric ([`Hand`]),
+//! or a new opposite-hand file, a true mirror image that follows its source. Left to the
+//! mirror, a copy is whichever of the two is the mirror image.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId, StatedName};
 use soliddraft_model::Document as PartDocument;
 
-use super::{Publish, invalid, root_path};
+use super::{Hand, Publish, invalid, root_path};
 use crate::cuts::{AssemblyCut, CutStart};
 use crate::document::{AssemblyDocument, EditError};
 use crate::mates::EndpointSelector;
@@ -60,12 +60,17 @@ impl MirrorAxis {
 }
 
 /// What one copy is.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub enum MirrorChoice {
+    /// What gives the mirror image: the same file turned when the part is symmetric, and its
+    /// opposite hand when it is not. A mesh has no opposite hand, so it is always turned.
+    #[default]
+    Automatic,
     /// The same file, turned as the mirror image with one of its own axes flipped about
     /// its middle.
     Same {
-        /// The axis; the one facing the mirror plane when not named.
+        /// The axis; when not named, one the part is symmetric along, or else the one facing
+        /// the mirror plane.
         flip: Option<MirrorAxis>,
     },
     /// A new opposite-hand file.
@@ -126,11 +131,39 @@ pub struct PlannedCopy {
     pub source: ComponentId,
     /// Where the copy goes.
     pub placement: Placement,
-    /// What it is, with the axis and file filled in.
+    /// What it is, with the axis and file filled in: never automatic.
     pub choice: MirrorChoice,
-    /// What the user should know about it: an earlier opposite hand is not used because it
-    /// has edits of its own.
-    pub note: Option<String>,
+    /// Whether what is mirrored has a left and a right hand.
+    pub hand: Hand,
+    /// Whether the copy is the mirror image. `None` when its shape could not be read closely
+    /// enough to tell.
+    pub mirrors: Option<bool>,
+    /// The parts inside an opposite-hand sub-assembly that are the same file turned.
+    pub inside: Vec<TurnedInside>,
+    /// What the user should know about it: it is not the mirror image, or an earlier opposite
+    /// hand is not used because it has edits of its own.
+    pub notes: Vec<String>,
+}
+
+/// A part or sub-assembly inside an opposite-hand sub-assembly that is the same file turned
+/// there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TurnedInside {
+    /// Where it is.
+    pub path: OccurrencePath,
+    /// The axis of its own it flips.
+    pub flip: MirrorAxis,
+    /// What it flips about, in its own frame.
+    pub middle: DVec3,
+    /// Whether it has a left and a right hand.
+    pub hand: Hand,
+}
+
+impl TurnedInside {
+    /// Whether it is its own mirror image there, as [`PlannedCopy::mirrors`].
+    pub fn mirrors(&self) -> Option<bool> {
+        self.hand.mirrors(self.flip)
+    }
 }
 
 /// What a mirror made.
@@ -142,6 +175,8 @@ pub struct Mirrored {
     pub files: Vec<PathBuf>,
     /// What else the user should know.
     pub notes: Vec<String>,
+    /// Whether every copy is known to be the mirror image.
+    pub exact: bool,
 }
 
 /// Which opposite hand of a document is wanted. A part has one; a sub-assembly has one for
@@ -260,7 +295,7 @@ impl AssemblyDocument {
         self.middle_of(row)
     }
 
-    fn middle_of(&mut self, row: OccurrenceIndex) -> Result<DVec3, EditError> {
+    pub(super) fn middle_of(&mut self, row: OccurrenceIndex) -> Result<DVec3, EditError> {
         let worlds = self.accepted_worlds().into_owned();
         let back = worlds[row.0 as usize].inverse();
         let mut stack = vec![row];
@@ -328,37 +363,128 @@ impl AssemblyDocument {
             return Err(invalid("pick the components to mirror"));
         }
         let n = plane.normal.normalize();
+        let (inner, turned) = self.settled_inside(items, inner)?;
         let mut planned: Vec<PlannedCopy> = Vec::new();
         let mut chosen = Chosen::new();
         for (source, choice) in items {
             let c = self.assembly.component(*source).ok_or(EditError::NoComponent(*source))?.clone();
             let document = self.placed_document(*source)?;
-            let mut note = None;
-            let (placement, choice) = match choice {
-                MirrorChoice::Same { flip } => {
-                    let flip = flip.unwrap_or_else(|| MirrorAxis::facing(&c.placement, n));
-                    let middle = self.component_middle(*source)?;
-                    let at = mirrored_placement(plane, &c.placement, flip.vector(), middle);
-                    (at, MirrorChoice::Same { flip: Some(flip) })
-                }
+            let row = self.table.find(&root_path(*source)).ok_or(EditError::NoComponent(*source))?;
+            let hand = self.hand_of(row);
+            let facing = MirrorAxis::facing(&c.placement, n);
+            let mesh = document.kind == DocKind::Mesh;
+            let choice = match choice {
+                MirrorChoice::Automatic => match hand.flip(facing) {
+                    None if !mesh => MirrorChoice::Opposite { file: None },
+                    flip => MirrorChoice::Same { flip },
+                },
+                picked => picked.clone(),
+            };
+            let mut notes = Vec::new();
+            let mut inside = Vec::new();
+            let (placement, choice, mirrors) = match choice {
                 MirrorChoice::Opposite { file } => {
-                    if document.kind == DocKind::Mesh {
+                    if mesh {
                         return Err(invalid("a mesh reference has no opposite hand; place the same one"));
                     }
-                    let row = self.table.find(&root_path(*source)).ok_or(EditError::NoComponent(*source))?;
-                    let wanted = self.wanted(row, &document, inner)?;
+                    let wanted = self.wanted(row, &document, &inner)?;
+                    let mut note = None;
                     let file = match file {
                         Some(file) => file.clone(),
                         None => self.opposite_file(&document, &wanted, &chosen, &mut note),
                     };
+                    notes.extend(note);
                     choose(&mut chosen, &wanted, &file)?;
                     let at = mirrored_placement(plane, &c.placement, DVec3::X, DVec3::ZERO);
-                    (at, MirrorChoice::Opposite { file: Some(file) })
+                    inside = turned.iter().filter(|t| t.path.starts_with(&root_path(*source))).cloned().collect();
+                    let mut mirrors = Some(true);
+                    for part in &inside {
+                        notes.extend(self.not_the_image(&part.path, part.flip, &part.hand));
+                        mirrors = match (mirrors, part.mirrors()) {
+                            (Some(false), _) | (_, Some(false)) => Some(false),
+                            (all, own) => all.and(own),
+                        };
+                    }
+                    (at, MirrorChoice::Opposite { file: Some(file) }, mirrors)
                 }
+                MirrorChoice::Same { flip } => {
+                    let flip = flip.or(hand.flip(facing)).unwrap_or(facing);
+                    let middle = self.turned_about(row, flip)?;
+                    let at = mirrored_placement(plane, &c.placement, flip.vector(), middle);
+                    notes.extend(self.not_the_image(&root_path(*source), flip, &hand));
+                    (at, MirrorChoice::Same { flip: Some(flip) }, hand.mirrors(flip))
+                }
+                MirrorChoice::Automatic => unreachable!("settled above"),
             };
-            planned.push(PlannedCopy { source: *source, placement, choice, note });
+            planned.push(PlannedCopy { source: *source, placement, choice, hand, mirrors, inside, notes });
         }
         Ok(planned)
+    }
+
+    /// The middle the occurrence at `row` is flipped about along `flip`: where it is symmetric,
+    /// or else the middle of its box.
+    fn turned_about(&mut self, row: OccurrenceIndex, flip: MirrorAxis) -> Result<DVec3, EditError> {
+        match self.hand_of(row).middle(flip) {
+            Some(middle) => Ok(middle),
+            None => self.middle_of(row),
+        }
+    }
+
+    /// `inner` with the axis of every part that is the same file turned filled in, for the
+    /// parts inside each of `items` that can be an opposite hand, and those parts.
+    fn settled_inside(
+        &mut self,
+        items: &[(ComponentId, MirrorChoice)],
+        inner: &BTreeMap<OccurrencePath, MirrorChoice>,
+    ) -> Result<(BTreeMap<OccurrencePath, MirrorChoice>, Vec<TurnedInside>), EditError> {
+        let (mut settled, mut turned) = (inner.clone(), Vec::new());
+        for (source, choice) in items {
+            if matches!(choice, MirrorChoice::Same { .. }) {
+                continue;
+            }
+            let row = self.table.find(&root_path(*source)).ok_or(EditError::NoComponent(*source))?;
+            let mut stack = self.live_children(row);
+            while let Some(child) = stack.pop() {
+                let MirrorChoice::Same { flip } = self.inner_choice(child, inner) else {
+                    stack.extend(self.live_children(child));
+                    continue;
+                };
+                let path = self.table.path(child);
+                let hand = self.hand_of(child);
+                let facing = MirrorAxis::facing(&self.placed_local(child), DVec3::X);
+                let flip = flip.or(hand.flip(facing)).unwrap_or(facing);
+                let middle = self.turned_about(child, flip)?;
+                settled.insert(path.clone(), MirrorChoice::Same { flip: Some(flip) });
+                turned.push(TurnedInside { path, flip, middle, hand });
+            }
+        }
+        Ok((settled, turned))
+    }
+
+    /// What to say of the occurrence at `path` when, turned with `flip` flipped, it is not
+    /// known to be its own mirror image.
+    fn not_the_image(&self, path: &OccurrencePath, flip: MirrorAxis, hand: &Hand) -> Option<String> {
+        let row = self.table.find(path)?;
+        let name = self.listed_label(row);
+        let mesh = self.reference(self.table.definition(row)).is_some_and(|r| r.kind == DocKind::Mesh);
+        match hand.mirrors(flip) {
+            Some(true) => None,
+            Some(false) => Some(match (hand.flip(flip), mesh) {
+                (Some(right), _) => format!(
+                    "{name} turned with its {flip:?} axis flipped is not its mirror image; with {right:?} flipped it is"
+                ),
+                (None, false) => format!(
+                    "{name} has a left and a right hand, so the same part turned is not its mirror image; its \
+                     opposite hand is"
+                ),
+                (None, true) => format!(
+                    "{name} has a left and a right hand, so the same mesh turned is not its mirror image; \
+                     converted to solid it can have an opposite hand"
+                ),
+            }),
+            None if mesh => Some(format!("{name} turned may differ from its mirror image")),
+            None => Some(format!("{name} turned may differ from its mirror image; its opposite hand does not")),
+        }
     }
 
     /// The file the `wanted` opposite hand of `document` gets: the one `chosen` for it, or
@@ -408,12 +534,17 @@ impl AssemblyDocument {
         files: &mut dyn Publish,
     ) -> Result<Mirrored, EditError> {
         let planned = self.mirror_plan(plane, items, inner)?;
+        let mut inner = inner.clone();
+        for part in planned.iter().flat_map(|copy| &copy.inside) {
+            inner.insert(part.path.clone(), MirrorChoice::Same { flip: Some(part.flip) });
+        }
         let mut making = Making::new(files);
-        let done = self.place_mirrored(&planned, inner, &mut making);
+        let done = self.place_mirrored(&planned, &inner, &mut making);
         match done {
             Ok(mut done) => {
                 done.files = making.written.into_iter().map(|(path, _)| path).collect();
-                done.notes = planned.into_iter().filter_map(|copy| copy.note).chain(making.notes).collect();
+                done.exact = planned.iter().all(|copy| copy.mirrors == Some(true));
+                done.notes = planned.into_iter().flat_map(|copy| copy.notes).chain(making.notes).collect();
                 done.notes.dedup();
                 Ok(done)
             }
@@ -443,7 +574,7 @@ impl AssemblyDocument {
         for copy in planned {
             let row = self.table.find(&root_path(copy.source)).ok_or(EditError::NoComponent(copy.source))?;
             let reference = match &copy.choice {
-                MirrorChoice::Same { .. } => None,
+                MirrorChoice::Automatic | MirrorChoice::Same { .. } => None,
                 MirrorChoice::Opposite { file } => {
                     let document = self.placed_document(copy.source)?;
                     Some(self.opposite_of_row(row, &document, file.as_deref(), inner, making)?.1)
@@ -514,21 +645,14 @@ impl AssemblyDocument {
         sub.ok_or_else(|| invalid("the sub-assembly could not be read, so it has no opposite hand"))
     }
 
-    /// What the part or sub-assembly at `row`, inside a mirrored one, is to be, with the
-    /// axis filled in.
+    /// What the part or sub-assembly at `row`, inside a mirrored one, is to be: the same file
+    /// turned or its opposite hand. An axis nobody named is not filled in.
     fn inner_choice(&self, row: OccurrenceIndex, inner: &BTreeMap<OccurrencePath, MirrorChoice>) -> MirrorChoice {
         let mesh = self.reference(self.table.definition(row)).is_some_and(|r| r.kind == DocKind::Mesh);
-        let choice = inner.get(&self.table.path(row)).cloned();
-        match choice.unwrap_or(if mesh {
-            MirrorChoice::Same { flip: None }
-        } else {
-            MirrorChoice::Opposite { file: None }
-        }) {
-            MirrorChoice::Same { flip } => {
-                let flip = flip.unwrap_or_else(|| MirrorAxis::facing(&self.placed_local(row), DVec3::X));
-                MirrorChoice::Same { flip: Some(flip) }
-            }
-            opposite => opposite,
+        match inner.get(&self.table.path(row)).cloned().unwrap_or_default() {
+            MirrorChoice::Automatic if mesh => MirrorChoice::Same { flip: None },
+            MirrorChoice::Automatic => MirrorChoice::Opposite { file: None },
+            picked => picked,
         }
     }
 
@@ -579,7 +703,7 @@ impl AssemblyDocument {
                     let path = below(&own, &self.table.path(child));
                     parts.entry(path.clone()).or_insert_with(|| OppositePart::at(path)).same = flip;
                 }
-                MirrorChoice::Opposite { .. } => stack.extend(self.live_children(child)),
+                _ => stack.extend(self.live_children(child)),
             }
         }
         parts.into_values().collect()
@@ -740,7 +864,12 @@ impl AssemblyDocument {
             let (placement, document) = match self.inner_choice(child, inner) {
                 MirrorChoice::Same { flip } => {
                     let flip = flip.unwrap_or_else(|| MirrorAxis::facing(&local, DVec3::X));
-                    let middle = self.middle_of(child)?;
+                    let middle = self.turned_about(child, flip)?;
+                    // Made again, it can have lost the symmetry it was turned by.
+                    if id.is_some() {
+                        let hand = self.hand_of(child);
+                        making.notes.extend(self.not_the_image(&path, flip, &hand));
+                    }
                     // Seen from the mirrored sub-assembly: its own reflection, then this one.
                     let at = mirrored_placement(&across, &local, flip.vector(), middle);
                     // It keeps the pose it shows: what is said of the parts inside it goes along.
@@ -753,7 +882,10 @@ impl AssemblyDocument {
                     r.set_path(file, &absolute);
                     (at, r)
                 }
-                MirrorChoice::Opposite { file: chosen } => {
+                choice => {
+                    let MirrorChoice::Opposite { file: chosen } = choice else {
+                        unreachable!("a part inside is turned or an opposite hand")
+                    };
                     let (to, made) = self.opposite_of_row(child, &source, chosen.as_deref(), inner, making)?;
                     let at = mirrored_placement(&across, &local, DVec3::X, DVec3::ZERO);
                     let mut r = made;
@@ -855,9 +987,9 @@ impl AssemblyDocument {
                 MirrorChoice::Same { flip } => {
                     same = true;
                     let flip = flip.unwrap_or_else(|| MirrorAxis::facing(&local, DVec3::X));
-                    mirrored_placement(&across, &local, flip.vector(), self.middle_of(child)?)
+                    mirrored_placement(&across, &local, flip.vector(), self.turned_about(child, flip)?)
                 }
-                MirrorChoice::Opposite { .. } => mirrored_placement(&across, &local, DVec3::X, DVec3::ZERO),
+                _ => mirrored_placement(&across, &local, DVec3::X, DVec3::ZERO),
             };
             (at, there) = (at.compose(&local), there.compose(&placed));
             parent = child;

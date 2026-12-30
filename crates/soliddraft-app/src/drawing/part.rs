@@ -2,7 +2,7 @@
 //! persistent references, with the interface's entity names, hole callouts and
 //! feature dimensions.
 
-use crate::document::{Document, EndKind, FeatureKind, FilletParams, ChamferParams};
+use crate::document::{ChamferParams, Document, EndKind, FeatureKind, FilletParams};
 use soliddraft_drawing::library::{self, Symbols};
 use soliddraft_drawing::measure::format_value;
 use soliddraft_drawing::project::{CircleInfo, Projected};
@@ -111,11 +111,11 @@ impl<'a> PartContext<'a> {
             }
             // A copy of a hole made by a pattern or mirror belongs to the hole, at its
             // copy's instance, so the callout counts it and names its size and depth.
-            if let Some(instance) = edge.faces.iter().find_map(|face| match face.generator {
-                soliddraft_model::Generator::Copy { instance } => Some(instance),
+            if let Some((instance, start)) = edge.faces.iter().find_map(|face| match face.generator {
+                soliddraft_model::Generator::Copy { instance } => Some((instance, u64::from(face.feature.0))),
                 _ => None,
             }) {
-                let mut id = u64::from(edge.faces.first().map(|f| f.feature.0).unwrap_or(0));
+                let mut id = start;
                 for _ in 0..16 {
                     match self.doc.feature(id).map(|f| (&f.kind, !f.suppressed)) {
                         Some((FeatureKind::Hole(_), true)) => return Some((id, Some(1000 + instance as usize))),
@@ -123,6 +123,13 @@ impl<'a> PartContext<'a> {
                             Some(source) => id = source.0 as u64,
                             None => break,
                         },
+                        Some((FeatureKind::Mirror(m), true)) => {
+                            let Some(source) = m.sources.iter().find(|source| self.feature_is_hole(source.0 as u64))
+                            else {
+                                break;
+                            };
+                            id = source.0 as u64;
+                        }
                         _ => break,
                     }
                 }
@@ -529,7 +536,9 @@ fn sketch_seed(ctx: &PartContext<'_>, sketch: u64) -> Option<Vec3> {
         .filter_map(|e| match e.kind {
             crate::sketch::EntityKind::Circle { center, .. } => Some(center),
             crate::sketch::EntityKind::Point { p } => Some(p),
-            crate::sketch::EntityKind::Line { a, b } => Some(crate::sketch::P2::new((a.u + b.u) / 2.0, (a.v + b.v) / 2.0)),
+            crate::sketch::EntityKind::Line { a, b } => {
+                Some(crate::sketch::P2::new((a.u + b.u) / 2.0, (a.v + b.v) / 2.0))
+            }
             crate::sketch::EntityKind::Arc { center, .. } => Some(center),
             crate::sketch::EntityKind::Ellipse { center, .. } => Some(center),
             crate::sketch::EntityKind::EllipticArc { center, .. } => Some(center),
@@ -645,21 +654,13 @@ pub fn feature_dimensions(ctx: &PartContext<'_>) -> Vec<ModelDimension> {
                     (None, crate::document::ProfileKind::Circle { diameter }) => vec![(plane.origin, *diameter / 2.0)],
                 };
                 for (center, radius) in circles {
-                    out.push(dim(
-                        &f.name,
-                        "diameter",
-                        ModelMeasure::Diameter { center, normal: plane.normal, radius },
-                    ));
+                    out.push(dim(&f.name, "diameter", ModelMeasure::Diameter { center, normal: plane.normal, radius }));
                 }
             }
             FeatureKind::Cut(p) => {
                 let Some(plane) = doc.feature(p.sketch).and_then(|sf| sf.plane) else { continue };
                 for (center, radius) in sketch_circles(doc, p.sketch) {
-                    out.push(dim(
-                        &f.name,
-                        "diameter",
-                        ModelMeasure::Diameter { center, normal: plane.normal, radius },
-                    ));
+                    out.push(dim(&f.name, "diameter", ModelMeasure::Diameter { center, normal: plane.normal, radius }));
                 }
                 if p.end() == EndKind::Blind {
                     let normal = if p.flip { plane.normal } else { -plane.normal };
@@ -702,12 +703,7 @@ pub fn feature_dimensions(ctx: &PartContext<'_>) -> Vec<ModelDimension> {
     out
 }
 
-fn fillet_dimensions(
-    ctx: &PartContext<'_>,
-    feature: u64,
-    name: &str,
-    p: &FilletParams,
-) -> Vec<ModelDimension> {
+fn fillet_dimensions(ctx: &PartContext<'_>, feature: u64, name: &str, p: &FilletParams) -> Vec<ModelDimension> {
     let size = part_size(ctx);
     let mut best: Option<(Vec3, Vec3, f64)> = None;
     let mut face_at: Option<Vec3> = None;
@@ -747,12 +743,7 @@ fn fillet_dimensions(
     }
 }
 
-fn chamfer_dimensions(
-    ctx: &PartContext<'_>,
-    feature: u64,
-    name: &str,
-    p: &ChamferParams,
-) -> Vec<ModelDimension> {
+fn chamfer_dimensions(ctx: &PartContext<'_>, feature: u64, name: &str, p: &ChamferParams) -> Vec<ModelDimension> {
     let size = part_size(ctx);
     let tol = 1e-4 * size.max(1.0);
     let mut face_edges: Vec<EdgeId> = Vec::new();
@@ -784,7 +775,8 @@ fn chamfer_dimensions(
             _ => None,
         }
     };
-    let lines: Vec<(EdgeId, [Vec3; 2])> = ctx.topology.edges.iter().filter_map(|e| Some((e.id, line_ends(e.id)?))).collect();
+    let lines: Vec<(EdgeId, [Vec3; 2])> =
+        ctx.topology.edges.iter().filter_map(|e| Some((e.id, line_ends(e.id)?))).collect();
     let chamfer_pair = |a: [Vec3; 2], b: [Vec3; 2]| -> Option<(f64, [Vec3; 2], [Vec3; 2])> {
         let shared = |x: Vec3, y: Vec3| x.distance(y) <= 1e-6 * size.max(1.0);
         let joint = [
@@ -824,11 +816,7 @@ fn chamfer_dimensions(
         }
     }
     if let Some((bevel, side)) = chosen {
-        return vec![dim(
-            name,
-            "distance",
-            ModelMeasure::Chamfer { a: bevel[0], b: bevel[1], c: side[0], d: side[1] },
-        )];
+        return vec![dim(name, "distance", ModelMeasure::Chamfer { a: bevel[0], b: bevel[1], c: side[0], d: side[1] })];
     }
     // A chamfer on a circular edge is a cone: its axial height is the chamfer distance.
     let mut cb: Option<(Vec3, Vec3)> = None;
@@ -847,11 +835,7 @@ fn chamfer_dimensions(
     }
     if let Some((axis, from)) = cb {
         let to = from + axis * p.distance;
-        return vec![dim(
-            name,
-            "distance",
-            ModelMeasure::Distance { axis, from, to, sketch_normal: None },
-        )];
+        return vec![dim(name, "distance", ModelMeasure::Distance { axis, from, to, sketch_normal: None })];
     }
     let at = face_at.or_else(|| bbox_centre(ctx)).unwrap_or(Vec3::ZERO);
     vec![dim(name, "distance", ModelMeasure::Chamfer { a: at, b: at, c: at, d: at })]
@@ -917,9 +901,7 @@ fn pattern_dimensions(
         soliddraft_model::PatternSpec::Linear { direction, spacing, count, second } => {
             let Some(unit) = direction.normalized() else { return out };
             if count > 1 {
-                let seed = pattern_seed(ctx, p.source)
-                    .or_else(|| bbox_centre(ctx))
-                    .unwrap_or(Vec3::ZERO);
+                let seed = pattern_seed(ctx, p.source).or_else(|| bbox_centre(ctx)).unwrap_or(Vec3::ZERO);
                 out.push(ModelDimension {
                     feature: feature.to_owned(),
                     name: "spacing".to_owned(),
@@ -936,9 +918,7 @@ fn pattern_dimensions(
                 && row.count > 1
                 && let Some(u2) = row.direction.normalized()
             {
-                let seed = pattern_seed(ctx, p.source)
-                    .or_else(|| bbox_centre(ctx))
-                    .unwrap_or(Vec3::ZERO);
+                let seed = pattern_seed(ctx, p.source).or_else(|| bbox_centre(ctx)).unwrap_or(Vec3::ZERO);
                 out.push(ModelDimension {
                     feature: feature.to_owned(),
                     name: "spacing".to_owned(),
@@ -954,8 +934,7 @@ fn pattern_dimensions(
         }
         soliddraft_model::PatternSpec::Circular { axis_origin, axis_direction, count, angle } => {
             let Some(normal) = axis_direction.normalized() else { return out };
-            let mut seed =
-                pattern_seed(ctx, p.source).or_else(|| bbox_centre(ctx)).unwrap_or(Vec3::ZERO);
+            let mut seed = pattern_seed(ctx, p.source).or_else(|| bbox_centre(ctx)).unwrap_or(Vec3::ZERO);
             let off = seed - axis_origin;
             if (off - normal * off.dot(normal)).length() < 1e-6
                 && let Some(v) = ctx
@@ -970,13 +949,7 @@ fn pattern_dimensions(
             out.push(ModelDimension {
                 feature: feature.to_owned(),
                 name: "pattern".to_owned(),
-                measure: ModelMeasure::RoundPattern {
-                    center: axis_origin,
-                    normal,
-                    seed,
-                    count,
-                    angle,
-                },
+                measure: ModelMeasure::RoundPattern { center: axis_origin, normal, seed, count, angle },
                 count: 1,
             });
         }
@@ -1050,13 +1023,7 @@ fn sketch_patterns(doc: &Document, sketch: u64) -> Vec<ModelDimension> {
                 out.push(ModelDimension {
                     feature: name.clone(),
                     name: "pattern".to_owned(),
-                    measure: ModelMeasure::RoundPattern {
-                        center: c,
-                        normal: plane.normal,
-                        seed,
-                        count,
-                        angle,
-                    },
+                    measure: ModelMeasure::RoundPattern { center: c, normal: plane.normal, seed, count, angle },
                     count: 1,
                 });
             }

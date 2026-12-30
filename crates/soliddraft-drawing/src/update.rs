@@ -182,7 +182,12 @@ fn follow_model(drawing: &mut Drawing, part: &Part) -> Result<UpdateReport, Draw
         sheet.annotations.iter().any(|a| {
             matches!(
                 &a.source,
-                Some(crate::PmiSource::Item { .. } | crate::PmiSource::Located { .. } | crate::PmiSource::Notes | crate::PmiSource::Thread { .. })
+                Some(
+                    crate::PmiSource::Item { .. }
+                        | crate::PmiSource::Located { .. }
+                        | crate::PmiSource::Notes
+                        | crate::PmiSource::Thread { .. }
+                )
             )
         })
     });

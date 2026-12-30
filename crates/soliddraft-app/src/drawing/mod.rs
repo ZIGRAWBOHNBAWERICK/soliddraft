@@ -2562,9 +2562,7 @@ fn model_items(
                 .zip(&b.anchors)
                 .all(|(p, q)| p.entity.model == q.entity.model && p.entity.role == q.entity.role);
         match (&a.body, &b.body) {
-            (AnnotationKind::Dimension(x), AnnotationKind::Dimension(y)) => {
-                x.kind == y.kind && anchors_same
-            }
+            (AnnotationKind::Dimension(x), AnnotationKind::Dimension(y)) => x.kind == y.kind && anchors_same,
             (AnnotationKind::HoleCallout { .. }, AnnotationKind::HoleCallout { .. }) => anchors_same,
             (AnnotationKind::Note { .. }, AnnotationKind::Note { .. }) => match (&a.source, &b.source) {
                 (Some(x), Some(y)) => x == y,

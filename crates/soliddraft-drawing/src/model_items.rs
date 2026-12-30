@@ -164,6 +164,8 @@ struct Plan {
     side: f64,
     span: f64,
     centre: Point2,
+    /// For an aligned dimension, the direction across the measured line in the view.
+    across: Option<Point2>,
 }
 
 enum PlanBody {
@@ -203,24 +205,12 @@ pub fn import(
             ModelMeasure::PointDistance { axis, from, to, sketch_normal } => {
                 plan_distance(index, &candidates, *axis, *from, *to, *sketch_normal, true, tol)
             }
-            ModelMeasure::Diameter { center, normal, radius } => plan_arc_or_circle(
-                index,
-                &candidates,
-                *center,
-                *normal,
-                *radius,
-                DimensionKind::Diameter,
-                tol,
-            ),
-            ModelMeasure::Radius { center, normal, radius } => plan_arc_or_circle(
-                index,
-                &candidates,
-                *center,
-                *normal,
-                *radius,
-                DimensionKind::Radius,
-                tol,
-            ),
+            ModelMeasure::Diameter { center, normal, radius } => {
+                plan_arc_or_circle(index, &candidates, *center, *normal, *radius, DimensionKind::Diameter, tol)
+            }
+            ModelMeasure::Radius { center, normal, radius } => {
+                plan_arc_or_circle(index, &candidates, *center, *normal, *radius, DimensionKind::Radius, tol)
+            }
             ModelMeasure::Hole { center, normal, radius } => {
                 plan_hole(index, &candidates, *center, *normal, *radius, tol, part, symbols)
             }
@@ -325,13 +315,37 @@ fn dedupe_key(m: &ModelMeasure) -> String {
             format!("h {} {} {} {} {} {} {}", r(n.x), r(n.y), r(n.z), r(c.x), r(c.y), r(c.z), r(*radius))
         }
         ModelMeasure::Chamfer { a, b, c, d } => {
-            format!("c {} {} {} {} {} {} {} {} {} {} {} {}", r(a.x), r(a.y), r(a.z), r(b.x), r(b.y), r(b.z), r(c.x), r(c.y), r(c.z), r(d.x), r(d.y), r(d.z))
+            format!(
+                "c {} {} {} {} {} {} {} {} {} {} {} {}",
+                r(a.x),
+                r(a.y),
+                r(a.z),
+                r(b.x),
+                r(b.y),
+                r(b.z),
+                r(c.x),
+                r(c.y),
+                r(c.z),
+                r(d.x),
+                r(d.y),
+                r(d.z)
+            )
         }
         ModelMeasure::RoundPattern { center, normal, seed, count, angle } => {
             let n = canonical_axis(*normal);
             format!(
                 "rp {} {} {} {} {} {} {} {} {} {} {}",
-                r(center.x), r(center.y), r(center.z), r(n.x), r(n.y), r(n.z), r(seed.x), r(seed.y), r(seed.z), count, angle
+                r(center.x),
+                r(center.y),
+                r(center.z),
+                r(n.x),
+                r(n.y),
+                r(n.z),
+                r(seed.x),
+                r(seed.y),
+                r(seed.z),
+                count,
+                angle
             )
         }
         ModelMeasure::Angle { at, value } => {
@@ -399,19 +413,14 @@ pub(crate) fn plane_edge(
 /// An anchor at the model point `p`: a circle centre there when one is, otherwise an
 /// end or point of an edge through it. Returns the edge, how it attaches and whether it
 /// is visible.
-fn point_anchor(
-    index: &PartIndex,
-    view: &ViewContext,
-    p: Vec3,
-    leg: u8,
-    tol: f64,
-) -> Option<(EdgeId, Attach, bool)> {
+fn point_anchor(index: &PartIndex, view: &ViewContext, p: Vec3, leg: u8, tol: f64) -> Option<(EdgeId, Attach, bool)> {
     let mut best: Option<((bool, u8, f64), EdgeId, Attach)> = None;
-    let consider = |key: (bool, u8, f64), id: EdgeId, attach: Attach, best: &mut Option<((bool, u8, f64), EdgeId, Attach)>| {
-        if best.as_ref().is_none_or(|(k, ..)| key > *k) {
-            *best = Some((key, id, attach));
-        }
-    };
+    let consider =
+        |key: (bool, u8, f64), id: EdgeId, attach: Attach, best: &mut Option<((bool, u8, f64), EdgeId, Attach)>| {
+            if best.as_ref().is_none_or(|(k, ..)| key > *k) {
+                *best = Some((key, id, attach));
+            }
+        };
     for (id, curve) in index.edges() {
         let Some(visible) = view.edge_visibility(id, leg) else { continue };
         let attach = match curve {
@@ -440,12 +449,10 @@ fn point_anchor(
             continue;
         }
         // A point partway along a straight or curved edge.
-        let near = curve.sample(0.0).into_iter().map(|q| q.distance(p)).fold(f64::INFINITY, f64::min);
-        if near <= tol.max(1e-7) {
-            if let Some(t) = crate::project::parameter_near(curve, p, None) {
-                if curve.point_at(t).distance(p) <= tol.max(1e-7) {
-                    consider((visible, 0u8, -near), id, Attach::EdgeParameter { t }, &mut best);
-                }
+        if let Some(t) = crate::project::parameter_near(curve, p, None) {
+            let near = curve.point_at(t).distance(p);
+            if near <= tol.max(1e-7) {
+                consider((visible, 0u8, -near), id, Attach::EdgeParameter { t }, &mut best);
             }
         }
     }
@@ -480,14 +487,21 @@ fn plan_distance(
             } else if axis.dot(f.up).abs() > 1.0 - 1e-6 {
                 LinearOrientation::Vertical
             } else {
-                continue;
+                LinearOrientation::Aligned
             };
+            if orientation == LinearOrientation::Aligned {
+                let span = to - from;
+                let parallel = span.normalized().is_some_and(|u| u.cross(axis).length() <= 1e-4);
+                if span.length() <= 1e-9 || !parallel {
+                    continue;
+                }
+            }
+            let point_only = force_points || orientation == LinearOrientation::Aligned;
             let edge_at = |p: Vec3| -> Option<(EdgeId, Attach, bool)> {
-                let plane = if force_points {
+                let plane = if point_only {
                     None
                 } else {
-                    plane_edge(index, v, p, axis, tol, leg, |_| true)
-                        .map(|(id, visible)| (id, Attach::Mid, visible))
+                    plane_edge(index, v, p, axis, tol, leg, |_| true).map(|(id, visible)| (id, Attach::Mid, visible))
                 };
                 match plane {
                     Some(plane) => Some(plane),
@@ -503,7 +517,15 @@ fn plan_distance(
             let kind = DimensionKind::Linear { orientation };
             let across = match orientation {
                 LinearOrientation::Horizontal => Point2::new(0.0, 1.0),
-                _ => Point2::new(1.0, 0.0),
+                LinearOrientation::Vertical => Point2::new(1.0, 0.0),
+                LinearOrientation::Aligned => {
+                    let d = Point2::new(axis.dot(f.right), axis.dot(f.up));
+                    let len = d.u.hypot(d.v);
+                    if len <= 1e-9 {
+                        continue;
+                    }
+                    Point2::new(-d.v / len, d.u / len)
+                }
             };
             let curve_of = |id: EdgeId| {
                 let original = index.edge_curve(id).expect("indexed");
@@ -516,8 +538,14 @@ fn plan_distance(
                 let q = v.xf.point(model_centre(c));
                 q.u * across.u + q.v * across.v
             };
-            let side = if lean_of(&ca) + lean_of(&cb) >= 0.0 { 1.0 } else { -1.0 };
-            let attach = |c: &Curve3, attach: Attach| -> Attach {
+            let mut side = if orientation == LinearOrientation::Aligned {
+                1.0
+            } else if lean_of(&ca) + lean_of(&cb) >= 0.0 {
+                1.0
+            } else {
+                -1.0
+            };
+            let attach = |c: &Curve3, attach: Attach, side: f64| -> Attach {
                 if attach != Attach::Mid {
                     return attach;
                 }
@@ -528,12 +556,16 @@ fn plan_distance(
                         if along(e) > along(s) { Attach::End } else { Attach::Start }
                     }
                     _ => {
-                        if side > 0.0 { Attach::Max } else { Attach::Min }
+                        if side > 0.0 {
+                            Attach::Max
+                        } else {
+                            Attach::Min
+                        }
                     }
                 }
             };
-            let aa = attach(&ca, aa);
-            let ab = attach(&cb, ab);
+            let aa = attach(&ca, aa, side);
+            let ab = attach(&cb, ab, side);
             let geo = [
                 AnchorGeometry { curve: Some(&ca), point: Vec3::ZERO, attach: aa },
                 AnchorGeometry { curve: Some(&cb), point: Vec3::ZERO, attach: ab },
@@ -543,6 +575,13 @@ fn plan_distance(
             };
             let pa = v.xf.point(anchor_point(&geo[0], &v.xf, across));
             let pb = v.xf.point(anchor_point(&geo[1], &v.xf, across));
+            if orientation == LinearOrientation::Aligned {
+                side = if (pa.u * across.u + pa.v * across.v) + (pb.u * across.u + pb.v * across.v) >= 0.0 {
+                    1.0
+                } else {
+                    -1.0
+                };
+            }
             let true_shape =
                 sketch_normal.is_some_and(|n| n.normalized().is_some_and(|n| n.dot(f.direction).abs() > 1.0 - 1e-6));
             let score = 4 * i32::from(true_shape) + i32::from(va) + i32::from(vb);
@@ -557,6 +596,7 @@ fn plan_distance(
                 side,
                 span: value * v.xf.scale,
                 centre: Point2::default(),
+                across: if orientation == LinearOrientation::Aligned { Some(across) } else { None },
             };
             // Earlier views win ties: the base view comes first.
             let score = score * 100 - order as i32;
@@ -635,6 +675,7 @@ fn plan_arc_or_circle(
                     side: 1.0,
                     span: 0.0,
                     centre: at,
+                    across: None,
                 };
                 best = Some((key, plan));
             }
@@ -698,7 +739,8 @@ fn plan_hole(
             }
         }
     }
-    let (_, view, leg, edge, at) = best.ok_or("no view shows the hole; add a view looking at the face it is drilled in")?;
+    let (_, view, leg, edge, at) =
+        best.ok_or("no view shows the hole; add a view looking at the face it is drilled in")?;
     let v = views.iter().find(|v| v.id == view).expect("chosen view");
     let mut entity = index.edge_ref(edge).ok_or("the hole's circle has no name in the part")?;
     entity.section_leg = leg;
@@ -732,6 +774,7 @@ fn plan_hole(
         side: 1.0,
         span: 0.0,
         centre: at,
+        across: None,
     })
 }
 
@@ -740,9 +783,7 @@ fn line_edge(index: &PartIndex, p: Vec3, q: Vec3, tol: f64) -> Option<EdgeId> {
     index
         .edges()
         .filter_map(|(id, curve)| match curve {
-            Curve3::Line { a, b } => {
-                ((close(*a, p) && close(*b, q)) || (close(*a, q) && close(*b, p))).then_some(id)
-            }
+            Curve3::Line { a, b } => ((close(*a, p) && close(*b, q)) || (close(*a, q) && close(*b, p))).then_some(id),
             _ => None,
         })
         .next()
@@ -776,19 +817,15 @@ fn plan_chamfer(
                     .map_or(std::borrow::Cow::Borrowed(original), |turn| std::borrow::Cow::Owned(turn.curve(original)))
             };
             let (cb, cs) = (curves(bevel), curves(side));
-            let anchors_of = |curve: &Curve3| {
-                match curve {
-                    Curve3::Line { .. } => {
-                        let (s, e) = (curve.start(), curve.end());
-                        let (ps, pe) = (v.xf.point(s), v.xf.point(e));
-                        Some([(Attach::Start, ps), (Attach::End, pe)])
-                    }
-                    _ => None,
+            let anchors_of = |curve: &Curve3| match curve {
+                Curve3::Line { .. } => {
+                    let (s, e) = (curve.start(), curve.end());
+                    let (ps, pe) = (v.xf.point(s), v.xf.point(e));
+                    Some([(Attach::Start, ps), (Attach::End, pe)])
                 }
+                _ => None,
             };
-            let (Some([(ba, bp), (bb, be)]), Some([(sa, sp), (sb, se)])) =
-                (anchors_of(&cb), anchors_of(&cs))
-            else {
+            let (Some([(ba, bp), (bb, be)]), Some([(sa, sp), (sb, se)])) = (anchors_of(&cb), anchors_of(&cs)) else {
                 continue;
             };
             let geo = [
@@ -801,8 +838,8 @@ fn plan_chamfer(
             if !size.is_finite() || size <= tol {
                 continue;
             }
-            let visible = v.edge_visibility(bevel, leg).unwrap_or(false)
-                && v.edge_visibility(side, leg).unwrap_or(false);
+            let visible =
+                v.edge_visibility(bevel, leg).unwrap_or(false) && v.edge_visibility(side, leg).unwrap_or(false);
             let key = (visible, -(order as i32));
             if best.as_ref().is_some_and(|(k, _)| key <= *k) {
                 continue;
@@ -811,18 +848,14 @@ fn plan_chamfer(
                 view: v.id,
                 body: PlanBody::Dimension(DimensionKind::Chamfer),
                 text: Dimension::VALUE_TEXT.to_owned(),
-                anchors: vec![
-                    (bevel, leg, ba, bp),
-                    (bevel, leg, bb, be),
-                    (side, leg, sa, sp),
-                    (side, leg, sb, se),
-                ],
+                anchors: vec![(bevel, leg, ba, bp), (bevel, leg, bb, be), (side, leg, sa, sp), (side, leg, sb, se)],
                 value: size,
                 precision: precision_for(size),
                 chamfer_angle: Some(angle),
                 side: 1.0,
                 span: 0.0,
                 centre: Point2::default(),
+                across: None,
             };
             best = Some((key, plan));
         }
@@ -853,11 +886,8 @@ fn plan_round_pattern(
             let Some((edge, attach, cached)) = anchor_near_point(index, v, seed, leg, tol) else { continue };
             let key = align * 100 - order as i32;
             if best.as_ref().is_none_or(|(k, _)| key > *k) {
-                let text = note_text(
-                    &ModelMeasure::RoundPattern { center, normal: n, seed, count, angle },
-                    symbols,
-                )
-                .ok_or("the round pattern cannot be written")?;
+                let text = note_text(&ModelMeasure::RoundPattern { center, normal: n, seed, count, angle }, symbols)
+                    .ok_or("the round pattern cannot be written")?;
                 let plan = Plan {
                     view: v.id,
                     body: PlanBody::Note {
@@ -871,13 +901,13 @@ fn plan_round_pattern(
                     side: 1.0,
                     span: 0.0,
                     centre: cached,
+                    across: None,
                 };
                 best = Some((key, plan));
             }
         }
     }
-    best.map(|(_, p)| p)
-        .ok_or_else(|| "no view shows the pattern; add a view looking along its axis".to_owned())
+    best.map(|(_, p)| p).ok_or_else(|| "no view shows the pattern; add a view looking along its axis".to_owned())
 }
 
 fn anchor_near_point(
@@ -891,7 +921,8 @@ fn anchor_near_point(
     // nearest edge in the view.
     if let Some((id, attach, _)) = point_anchor(index, v, at, leg, tol) {
         let curve = index.edge_curve(id)?;
-        let turned = v.xf.leg_turn(leg).map_or(std::borrow::Cow::Borrowed(curve), |t| std::borrow::Cow::Owned(t.curve(curve)));
+        let turned =
+            v.xf.leg_turn(leg).map_or(std::borrow::Cow::Borrowed(curve), |t| std::borrow::Cow::Owned(t.curve(curve)));
         let geo = AnchorGeometry { curve: Some(&turned), point: Vec3::ZERO, attach };
         let p = v.xf.point(v.xf.point_on_leg(leg, anchor_point(&geo, &v.xf, Point2::default())));
         return Some((id, attach, p));
@@ -927,6 +958,7 @@ fn plan_angle(
                     side: 1.0,
                     span: 0.0,
                     centre: cached,
+                    across: None,
                 });
             }
         }
@@ -985,27 +1017,43 @@ fn place(drawing: &mut Drawing, sheet: usize, index: &PartIndex, plans: Vec<Plan
     if let Some(sh) = drawing.sheets.get(sheet) {
         for v in &sh.views {
             let [x0, y0, x1, y1] = v.geometry.bbox;
-            occupied.push(Box2 { x0: x0 + v.position.u, y0: y0 + v.position.v, x1: x1 + v.position.u, y1: y1 + v.position.v });
+            occupied.push(Box2 {
+                x0: x0 + v.position.u,
+                y0: y0 + v.position.v,
+                x1: x1 + v.position.u,
+                y1: y1 + v.position.v,
+            });
         }
     }
-    let view_pos = |view: ViewId| {
-        drawing.sheets.get(sheet).and_then(|s| s.view(view)).map_or(Point2::default(), |v| v.position)
-    };
+    let frame = drawing.sheets.get(sheet).map(|sh| {
+        let [l, b, r, t] = crate::library::template(sh.template.as_str()).frame();
+        Box2 { x0: l + 1.0, y0: b + 1.0, x1: r - 1.0, y1: t - 1.0 }
+    });
+    let inside = |b: &Box2| frame.as_ref().is_none_or(|f| b.x0 >= f.x0 && b.x1 <= f.x1 && b.y0 >= f.y0 && b.y1 <= f.y1);
+    let view_pos =
+        |view: ViewId| drawing.sheets.get(sheet).and_then(|s| s.view(view)).map_or(Point2::default(), |v| v.position);
     let view_bbox = |drawing: &Drawing, view: ViewId| drawing.view(view).map(|v| v.geometry.bbox);
 
     let mut placement: Vec<Point2> = vec![Point2::default(); plans.len()];
 
     // 1. Linear dimensions, by view, orientation and side.
-    let mut stacks: BTreeMap<(ViewId, u8, i8), Vec<usize>> = BTreeMap::new();
+    let mut stacks: BTreeMap<(ViewId, u8, i8, i16), Vec<usize>> = BTreeMap::new();
     for (i, p) in plans.iter().enumerate() {
         if let PlanBody::Dimension(DimensionKind::Linear { orientation }) = p.body {
-            let o = u8::from(orientation == LinearOrientation::Vertical);
-            stacks.entry((p.view, o, p.side as i8)).or_default().push(i);
+            let o = match orientation {
+                LinearOrientation::Horizontal => 0,
+                LinearOrientation::Vertical => 1,
+                LinearOrientation::Aligned => 2,
+            };
+            let dir = p.across.map_or(0, |a| (a.u * 100.0).round() as i16);
+            stacks.entry((p.view, o, p.side as i8, dir)).or_default().push(i);
         }
     }
-    for ((view, vertical, side), mut members) in stacks {
+    let pos_of = |view: ViewId| view_pos(view);
+    for ((view, o, side, _dir), mut members) in stacks {
         let Some(bbox) = view_bbox(drawing, view) else { continue };
         members.sort_by(|a, b| plans[*a].span.total_cmp(&plans[*b].span));
+        let vpos = pos_of(view);
         for (k, i) in members.into_iter().enumerate() {
             let p = &plans[i];
             let (a, b) = (p.anchors[0].3, p.anchors[1].3);
@@ -1015,16 +1063,54 @@ fn place(drawing: &mut Drawing, sheet: usize, index: &PartIndex, plans: Vec<Plan
             let mut offset = style.lines.offset + style.lines.spacing * k as f64;
             let mut at;
             let mut box2;
+            if let Some(across) = p.across {
+                let mid = Point2::new((a.u + b.u) / 2.0, (a.v + b.v) / 2.0);
+                let proj = |q: Point2| q.u * across.u + q.v * across.v;
+                let centre_proj = proj(mid);
+                let corners = [
+                    Point2::new(bbox[0], bbox[1]),
+                    Point2::new(bbox[2], bbox[1]),
+                    Point2::new(bbox[0], bbox[3]),
+                    Point2::new(bbox[2], bbox[3]),
+                ];
+                let (mut min_p, mut max_p) = (f64::INFINITY, f64::NEG_INFINITY);
+                for q in corners {
+                    let v = proj(q);
+                    min_p = min_p.min(v);
+                    max_p = max_p.max(v);
+                }
+                let (du, dv) = (b.u - a.u, b.v - a.v);
+                let len = du.hypot(dv).max(1e-9);
+                let (cu, cv) = (du.abs() / len, dv.abs() / len);
+                let w = cu * tw + cv * (th + 2.0) + 2.0 * gap;
+                let h = cv * tw + cu * (th + 2.0) + 2.0 * gap;
+                loop {
+                    let t = if sd > 0.0 { max_p - centre_proj + offset } else { min_p - centre_proj - offset };
+                    at =
+                        Point2::new(crate::part::round(mid.u + across.u * t), crate::part::round(mid.v + across.v * t));
+                    let centre = Point2::new(at.u + vpos.u, at.v + vpos.v);
+                    box2 = Box2::from_center(centre, w, h);
+                    if inside(&box2) && !occupied.iter().any(|o| o.overlaps(&box2)) {
+                        break;
+                    }
+                    if offset > style.lines.offset + style.lines.spacing * 80.0 {
+                        break;
+                    }
+                    offset += style.lines.spacing;
+                }
+                placement[i] = at;
+                occupied.push(box2);
+                continue;
+            }
             loop {
-                at = if vertical == 1 {
+                at = if o == 1 {
                     let edge = if sd > 0.0 { bbox[2] } else { bbox[0] };
                     Point2::new(crate::part::round(edge + sd * offset), crate::part::round((a.v + b.v) / 2.0))
                 } else {
                     let edge = if sd > 0.0 { bbox[3] } else { bbox[1] };
                     Point2::new(crate::part::round((a.u + b.u) / 2.0), crate::part::round(edge + sd * offset))
                 };
-                let pos = view_pos(view);
-                let (center, w, h) = if vertical == 1 {
+                let (center, w, h) = if o == 1 {
                     let u = at.u - gap - th / 2.0;
                     (Point2::new(u, at.v), th + 2.0, tw)
                 } else if style.text.position == "inline" {
@@ -1032,8 +1118,11 @@ fn place(drawing: &mut Drawing, sheet: usize, index: &PartIndex, plans: Vec<Plan
                 } else {
                     (Point2::new(at.u, at.v + gap + th / 2.0), tw, th + 2.0)
                 };
-                box2 = Box2::from_center(Point2::new(center.u + pos.u, center.v + pos.v), w, h);
-                if !occupied.iter().any(|o| o.overlaps(&box2)) {
+                box2 = Box2::from_center(Point2::new(center.u + vpos.u, center.v + vpos.v), w, h);
+                if inside(&box2) && !occupied.iter().any(|o| o.overlaps(&box2)) {
+                    break;
+                }
+                if offset > style.lines.offset + style.lines.spacing * 80.0 {
                     break;
                 }
                 offset += style.lines.spacing;
@@ -1053,7 +1142,10 @@ fn place(drawing: &mut Drawing, sheet: usize, index: &PartIndex, plans: Vec<Plan
     // Keep hole callouts and leaders together by their annotation's preferred side.
     for i in free.drain(..) {
         let p = &plans[i];
-        let Some(bbox) = view_bbox(drawing, p.view) else { placement[i] = p.centre; continue };
+        let Some(bbox) = view_bbox(drawing, p.view) else {
+            placement[i] = p.centre;
+            continue;
+        };
         let pos = view_pos(p.view);
         let anchor = match &p.body {
             PlanBody::Dimension(DimensionKind::Chamfer) if p.anchors.len() >= 2 => {
@@ -1098,23 +1190,13 @@ fn place(drawing: &mut Drawing, sheet: usize, index: &PartIndex, plans: Vec<Plan
                             Point2::new(elbow.u - shoulder - 1.0, elbow.v)
                         };
                         if side > 0.0 {
-                            Box2 {
-                                x0: text_x.u,
-                                y0: text_x.v - h / 2.0,
-                                x1: text_x.u + tw,
-                                y1: text_x.v + h / 2.0,
-                            }
+                            Box2 { x0: text_x.u, y0: text_x.v - h / 2.0, x1: text_x.u + tw, y1: text_x.v + h / 2.0 }
                         } else {
-                            Box2 {
-                                x0: text_x.u - tw,
-                                y0: text_x.v - h / 2.0,
-                                x1: text_x.u,
-                                y1: text_x.v + h / 2.0,
-                            }
+                            Box2 { x0: text_x.u - tw, y0: text_x.v - h / 2.0, x1: text_x.u, y1: text_x.v + h / 2.0 }
                         }
                     }
                     .shifted(pos);
-                    if !occupied.iter().any(|o| o.overlaps(&box2)) {
+                    if inside(&box2) && !occupied.iter().any(|o| o.overlaps(&box2)) {
                         chosen = Some((pt, box2));
                         break 'outer;
                     }
@@ -1149,9 +1231,7 @@ fn place(drawing: &mut Drawing, sheet: usize, index: &PartIndex, plans: Vec<Plan
                 (AnnotationKind::Dimension(dimension), None)
             }
             PlanBody::HoleCallout => (AnnotationKind::HoleCallout { text: p.text }, None),
-            PlanBody::Note { source } => {
-                (AnnotationKind::Note { text: p.text, leader: Vec::new() }, Some(source))
-            }
+            PlanBody::Note { source } => (AnnotationKind::Note { text: p.text, leader: Vec::new() }, Some(source)),
         };
         drawing.sheets[sheet].annotations.push(Annotation {
             id: next,

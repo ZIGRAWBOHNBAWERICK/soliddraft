@@ -1,9 +1,9 @@
 //! Requested body properties, computed away from the interface thread: on a worker
 //! thread on the desktop, and in the kernel worker in the browser.
 
-use crate::document::{Document, FeatureId};
+use crate::document::{Document, FeatureId, ProofState, Selection};
 use soliddraft_document::DocumentId;
-use soliddraft_kernel_api::{BodyId, MassEstimate, MassProperties};
+use soliddraft_kernel_api::{BodyId, BodyKind, MassEstimate, MassProperties};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::sync::mpsc;
@@ -22,6 +22,77 @@ pub(crate) fn estimate(estimate: Option<MassEstimate>) -> &'static str {
 /// Why there are no properties, in the user's words.
 pub(crate) fn refusal(error: &str) -> String {
     crate::geometry_message::for_user(error)
+}
+
+/// What the Mass props command measures: the selected feature, face or edge's feature, or else
+/// the body in hand, which is the part's own when nothing is selected. `None` when the part has
+/// no body. What is measured is what the panel then shows as selected.
+pub(crate) fn target(doc: &Document) -> Option<(Selection, FeatureId)> {
+    let feature = doc.selection.and_then(|selected| doc.selection_feature(selected)).and_then(|id| doc.feature(id));
+    if let Some(feature) = feature.filter(|f| !f.is_sketch() && f.body.is_some()) {
+        return Some((Selection::Feature(feature.id), feature.id));
+    }
+    let last = doc.display_index()?;
+    Some((Selection::Body, doc.features[last].id))
+}
+
+/// How far off the volume and the mass may be, in words: what the panel and the tools say.
+pub(crate) fn error_words(properties: &MassProperties) -> String {
+    match properties.estimate() {
+        None => "none, the shape is exact".into(),
+        Some(estimate) => estimate.within().unwrap_or_else(|| "not known".into()),
+    }
+}
+
+/// A number of the panel, to the hundredth the tools give it to.
+fn number(value: f64) -> String {
+    let rounded = (value * 100.0).round() / 100.0;
+    // No minus before a zero.
+    (rounded + 0.0).to_string()
+}
+
+/// The rows a panel shows for a measured body, the same for a feature and for a body. None
+/// until it was measured. A surface has an area only.
+pub(crate) fn rows(doc: &Document, body: BodyId, key: u32) -> Vec<(String, String)> {
+    let Some(found) = cached(doc, body) else { return Vec::new() };
+    let about = estimate(found.estimate());
+    let area = ("Surface area".to_owned(), format!("{} mm²{about}", number(found.area)));
+    if doc.kernel().body_kind(body).is_ok_and(|kind| kind == BodyKind::Sheet) {
+        return vec![area];
+    }
+    let mass = match soliddraft_materials::mass::of_body(&found, doc.body_material(key)) {
+        Ok(mass) => mass.kg.text(6, "kg"),
+        Err(why) => why.to_string(),
+    };
+    let volume = found.volume;
+    let centre = [found.centroid.x, found.centroid.y, found.centroid.z].map(number).join(", ");
+    vec![
+        ("Volume".to_owned(), format!("{} mm³{}", number(volume.without_mark()), volume.mark())),
+        area,
+        ("Mass".to_owned(), mass),
+        ("Centre of mass".to_owned(), format!("{centre} mm{about}")),
+        ("Mass error".to_owned(), error_words(&found)),
+    ]
+}
+
+/// Why the body shown cannot be measured once nothing more is building, or `None` while
+/// a rebuild or the display can still bring an exact body.
+fn not_measurable(proof: &ProofState) -> Option<&'static str> {
+    let settled = !proof.pending
+        && !proof.transient
+        && proof.display_ready
+        && proof.displayed_edit.is_none()
+        && proof.displayed_revision == proof.requested_revision;
+    if !settled || proof.current_proved_display() {
+        return None;
+    }
+    Some(if proof.failed {
+        "The last change did not build, so the body shown is not its result and is not measured."
+    } else if proof.answered_within_bound {
+        "The body shown is a preview within a stated bound, so it has no exact mass."
+    } else {
+        "The body shown is a preview, so its mass is not measured."
+    })
 }
 
 /// Enough for every feature row of a long tree and a few earlier revisions.
@@ -151,11 +222,30 @@ impl Worker {
 pub(crate) struct State {
     pending: Option<Pending>,
     failure: Option<(Request, String)>,
+    /// Asked for while the part was still building: measured when it is there.
+    waiting: Option<(DocumentId, FeatureId)>,
+    /// Why this feature of this revision, as it is shown, is not measured at all.
+    unmeasurable: Option<(DocumentId, u64, FeatureId, &'static str)>,
     #[cfg(not(target_arch = "wasm32"))]
     worker: Option<Worker>,
 }
 
 impl State {
+    /// Measures what `feature` left, now or as soon as the part has been built. What becomes of
+    /// it is for [`Self::message`] and [`rows`] to say.
+    pub(crate) fn ask(&mut self, doc: &Document, feature: FeatureId, ctx: &egui::Context) -> Result<(), String> {
+        (self.waiting, self.unmeasurable) = (None, None);
+        let proof = doc.proof_state();
+        if proof.current_proved_display() {
+            return self.request(doc, feature, ctx);
+        }
+        match not_measurable(&proof) {
+            Some(why) => self.unmeasurable = Some((doc.instance(), doc.revision(), feature, why)),
+            None => self.waiting = Some((doc.instance(), feature)),
+        }
+        Ok(())
+    }
+
     /// Starts a measurement without waiting for it on the interface thread.
     pub(crate) fn request(&mut self, doc: &Document, feature: FeatureId, ctx: &egui::Context) -> Result<(), String> {
         #[cfg(target_arch = "wasm32")]
@@ -230,8 +320,16 @@ impl State {
         }
     }
 
-    /// Accepts an answer only for the document revision that requested it.
-    pub(crate) fn poll(&mut self, doc: &Document) -> Option<String> {
+    /// Starts what waited for the part to be built, and accepts an answer only for the document
+    /// revision that requested it.
+    pub(crate) fn poll(&mut self, doc: &Document, ctx: &egui::Context) -> Option<String> {
+        if let Some((document, feature)) = self.waiting {
+            if document != doc.instance() || doc.feature(feature).is_none() {
+                self.waiting = None;
+            } else if let Err(why) = self.ask(doc, feature, ctx) {
+                return Some(why);
+            }
+        }
         let pending = self.pending.as_ref()?;
         if !pending.request.current(doc) {
             pending.trace("dropped: part changed before the answer", doc);
@@ -268,8 +366,21 @@ impl State {
         }
     }
 
+    /// True while a measurement runs or waits for the part.
+    pub(crate) fn working(&self) -> bool {
+        self.pending.is_some() || self.waiting.is_some()
+    }
+
     /// Pending or refused properties for this feature, without querying geometry.
     pub(crate) fn message<'a>(&'a self, doc: &Document, feature: FeatureId) -> Option<&'a str> {
+        if self.waiting == Some((doc.instance(), feature)) {
+            return Some("Waiting for the rebuild to finish...");
+        }
+        if let Some((document, revision, of, why)) = self.unmeasurable
+            && (document, revision, of) == (doc.instance(), doc.revision(), feature)
+        {
+            return Some(why);
+        }
         let request = Request::of(doc, feature)?;
         if self.pending.as_ref().is_some_and(|p| p.request == request) {
             return Some("Calculating mass properties...");
@@ -301,7 +412,7 @@ mod tests {
         let (_held_sender, answer) = mpsc::channel();
         let mut state = State { pending: Some(Pending { request, answer }), ..Default::default() };
         doc.apply(Command::Rename { id: feature, name: "Changed".into() }).unwrap();
-        state.poll(&doc);
+        state.poll(&doc, &egui::Context::default());
         assert!(state.pending.is_none());
         state.request(&doc, feature, &egui::Context::default()).unwrap();
         assert_eq!(state.message(&doc, feature), Some("Calculating mass properties..."));
@@ -390,7 +501,7 @@ mod tests {
         let (sender, answer) = mpsc::channel();
         let mut state = State { pending: Some(Pending { request, answer }), ..Default::default() };
         sender.send(Ok(Some(properties(1.0)))).unwrap();
-        assert!(state.poll(&doc).is_none());
+        assert!(state.poll(&doc, &egui::Context::default()).is_none());
         assert_eq!(measured(doc.instance(), request.body), Some(properties(1.0)));
 
         // A late answer: the part changed after the request, and its body did not.
@@ -398,7 +509,7 @@ mod tests {
         state.pending = Some(Pending { request, answer });
         doc.apply(Command::Rename { id: feature, name: "Renamed".into() }).unwrap();
         sender.send(Ok(Some(properties(2.0)))).unwrap();
-        assert!(state.poll(&doc).is_none());
+        assert!(state.poll(&doc, &egui::Context::default()).is_none());
         assert_eq!(measured(doc.instance(), request.body), Some(properties(1.0)), "a late answer is not kept");
     }
 
@@ -411,10 +522,10 @@ mod tests {
         let (sender, answer) = mpsc::channel();
         let mut state = State { pending: Some(Pending { request, answer }), ..Default::default() };
         assert_eq!(state.message(&doc, feature), Some("Calculating mass properties..."));
-        assert!(state.poll(&doc).is_none());
+        assert!(state.poll(&doc, &egui::Context::default()).is_none());
         assert!(state.pending.is_some());
         sender.send(Err("measure.unsupported-surface".into())).unwrap();
-        assert_eq!(state.poll(&doc).as_deref(), Some("measure.unsupported-surface"));
+        assert_eq!(state.poll(&doc, &egui::Context::default()).as_deref(), Some("measure.unsupported-surface"));
         assert_eq!(state.message(&doc, feature), Some("measure.unsupported-surface"));
 
         let (sender, answer) = mpsc::channel();
@@ -422,7 +533,7 @@ mod tests {
         state.failure = None;
         doc.apply(Command::Rename { id: feature, name: "Changed".into() }).unwrap();
         sender.send(Err("obsolete refusal".into())).unwrap();
-        assert!(state.poll(&doc).is_none());
+        assert!(state.poll(&doc, &egui::Context::default()).is_none());
         assert!(state.pending.is_none());
         assert!(state.message(&doc, feature).is_none());
         assert!(state.failure.is_none());

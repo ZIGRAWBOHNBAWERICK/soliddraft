@@ -90,21 +90,15 @@ impl Draft {
 }
 
 fn toggle(state: &mut AppState, report: Report) {
-    let covered = state.assembly.mate.open
-        || state.assembly.interference.open
-        || state.assembly.configure.open
-        || state.assembly.form.open;
-    let showing = state.assembly.report.open == Some(report) && !covered;
-    state.assembly.report.open = (!showing).then_some(report);
-    if !showing {
-        state.assembly.mate.open = false;
-        state.assembly.interference.open = false;
-        state.assembly.configure.open = false;
-        state.assembly.form.open = false;
+    if state.assembly.report.open == Some(report) && state.properties_shown() {
+        state.assembly.report.open = None;
+        state.options_details = false;
+        return;
     }
-    // Where the property area is a sheet, as in the browser, the panel opens it.
-    state.options_details = !showing;
-    if !showing && report == Report::Mass {
+    state.assembly.close_panels();
+    state.assembly.report.open = Some(report);
+    state.show_properties();
+    if report == Report::Mass {
         measure_and_say(state);
     }
 }

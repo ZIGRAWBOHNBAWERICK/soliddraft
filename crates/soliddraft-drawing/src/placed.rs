@@ -447,8 +447,10 @@ impl<'k> PlacedBodies<'k> {
     /// would show the part see-through. `limit` is the
     /// depth of a section's cutting plane: nothing nearer the eye than it hides anything.
     /// Parts marked in `gone` hide nothing. `known(j, i)` says part `i`'s curves already
-    /// account for part `j`. Returns the curves, whether a mesh decided any, and whether a
-    /// mesh used was unproved.
+    /// account for part `j`. Returns the curves and whether a mesh decided any, which the
+    /// caller marks with [`PART_VISIBILITY`]. That mark is all a mesh adds: the meshes are
+    /// those `spec` asks for, and a part that is not exact has no finer truth than its mesh,
+    /// so whether the view is the drawing's own or a preview is for the parts' views to say.
     fn occlude(
         &self,
         frame: &ViewFrame,
@@ -457,7 +459,7 @@ impl<'k> PlacedBodies<'k> {
         limit: Option<f64>,
         gone: &[bool],
         known: impl Fn(usize, usize) -> bool,
-    ) -> KernelResult<(Vec<ViewCurve>, bool, bool)> {
+    ) -> KernelResult<(Vec<ViewCurve>, bool)> {
         let n = self.parts.len();
         let boxes: Vec<Option<[f64; 4]>> =
             curves.iter().map(|c| (!c.is_empty()).then(|| sheet_bounds(c, frame))).collect();
@@ -480,14 +482,12 @@ impl<'k> PlacedBodies<'k> {
         // What a part with undecided curves hides of itself: closed where a section cuts it,
         // since the cut face hides what lies behind it.
         let mut own: HashMap<usize, MeshOccluder> = HashMap::new();
-        let mut unproved = false;
         for j in 0..n {
             let others = (0..n).any(|i| covers(j, i) && (undecided[i] || !known(j, i)));
             if !others && !undecided[j] {
                 continue;
             }
             let (mesh, chord) = self.occluder_mesh(j, spec)?;
-            unproved |= mesh.unproved;
             if undecided[j] {
                 let cut = limit
                     .filter(|l| depths[j].1 > *l)
@@ -564,7 +564,7 @@ impl<'k> PlacedBodies<'k> {
                 }
             }
         }
-        Ok((out, measured, unproved))
+        Ok((out, measured))
     }
 
     /// The kernel's one view of the parts that have an exact solid. `None` when there is
@@ -660,16 +660,11 @@ impl<'k> PlacedBodies<'k> {
         }
         let gone = vec![false; n];
         let known = |j: usize, i: usize| drawn[i] && member[j];
-        let (curves, measured, mesh_unproved) = self.occlude(&frame, spec, curves, None, &gone, known)?;
+        let (curves, measured) = self.occlude(&frame, spec, curves, None, &gone, known)?;
         if measured {
             merge_codes(&mut codes, vec![PART_VISIBILITY.to_owned()]);
         }
-        let view = ViewCurves {
-            unproved: unproved || mesh_unproved,
-            catallax,
-            approximate: codes,
-            ..ViewCurves::new(curves, &frame)
-        };
+        let view = ViewCurves { unproved, catallax, approximate: codes, ..ViewCurves::new(curves, &frame) };
         let mut cached = self.views.lock();
         cached.incomplete.extend(incomplete.into_iter().map(|i| self.parts[i].label.clone()));
         cached.views.push((placements, *spec, view.clone()));
@@ -724,18 +719,12 @@ impl<'k> PlacedBodies<'k> {
         if gone.iter().all(|g| *g) {
             return Err(KernelError::InvalidInput("the cutting plane leaves no part behind it".into()));
         }
-        let (curves, measured, mesh_unproved) =
-            self.occlude(&frame, &spec.view, curves, Some(cut), &gone, |_, _| false)?;
+        let (curves, measured) = self.occlude(&frame, &spec.view, curves, Some(cut), &gone, |_, _| false)?;
         if measured {
             merge_codes(&mut codes, vec![PART_VISIBILITY.to_owned()]);
         }
         Ok(SectionView {
-            curves: ViewCurves {
-                unproved: unproved || mesh_unproved,
-                catallax,
-                approximate: codes,
-                ..ViewCurves::new(curves, &frame)
-            },
+            curves: ViewCurves { unproved, catallax, approximate: codes, ..ViewCurves::new(curves, &frame) },
             regions,
         })
     }

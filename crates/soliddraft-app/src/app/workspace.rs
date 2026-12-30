@@ -1255,7 +1255,7 @@ impl eframe::App for SolidDraftApp {
             self.sync_sketch_session();
         }
         self.hold_close(ctx);
-        if let Some(error) = self.state.mass.poll(&self.state.doc) {
+        if let Some(error) = self.state.mass.poll(&self.state.doc, ctx) {
             self.state.note(error, NoteKind::Error);
         }
         crate::script::poll(&mut self.state);

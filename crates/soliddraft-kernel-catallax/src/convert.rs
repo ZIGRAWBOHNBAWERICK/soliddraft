@@ -694,14 +694,63 @@ fn plane_vectors(plane: &catallax_shapes::Plane) -> Result<(Vec3, Vec3), catalla
     ))
 }
 
-/// A planar face's supporting point and outward unit normal.
+/// Control points this close to a plane, for their size, are on it: files round them.
+const LEVEL: f64 = 1e-9;
+
+/// A point and the normal of a spline sheet that is flat. `net` is its control points, u first,
+/// and the normal is that of its u and v. It is flat where all of them stand within `within` of
+/// one plane, or as near as rounding puts them, and no part of the net is turned over. The sheet
+/// lies among its control points, so it is as flat as they are.
+pub(super) fn level(net: &[Vec<Vec3>], within: f64) -> Option<(Vec3, Vec3)> {
+    // The diagonals of a cell, crossed, give twice its area the way u and v turn.
+    let cells: Vec<Vec3> = net
+        .windows(2)
+        .flat_map(|rows| {
+            let pairs = rows[0].windows(2).zip(rows[1].windows(2));
+            pairs.map(|(near, far)| (far[1] - near[0]).cross(near[1] - far[0]))
+        })
+        .collect();
+    let normal = cells.iter().fold(Vec3::ZERO, |sum, cell| sum + *cell).normalized()?;
+    let points: Vec<Vec3> = net.iter().flatten().copied().collect();
+    let size = points.iter().fold(0.0, |size: f64, p| size.max(p.length()));
+    let centre = points.iter().fold(Vec3::ZERO, |sum, p| sum + *p) * (1.0 / points.len() as f64);
+    let within = within.max(LEVEL * size);
+    let flat = points.iter().all(|p| (*p - centre).dot(normal).abs() <= within)
+        && cells.iter().all(|cell| cell.dot(normal) >= -LEVEL * size * size);
+    flat.then_some((centre, normal))
+}
+
+/// A point and the normal of a flat surface: a plane, or a spline sheet that is one.
+fn flat(surface: &Surface, within: f64) -> Result<Option<(Vec3, Option<Vec3>)>, catallax_numbers::Refusal> {
+    Ok(match surface {
+        Surface::Plane(plane) => {
+            let (origin, normal) = plane_vectors(plane)?;
+            Some((origin, normal.normalized()))
+        }
+        Surface::BSpline(support) => {
+            // A sheet read from a file is kept as one patch, or as charts of one surface.
+            let spline = match support {
+                catallax_shapes::SplineSupport::RationalPatch(patch) => patch.carrier(),
+                catallax_shapes::SplineSupport::RationalAtlas(atlas) => atlas.source(),
+                _ => return Ok(None),
+            };
+            let points = spline.controls().iter().map(position).collect::<Result<Vec<_>, _>>()?;
+            let net: Vec<Vec<Vec3>> = points.chunks(spline.control_count()[1]).map(<[Vec3]>::to_vec).collect();
+            level(&net, within).map(|(point, normal)| (point, Some(normal)))
+        }
+        _ => None,
+    })
+}
+
+/// A planar face's supporting point and outward unit normal. A spline sheet is a plane where it
+/// is flat within `within` millimetres.
 pub(super) fn outward_plane(
     surface: &Surface,
     sense: Sense,
+    within: f64,
 ) -> Result<(Option<Vec3>, Option<Vec3>), catallax_numbers::Refusal> {
-    let Surface::Plane(plane) = surface else { return Ok((None, None)) };
-    let (origin, normal) = plane_vectors(plane)?;
-    Ok((Some(origin), normal.normalized().map(|n| if sense == Sense::Same { n } else { -n })))
+    let Some((origin, normal)) = flat(surface, within)? else { return Ok((None, None)) };
+    Ok((Some(origin), normal.map(|n| if sense == Sense::Same { n } else { -n })))
 }
 
 /// A circular cylinder's axis and radius, as the nearest doubles.
@@ -716,9 +765,11 @@ fn cylinder_axis(surface: &Surface) -> Result<Option<FaceAxis>, catallax_numbers
     }))
 }
 
-pub(super) fn surface_kind(surface: &Surface) -> SurfaceKind {
+pub(super) fn surface_kind(surface: &Surface, within: f64) -> SurfaceKind {
     match surface.kind() {
         CatSurface::Plane => SurfaceKind::Plane,
+        // A sheet whose points cannot be read is left the spline it is written as.
+        CatSurface::BSpline if flat(surface, within).is_ok_and(|flat| flat.is_some()) => SurfaceKind::Plane,
         CatSurface::Cylinder => SurfaceKind::Cylinder,
         CatSurface::Cone => SurfaceKind::Cone,
         CatSurface::Sphere => SurfaceKind::Sphere,
@@ -931,7 +982,7 @@ fn topology_view(
             }
         }
         let surface = model.geom().surface(face.surface);
-        let (on_plane, normal) = outward_plane(surface, face.sense).map_err(|e| query("face_plane", e))?;
+        let (on_plane, normal) = outward_plane(surface, face.sense, 0.0).map_err(|e| query("face_plane", e))?;
         // A sketch on a planar face takes its plane's offset from the centroid, so an
         // estimate is moved onto the face's exact plane: an offset of a hair would make
         // the sketch miss faces it should meet.
@@ -941,7 +992,7 @@ fn topology_view(
         };
         faces.push(FaceInfo {
             id: ids.faces[&id],
-            surface: surface_kind(surface),
+            surface: surface_kind(surface, 0.0),
             accuracy: face_accuracy(surface),
             area,
             centroid,
@@ -1052,12 +1103,12 @@ pub(super) fn face_carriers(app: &AppBody, ids: &Ids) -> KernelResult<Vec<FaceCa
     let carrier = |cat: CatFace| {
         let face = model.face(cat);
         let surface = model.geom().surface(face.surface);
-        let (on_plane, normal) = outward_plane(surface, face.sense).map_err(|e| query_error("face_plane", e))?;
+        let (on_plane, normal) = outward_plane(surface, face.sense, 0.0).map_err(|e| query_error("face_plane", e))?;
         let axis = cylinder_axis(surface).map_err(|e| query_error("face_axis", e))?;
         let id = ids.faces[&cat];
         Ok(FaceCarrier {
             id,
-            surface: surface_kind(surface),
+            surface: surface_kind(surface, 0.0),
             normal,
             on_plane,
             axis,
@@ -1124,4 +1175,23 @@ pub(super) fn triangles(positions: &[[f64; 3]], triangles: impl IntoIterator<Ite
         })
         .collect();
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_net_turned_over_or_closed_on_itself_is_no_plane() {
+        let row = |x: f64, ys: [f64; 2]| ys.map(|y| Vec3::new(x, y, 0.0)).to_vec();
+        let net = [row(0.0, [0.0, 1.0]), row(1.0, [0.0, 1.0])];
+        assert_eq!(level(&net, 0.0).unwrap().1, Vec3::Z);
+        // The second cell runs back over the first, so the sheet has no one side.
+        let folded = [row(0.0, [0.0, 1.0]), row(2.0, [0.0, 1.0]), row(1.0, [0.0, 1.0])];
+        assert!(level(&folded, 0.0).is_none());
+        // Round a whole turn the cells cancel, however near the points are to each other.
+        let round = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0], [1.0, 0.0]];
+        let round = round.map(|[x, y]| vec![Vec3::new(x, y, 0.0), Vec3::new(x, y, 1.0)]);
+        assert!(level(&round, 0.0).is_none());
+    }
 }

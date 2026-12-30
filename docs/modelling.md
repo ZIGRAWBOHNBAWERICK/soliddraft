@@ -612,8 +612,8 @@ thread has, or a size or pitch that is not in the table. The
 scripted `hole` and `edit_hole` lines take a `thread` with `size`, and optionally
 `pitch`, `class` and `length`; `edit_hole` takes `plain: true` to take a thread out.
 
-Mass properties are requested explicitly from Inspect, Mass props, after selecting
-a solid feature. Editing or displaying the hole does not request this proof. The
+Mass properties are requested explicitly from Inspect, Mass props, of the selected
+feature or of the part. Editing or displaying the hole does not request this proof. The
 kernel request includes volume, surface area, centre of mass and centroidal
 unit-density inertia. The application response exposes volume, area and centroid
 as midpoints of the kernel's proven enclosures. A measurement does not alter the

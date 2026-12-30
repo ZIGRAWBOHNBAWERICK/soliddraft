@@ -54,7 +54,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         .shown(|s| !s.in_sketch())
         .on(Tab::AssemblyInspect, "Check", Rank::Core)
         .run(|_| AppAction::Assembly(AssemblyAction::Interference(InterferenceAction::Toggle)))
-        .lit(|s| s.assembly.interference.open)
+        .lit(|s| s.assembly.interference.open && s.properties_shown())
         .app_only("It opens the Interference panel; the assembly_check tools run the same checks without it"),
         row(
             "assembly_check_interference",

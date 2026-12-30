@@ -151,26 +151,6 @@ fn physical_id(state: &AppState) -> egui::Id {
     egui::Id::new("d1_physical_analysis_state").with(state.doc.instance())
 }
 
-/// Why the body shown cannot be measured once nothing more is building, or `None` while
-/// a rebuild or the display can still bring an exact body.
-fn not_measurable(proof: &crate::document::ProofState) -> Option<&'static str> {
-    let settled = !proof.pending
-        && !proof.transient
-        && proof.display_ready
-        && proof.displayed_edit.is_none()
-        && proof.displayed_revision == proof.requested_revision;
-    if !settled || proof.current_proved_display() {
-        return None;
-    }
-    Some(if proof.failed {
-        "The last change did not build, so the body shown is not its result and is not measured."
-    } else if proof.answered_within_bound {
-        "The body shown is a preview within a stated bound, so it has no exact mass."
-    } else {
-        "The body shown is a preview, so its mass is not measured."
-    })
-}
-
 /// Computes mass (in `mass_unit`) from volume in `mm³` and density in `density_unit`.
 pub fn compute_mass(volume_mm3: Amount, density: f64, density_unit: DensityUnit, mass_unit: MassUnit) -> Amount {
     let volume_m3 = volume_mm3 * 1e-9;
@@ -411,48 +391,31 @@ fn physical_analysis_control(ui: &mut egui::Ui, state: &mut AppState) {
                         crate::measure::mass::show_inertia(ui, inertia);
                     }
                 } else {
-                    // The measurement runs off the interface thread. Asking again while one
-                    // is pending or refused does nothing, so this asks on every frame until
-                    // an answer or a refusal is there to show.
+                    // The measurement runs off the interface thread, once a build that is still
+                    // running has ended. This asks once, and then shows what comes of it.
                     let feature = state.doc.features.iter().rev().find(|f| f.body == Some(body)).map(|f| f.id);
-                    let waiting = "Calculating mass properties...";
+                    let said = |state: &AppState| {
+                        feature.and_then(|id| state.mass.message(&state.doc, id)).map(crate::measure::mass::refusal)
+                    };
                     let mut refusal = None;
-                    let mut pending = false;
-                    let proof = state.doc.proof_state();
                     match feature {
                         None => refusal = Some("This body has no feature to measure.".to_owned()),
-                        // A finished preview that is not a proved solid is refused by name;
-                        // only a rebuild still running is waited for.
-                        Some(_) if !proof.current_proved_display() => match not_measurable(&proof) {
-                            Some(why) => refusal = Some(why.to_owned()),
-                            None => pending = true,
-                        },
-                        Some(id) => match state.mass.message(&state.doc, id) {
-                            Some(message) if message == waiting => pending = true,
-                            Some(message) => refusal = Some(crate::measure::mass::refusal(message)),
-                            None => match state.mass.request(&state.doc, id, ui.ctx()) {
-                                Ok(()) => pending = true,
-                                Err(error) => refusal = Some(error),
-                            },
-                        },
+                        Some(id) if said(state).is_none() => {
+                            refusal = state.mass.ask(&state.doc, id, ui.ctx()).err();
+                        }
+                        Some(_) => {}
                     }
-                    if pending {
+                    if refusal.is_none() && state.mass.working() {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            let text = if state.doc.proof_state().current_proved_display() {
-                                "Computing physical properties…"
-                            } else {
-                                "Waiting for the rebuild to finish…"
-                            };
-                            ui.label(egui::RichText::new(text).color(theme::muted()));
+                            ui.label(egui::RichText::new(said(state).unwrap_or_default()).color(theme::muted()));
                         });
-                    }
-                    if let Some(refusal) = refusal {
+                    } else if let Some(refusal) = refusal.or_else(|| said(state)) {
                         crate::look::error(ui, "Not measured");
                         ui.label(egui::RichText::new(refusal).color(theme::muted()));
-                        if let Some(id) = feature.filter(|_| proof.current_proved_display())
+                        if let Some(id) = feature
                             && ui.small_button("Try again").clicked()
-                            && let Err(error) = state.mass.request(&state.doc, id, ui.ctx())
+                            && let Err(error) = state.mass.ask(&state.doc, id, ui.ctx())
                         {
                             state.note(error, crate::state::NoteKind::Error);
                         }

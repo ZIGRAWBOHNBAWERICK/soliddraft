@@ -833,14 +833,21 @@ impl SolidDraftApp {
                 self.state.options_details = true;
             }
             AppAction::MeasureMassProperties => {
-                let feature = self.state.doc.selection.and_then(|sel| self.state.doc.selection_feature(sel));
-                if let Some(id) = feature {
-                    match self.state.mass.request(&self.state.doc, id, ctx) {
-                        Ok(()) => self.state.doc.selection = Some(Selection::Feature(id)),
-                        Err(message) => self.state.note(message, NoteKind::Error),
-                    }
-                } else {
-                    self.state.note("Select a solid feature with measurable properties", NoteKind::Error);
+                let Some((selected, feature)) = crate::measure::mass::target(&self.state.doc) else {
+                    self.state.note("The part has no body to measure yet", NoteKind::Error);
+                    return;
+                };
+                // The answer goes to the properties of what is selected, so they have to show.
+                if crate::feature_panel::shown(&self.state) {
+                    self.state.note("Finish or cancel the open feature to see the mass properties", NoteKind::Error);
+                    return;
+                }
+                self.state.doc.selection = Some(selected);
+                if !self.state.options_details {
+                    self.state.show_pane(crate::panels::Pane::Props);
+                }
+                if let Err(message) = self.state.mass.ask(&self.state.doc, feature, ctx) {
+                    self.state.note(message, NoteKind::Error);
                 }
             }
             AppAction::FinishSpline => {
@@ -941,6 +948,7 @@ impl SolidDraftApp {
                         s.selection.clear();
                         s.diagnostics = Some(crate::sketch_diagnostics::Inspection::new(&s.sketch));
                         self.state.ribbon_tab = crate::state::RibbonTab::Sketch;
+                        self.state.show_properties();
                     } else {
                         s.diagnostics = None;
                     }

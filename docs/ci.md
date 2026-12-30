@@ -91,9 +91,9 @@ sample part opened at `/?demo`. Its Chrome offers SwiftShader's WebGPU, as a bro
 with no usable GPU does. That adapter refuses a buffer the viewport maps at creation, so
 the page draws through WebGL when its WebGPU adapter is a software one; before that,
 the check's Extrude step stopped the page.
-Each measurement asks for mass properties from the Inspect strip and ends when the
-Details panel draws the kernel worker's volume, read through the module's read-only
-`shown_details` export. No task on the page's thread may run 250 ms or more meanwhile.
+Each measurement asks for mass properties from the Inspect strip, once with nothing
+selected, and ends when the Props pane that this opens draws the kernel worker's volume,
+read through the module's read-only `shown_details` export. No task on the page's thread may run 250 ms or more meanwhile.
 The plate must draw 108000 mm³. The check then makes the worker fail by starting it again
 on a module that is not the application, checks that the page keeps running, and requires
 a new worker to measure the plate and flange. It asks for the whole part and replaces it
@@ -103,9 +103,9 @@ measured, and neither block shows a volume before its own measurement. Its click
 fixed points of a 1400 x 813 page, which the web job sets before opening it; a narrower
 page folds the menu bar into one Menu button, so the check refuses any other size.
 Software rendering can make one frame take longer than any fixed pause, so the check
-waits on what the page drew. `shown_details` is empty once a frame draws no Details
-panel: the check clicks a feature tree row only after the options panel, which covers
-the rows, has closed, and confirms the row by the feature name Details draws. A
+waits on what the page drew. `shown_details` is empty once a frame draws neither
+that pane's rows nor a Details panel. Until the pane is open, the check clicks a feature
+tree row only after the options panel, which covers the rows, has closed, and confirms the row by the feature name Details draws. A
 changed selection draws its Details button only in a later frame, so after a row click
 the check moves the pointer until the read-only `shown_options` export reports the
 selection and the Details button drawn, logs both, and clicks Details once where it was

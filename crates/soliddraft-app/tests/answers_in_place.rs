@@ -220,6 +220,8 @@ fn export_commands_say_export_in_the_search_and_in_the_ribbon() {
         assert_eq!(found.first().map(|m| m.command.id), Some(id), "typing {query} lists {id} first");
         assert_eq!(found[0].command.label, format!("Export drawing as {query}"));
     }
+    let earlier = commands::search("Drawing and files", &history);
+    assert_eq!(earlier.first().map(|m| m.command.id), Some("manufacturing_package"));
     for (width, height) in [(1440.0, 900.0), (960.0, 600.0)] {
         let size = format!("{}x{}", width as u32, height as u32);
         let case = ribbon::case(&format!("export-search-{size}"));

@@ -287,6 +287,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
              inspection plan as CSV and an AS9102 workbook",
         )
         .tile("Drawing and files")
+        .labels(&["Drawing and files"])
         .on(RibbonTab::Inspect, "Annotate", Rank::Sometimes)
         .shown(|s| !s.in_sketch())
         .run(|_| AppAction::ManufacturingPackage)

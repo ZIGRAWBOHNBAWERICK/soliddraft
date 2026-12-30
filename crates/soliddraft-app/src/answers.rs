@@ -11,7 +11,7 @@ use egui::{Context, Id, Pos2, Rect, Ui, pos2};
 use std::collections::HashMap;
 
 /// A place a panel keeps for the answer to what was done in it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Host {
     /// The options sheet.
     Sheet,
@@ -145,11 +145,19 @@ pub(crate) fn host(ui: &mut Ui, state: &mut AppState, host: Host) {
     state.answers.drawn = true;
     state.answers.hosted = true;
     let width = ui.available_width();
-    look::message_ground(answer.tone).show(ui, |ui| {
-        ui.set_width(width - 16.0);
-        look::message_words(ui, answer.tone, words);
-    });
-    ui.add_space(6.0);
+    let at = ui.cursor().min;
+    // A panel's answer lies over the panel's top without moving the controls below it: a
+    // press on a field under it must not make the layout shift before the click lands.
+    egui::Area::new(Id::new(("answer in panel", host)))
+        .order(egui::Order::Foreground)
+        .fixed_pos(at)
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            look::message_ground(answer.tone).shadow(ui.visuals().popup_shadow).show(ui, |ui| {
+                ui.set_max_width(width - 16.0);
+                look::message_words(ui, answer.tone, words);
+            });
+        });
 }
 
 /// The words the status bar shows for it.

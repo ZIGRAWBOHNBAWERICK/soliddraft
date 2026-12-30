@@ -44,15 +44,20 @@ pub enum MateEdit {
     Degrees(f64),
     /// New inclusive signed angular limits in degrees.
     AngleLimits([f64; 2]),
-    /// A new literal distance, of a Distance or a Width by dimension.
+    /// A new literal distance, of a Distance or a Width by dimension. A negative one of a Distance
+    /// or a Profile Center goes to the other side of its plane.
     Distance(String),
+    /// What is typed over the distance: a length, or an expression over the assembly's values. It
+    /// takes the place of the value that drove the distance.
+    Expression(String),
     /// A new relation between the normals.
     Alignment(Alignment),
     /// Whether an Origin mate aligns the axes too.
     AlignAxes(bool),
     /// A Width's new percentage.
     Percent(f64),
-    /// Whether a Width measures from its second groove face.
+    /// Whether a Width measures from its second groove face, a Slot or a Path from its other end,
+    /// or a distance from a plane goes to the plane's other side.
     Flipped(bool),
     /// How a Hinge's planes relate.
     PlaneAlignment(Alignment),
@@ -887,6 +892,39 @@ pub(super) fn literal(text: &str) -> Result<soliddraft_model::Expression, MateRe
     let expression = none.parse(text).map_err(|e| value_refusal("the distance", e))?;
     none.length(&expression).map_err(|e| value_refusal("the distance", e))?;
     Ok(expression)
+}
+
+/// The length of a literal, in millimetres.
+fn millimetres(literal: &soliddraft_model::Expression) -> f64 {
+    ValueTable::default().length(literal).expect("a literal is a length")
+}
+
+/// A literal distance from a plane as it is kept, never negative, and whether it was given as
+/// negative: the same distance on the other side.
+fn to_side(text: &str) -> Result<(soliddraft_model::Expression, bool), MateRefusal> {
+    let given = literal(text)?;
+    let length = millimetres(&given);
+    if length >= 0.0 {
+        return Ok((given, false));
+    }
+    let bare = text.trim().trim_start_matches('-').trim();
+    let bare = bare.strip_prefix('(').and_then(|inner| inner.strip_suffix(')')).unwrap_or(bare);
+    let kept = literal(bare).ok().filter(|kept| millimetres(kept) == -length);
+    Ok((kept.map_or_else(|| literal(&format!("{} mm", -length)), Ok)?, true))
+}
+
+/// The limits of a distance from a plane as they are kept, and whether they were given on the
+/// other side.
+fn limits_to_side(
+    min: &str,
+    max: &str,
+) -> Result<(soliddraft_model::Expression, soliddraft_model::Expression, bool), MateRefusal> {
+    let (low, high) = (literal(min)?, literal(max)?);
+    check_limits(&low, &high)?;
+    if millimetres(&low) < 0.0 && millimetres(&high) <= 0.0 {
+        return Ok((to_side(max)?.0, to_side(min)?.0, true));
+    }
+    Ok((low, high, false))
 }
 
 impl AssemblyDocument {
@@ -2266,11 +2304,10 @@ impl AssemblyDocument {
         alignment: Alignment,
         strict: bool,
     ) -> Result<MateId, MateRefusal> {
-        let (min, max) = (literal(min)?, literal(max)?);
-        check_limits(&min, &max)?;
+        let (min, max, flipped) = limits_to_side(min, max)?;
         self.mate_between("Limit Distance mate", name, [a, b], strict, |id, name, [a, b]| {
             let (a, b, picked) = fit::stored_as_picked(a, b, false);
-            Ok(Mate::LimitDistance { id, name, a, b, alignment, min, max, picked })
+            Ok(Mate::LimitDistance { id, name, a, b, alignment, min, max, flipped, picked })
         })
     }
 
@@ -2288,7 +2325,7 @@ impl AssemblyDocument {
         lock_rotation: bool,
         strict: bool,
     ) -> Result<MateId, MateRefusal> {
-        let distance = literal(distance)?;
+        let (distance, flipped) = to_side(distance)?;
         self.transact("Profile Center mate", strict, |doc, truth| {
             check_new_name(truth, name)?;
             if a.path == b.path {
@@ -2312,6 +2349,7 @@ impl AssemblyDocument {
                 b,
                 alignment,
                 distance,
+                flipped,
                 lock_rotation: None,
             }));
             if lock_rotation {
@@ -2594,11 +2632,11 @@ impl AssemblyDocument {
         strict: bool,
     ) -> Result<MateId, MateRefusal> {
         let label = if distance.is_some() { "Distance mate" } else { "Coincident mate" };
-        let distance = distance.map(literal).transpose()?;
+        let distance = distance.map(to_side).transpose()?;
         self.mate_between(label, name, [a, b], strict, |id, name, [a, b]| {
             let (a, b, picked) = fit::stored_as_picked(a, b, distance.is_none());
             Ok(match distance {
-                Some(distance) => Mate::Distance { id, name, a, b, alignment, distance, picked },
+                Some((distance, flipped)) => Mate::Distance { id, name, a, b, alignment, distance, flipped, picked },
                 None => Mate::Coincident { id, name, a, b, alignment, picked },
             })
         })
@@ -2676,6 +2714,14 @@ impl AssemblyDocument {
         {
             let mut locks = Vec::new();
             for (name, edit) in edits {
+                let typed = match edit {
+                    MateEdit::Expression(text) => {
+                        let typed = truth.values.parse(text).map_err(|e| value_refusal(name, e))?;
+                        truth.values.length(&typed).map_err(|e| value_refusal(name, e))?;
+                        Some(typed).filter(|typed| !typed.references().is_empty())
+                    }
+                    _ => None,
+                };
                 let mate = mate_named(truth, name)?;
                 let kind = mate.kind();
                 match (mate, edit) {
@@ -2692,9 +2738,10 @@ impl AssemblyDocument {
                         check_angle_limits(*v)?;
                         *angle_limits = Some(*v);
                     }
-                    (m, MateEdit::Distance(text)) if m.expression().is_some() => {
+                    (m, MateEdit::Distance(text) | MateEdit::Expression(text)) if m.expression().is_some() => {
+                        let from_plane = matches!(m, Mate::Distance { .. } | Mate::ProfileCenter { .. });
                         let distance = m.expression_mut().expect("checked");
-                        if !distance.references().is_empty() {
+                        if matches!(edit, MateEdit::Distance(_)) && !distance.references().is_empty() {
                             let driver = distance.text().to_owned();
                             return Err(MateRefusal {
                                 mates: vec![name.clone()],
@@ -2704,8 +2751,17 @@ impl AssemblyDocument {
                                 )
                             });
                         }
-                        *distance = literal(text)?;
+                        let (to, other_side) = match typed {
+                            Some(driver) => (driver, false),
+                            None if from_plane => to_side(text)?,
+                            None => (literal(text)?, false),
+                        };
+                        *distance = to;
+                        if let Some(flipped) = m.flipped_mut() {
+                            *flipped ^= other_side;
+                        }
                     }
+                    (m, MateEdit::Flipped(on)) if m.sided() => *m.flipped_mut().expect("it has a side") = *on,
                     (
                         Mate::Distance { alignment, .. }
                         | Mate::Coincident { alignment, .. }
@@ -2799,17 +2855,18 @@ impl AssemblyDocument {
                         },
                         MateEdit::Flipped(on),
                     ) => *flipped = *on,
-                    (_, MateEdit::Distance(_)) => {
+                    (_, MateEdit::Distance(_) | MateEdit::Expression(_)) => {
                         return Err(MateRefusal::invalid(format!("{name} is a {kind} mate; it has no distance")));
                     }
                     (_, _) => return Err(MateRefusal::invalid(format!("{name} has no such setting"))),
                 }
             }
             for (name, mate) in edits {
-                if let (Mate::LimitDistance { min, max, .. }, MateEdit::Min(_) | MateEdit::Max(_)) =
+                if let (Mate::LimitDistance { min, max, flipped, .. }, MateEdit::Min(_) | MateEdit::Max(_)) =
                     (mate_named(truth, name)?, mate)
                 {
-                    check_limits(min, max)?;
+                    let (low, high, other_side) = limits_to_side(min.text(), max.text())?;
+                    (*min, *max, *flipped) = (low, high, *flipped ^ other_side);
                 }
             }
             // A coupler whose ratio or direction changed takes the parts' places as its zero.

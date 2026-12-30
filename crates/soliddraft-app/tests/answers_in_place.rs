@@ -98,9 +98,8 @@ fn imports_take_their_file_name_keep_body_names_and_do_not_clash() {
     let mesh = opened("nut.obj", ImportFormat::Mesh, MESH);
     assert_eq!((mesh.doc.name.as_str(), mesh.doc.file_name().as_str()), ("nut", "nut"));
 
-    let first = opened("knob.step", ImportFormat::Step, STEP);
-    let mut second = AppState::new(soliddraft_app::startup::new_document());
-    second.parked.push(first.open_part());
+    let mut second = opened("knob.step", ImportFormat::Step, STEP);
+    soliddraft_app::tabs::park(&mut second, soliddraft_app::startup::new_document());
     let preview = Preview::from_source(&second.doc, "knob.step", STEP.to_vec(), ImportFormat::Step).unwrap();
     import::commit_in(&mut second, &preview).unwrap();
     assert_eq!(second.doc.name, "knob 2");

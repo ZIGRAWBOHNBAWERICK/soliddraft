@@ -6,14 +6,12 @@
 //! on the part is the rules' own: the assistant's answer leaves the part as the same
 //! answer over MCP does.
 
-use egui_dock::DockState;
 use serde_json::{Value, json};
-use soliddraft_app::app::Tab;
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::chat::ChatState;
 use soliddraft_app::command_tools::{ProposalStatus, board_bracket};
 use soliddraft_app::state::AppState;
-use soliddraft_app::top_bar::OpenParts;
+use soliddraft_app::tabs;
 use soliddraft_assistant::{Caller, MockProvider, MockTurn, ToolHost};
 use std::sync::Arc;
 
@@ -434,9 +432,8 @@ fn a_card_applies_only_in_the_part_it_was_made_for() {
     let ids = [add["proposal_id"].as_str().unwrap().to_owned(), package["proposal_id"].as_str().unwrap().to_owned()];
 
     // A second tab with the same bracket: the add card would show the same rows there.
-    let mut tabs = OpenParts::default();
-    let mut dock = DockState::new(vec![Tab::Viewport]);
-    tabs.park_active(&mut st, board_bracket());
+    let made_in = tabs::list(&st)[0].id;
+    tabs::park(&mut st, board_bracket());
     let depth = st.doc.undo_depth();
     for id in &ids {
         st.apply_proposal(id);
@@ -450,7 +447,7 @@ fn a_card_applies_only_in_the_part_it_was_made_for() {
     assert!(!st.drawing.is_active(), "no drawing opens");
 
     // Back in the tab the cards were made in.
-    tabs.activate(0, &mut st, &mut dock);
+    tabs::show(&mut st, made_in);
     for id in &ids {
         st.apply_proposal(id);
         let note = st.note.as_ref().map(|n| n.text.clone()).unwrap_or_default();

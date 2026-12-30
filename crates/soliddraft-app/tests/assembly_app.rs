@@ -6,10 +6,9 @@
 //! available (plain CI runners); the others need no GPU.
 
 use egui::{PointerButton, vec2};
-use egui_dock::DockState;
 use egui_kittest::Harness;
 use glam::{DQuat, DVec3};
-use soliddraft_app::app::{Automation, SolidDraftApp, Tab};
+use soliddraft_app::app::{Automation, SolidDraftApp};
 use soliddraft_app::assembly::{self, AssemblyAction, AssemblySession};
 use soliddraft_app::document::{Command, Document, ExtrudeParams, PlaneKind, ProfileKind};
 use soliddraft_app::file;
@@ -69,15 +68,15 @@ fn path_of(s: &AssemblySession, i: usize) -> OccurrencePath {
 }
 
 /// Runs frames until the opened assembly is shown.
-fn wait_open(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Context) {
+fn wait_open(state: &mut AppState, ctx: &egui::Context) {
     let started = Instant::now();
-    while state.assembly.opening.is_some() {
+    while !state.assembly.opening.is_empty() {
         assert!(started.elapsed() < HANG, "the assembly did not open");
-        assembly::frame(state, dock, ctx);
+        assembly::frame(state, ctx);
         std::thread::sleep(Duration::from_millis(5));
     }
     session(state).doc.finish_loading();
-    assembly::frame(state, dock, ctx);
+    assembly::frame(state, ctx);
 }
 
 fn close(a: Placement, b: Placement) -> bool {
@@ -85,20 +84,22 @@ fn close(a: Placement, b: Placement) -> bool {
 }
 
 #[test]
-fn new_assembly_supersedes_an_uncollected_open_without_losing_edits_or_undo() {
+fn an_assembly_that_opens_late_leaves_the_new_one_its_edits_and_undo() {
     let _turn = turn();
     let dir = folder("superseded-open");
     let old = dir.join("a.dwasm");
     soliddraft_assembly::AssemblyDocument::new("A").save(Some(&old)).unwrap();
     let block = part(&dir.join("parts/block.dwprt"), 10.0, 10.0, 10.0);
     let mut state = AppState::new(soliddraft_app::startup::new_document());
-    let mut dock = DockState::new(vec![Tab::Viewport]);
     let ctx = egui::Context::default();
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Open(old));
-    assembly::apply(&mut state, &mut dock, AssemblyAction::New);
+    assembly::apply(&mut state, AssemblyAction::Open(old));
+    assembly::apply(&mut state, AssemblyAction::New);
     let id = session(&mut state).doc.id();
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Insert(Some(vec![block])));
-    wait_open(&mut state, &mut dock, &ctx);
+    assembly::apply(&mut state, AssemblyAction::Insert(Some(vec![block])));
+    wait_open(&mut state, &ctx);
+    assert_eq!(session(&mut state).doc.name(), "a", "the one asked for is shown");
+    let other = soliddraft_app::tabs::list(&state).into_iter().find(|tab| tab.title == "Assembly1.dwasm").unwrap();
+    soliddraft_app::tabs::show(&mut state, other.id);
     let current = session(&mut state);
     assert_eq!(current.doc.id(), id);
     assert_eq!(current.doc.assembly().components.len(), 1);
@@ -114,19 +115,18 @@ fn an_assembly_is_made_from_two_parts_saved_and_reopened() {
     let block = part(&dir.join("parts/block.dwprt"), 40.0, 30.0, 10.0);
     let pin = part(&dir.join("parts/pin.dwprt"), 10.0, 10.0, 60.0);
     let mut state = AppState::new(soliddraft_app::startup::new_document());
-    let mut dock = DockState::new(vec![Tab::Viewport]);
     let ctx = egui::Context::default();
 
     // File > New assembly opens an empty one in a tab beside the part.
-    assembly::apply(&mut state, &mut dock, AssemblyAction::New);
-    assert!(state.assembly.is_active() && dock.find_tab(&Tab::Assembly).is_some());
+    assembly::apply(&mut state, AssemblyAction::New);
+    assert!(state.assembly.is_active());
     assert!(session(&mut state).components().is_empty());
 
     // Insert component: both parts, the second beside the first.
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Insert(Some(vec![block.clone(), pin.clone()])));
+    assembly::apply(&mut state, AssemblyAction::Insert(Some(vec![block.clone(), pin.clone()])));
     let s = session(&mut state);
     s.doc.finish_loading();
-    assembly::frame(&mut state, &mut dock, &ctx);
+    assembly::frame(&mut state, &ctx);
     let s = session(&mut state);
     let placed = components(s);
     assert_eq!(placed.len(), 2, "{placed:?}");
@@ -151,18 +151,18 @@ fn an_assembly_is_made_from_two_parts_saved_and_reopened() {
     // Typed placement: up 5 mm and a quarter turn about z, one undo step. The first one in
     // is fixed, so it is floated first.
     let first = path_of(s, 0);
-    assembly::apply(&mut state, &mut dock, AssemblyAction::SetFixed(Some(first.clone()), false));
+    assembly::apply(&mut state, AssemblyAction::SetFixed(Some(first.clone()), false));
     let moved = Placement::new(DQuat::from_rotation_z(90f64.to_radians()), DVec3::new(0.0, 0.0, 5.0));
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Place(first.clone(), moved));
+    assembly::apply(&mut state, AssemblyAction::Place(first.clone(), moved));
     assert!(close(components(session(&mut state))[0].1, moved));
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Undo);
+    assembly::apply(&mut state, AssemblyAction::Undo);
     assert!(close(components(session(&mut state))[0].1, Placement::IDENTITY));
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Redo);
+    assembly::apply(&mut state, AssemblyAction::Redo);
     assert!(close(components(session(&mut state))[0].1, moved));
 
     // Save: the references become relative to the assembly's folder.
     let file = dir.join("rig.dwasm");
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Save(Some(file.clone())));
+    assembly::apply(&mut state, AssemblyAction::Save(Some(file.clone())));
     let s = session(&mut state);
     assert!(file.is_file() && !s.doc.is_dirty(), "{:?}", state.note.as_ref().map(|n| n.text.clone()));
     let saved = components(session(&mut state));
@@ -177,8 +177,8 @@ fn an_assembly_is_made_from_two_parts_saved_and_reopened() {
     // Reopen, as File > Open does: the same components at the same placements, shown
     // from the file's own copies.
     state.assembly.session = None;
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Open(file.clone()));
-    wait_open(&mut state, &mut dock, &ctx);
+    assembly::apply(&mut state, AssemblyAction::Open(file.clone()));
+    wait_open(&mut state, &ctx);
     let s = session(&mut state);
     let reopened = components(s);
     assert_eq!(reopened.len(), 2);
@@ -202,14 +202,13 @@ fn make_assembly_places_the_open_part() {
 
     // An unsaved part is refused: the assembly would have no file to reference.
     let mut state = AppState::new(soliddraft_app::startup::demo_document());
-    let mut dock = DockState::new(vec![Tab::Viewport]);
-    assembly::apply(&mut state, &mut dock, AssemblyAction::FromPart);
+    assembly::apply(&mut state, AssemblyAction::FromPart);
     assert!(state.assembly.session.is_none());
     assert!(state.note.as_ref().is_some_and(|n| n.text.contains("Save the part")));
 
     let doc: Document = file::open(&block, soliddraft_app::startup::kernel(), None).unwrap();
     state.doc = doc;
-    assembly::apply(&mut state, &mut dock, AssemblyAction::FromPart);
+    assembly::apply(&mut state, AssemblyAction::FromPart);
     let s = session(&mut state);
     s.doc.finish_loading();
     assert_eq!(s.doc.assembly().name, "block assembly");
@@ -235,16 +234,15 @@ fn an_assembly_of_files_handed_over_saves_and_reopens_without_their_folder() {
         .collect();
     std::fs::remove_dir_all(dir.join("parts")).unwrap();
     let mut state = AppState::new(soliddraft_app::startup::new_document());
-    let mut dock = DockState::new(vec![Tab::Viewport]);
     let ctx = egui::Context::default();
 
     // Inserted from their bytes, with no assembly open first: the note says to start one.
     assembly::insert_bytes(&mut state, files.clone());
     assert!(state.assembly.session.is_none() && state.assembly.held.is_empty());
-    assembly::apply(&mut state, &mut dock, AssemblyAction::New);
+    assembly::apply(&mut state, AssemblyAction::New);
     assembly::insert_bytes(&mut state, files.clone());
     session(&mut state).doc.finish_loading();
-    assembly::frame(&mut state, &mut dock, &ctx);
+    assembly::frame(&mut state, &ctx);
     let s = session(&mut state);
     let placed = components(s);
     assert_eq!(placed.len(), 2, "{placed:?} {:?}", state.note.as_ref().map(|n| n.text.clone()));
@@ -264,10 +262,10 @@ fn an_assembly_of_files_handed_over_saves_and_reopens_without_their_folder() {
     // A move, then a save: the file's bytes, as the browser downloads them.
     let first = path_of(session(&mut state), 0);
     let moved = Placement::translation(DVec3::new(0.0, 0.0, 5.0));
-    assembly::apply(&mut state, &mut dock, AssemblyAction::SetFixed(Some(first.clone()), false));
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Place(first, moved));
+    assembly::apply(&mut state, AssemblyAction::SetFixed(Some(first.clone()), false));
+    assembly::apply(&mut state, AssemblyAction::Place(first, moved));
     let file = dir.join("rig.dwasm");
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Save(Some(file.clone())));
+    assembly::apply(&mut state, AssemblyAction::Save(Some(file.clone())));
     let bytes = std::fs::read(&file).unwrap();
     let saved = components(session(&mut state));
 
@@ -276,7 +274,7 @@ fn an_assembly_of_files_handed_over_saves_and_reopens_without_their_folder() {
     let mut state = AppState::new(soliddraft_app::startup::new_document());
     assembly::hold_all(&mut state, &files);
     assembly::open_bytes(&mut state, "rig.dwasm", bytes.clone());
-    wait_open(&mut state, &mut dock, &ctx);
+    wait_open(&mut state, &ctx);
     let reopened = components(session(&mut state));
     assert_eq!(reopened.len(), 2);
     for ((l0, p0), (l1, p1)) in saved.iter().zip(&reopened) {
@@ -300,7 +298,7 @@ fn an_assembly_of_files_handed_over_saves_and_reopens_without_their_folder() {
     // missing.
     let mut state = AppState::new(soliddraft_app::startup::new_document());
     assembly::open_bytes(&mut state, "rig.dwasm", bytes);
-    wait_open(&mut state, &mut dock, &ctx);
+    wait_open(&mut state, &ctx);
     let shown = assembly::shown(&state);
     for c in shown["components"].as_array().unwrap() {
         assert_eq!(c["state"], "DisplayReady", "{c}");
@@ -318,13 +316,12 @@ fn a_held_sub_assembly_inserted_while_nothing_loads_is_checked_with_its_parts() 
     let _turn = turn();
     let dir = folder("held-sub");
     let block = part(&dir.join("parts/block.dwprt"), 40.0, 30.0, 10.0);
-    let mut dock = DockState::new(vec![Tab::Viewport]);
     let ctx = egui::Context::default();
     let saved = dir.join("child.dwasm");
     let mut state = AppState::new(soliddraft_app::startup::new_document());
-    assembly::apply(&mut state, &mut dock, AssemblyAction::New);
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Insert(Some(vec![block.clone()])));
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Save(Some(saved.clone())));
+    assembly::apply(&mut state, AssemblyAction::New);
+    assembly::apply(&mut state, AssemblyAction::Insert(Some(vec![block.clone()])));
+    assembly::apply(&mut state, AssemblyAction::Save(Some(saved.clone())));
     let child = ("child.dwasm".to_owned(), std::fs::read(saved).unwrap());
     let block = ("block.dwprt".to_owned(), std::fs::read(block).unwrap());
     std::fs::remove_dir_all(dir.join("parts")).unwrap();
@@ -333,14 +330,14 @@ fn a_held_sub_assembly_inserted_while_nothing_loads_is_checked_with_its_parts() 
     for (held, inside) in [(vec![block], "current"), (Vec::new(), "missing")] {
         let mut state = AppState::new(soliddraft_app::startup::new_document());
         assembly::hold_all(&mut state, &held);
-        assembly::apply(&mut state, &mut dock, AssemblyAction::New);
-        assembly::frame(&mut state, &mut dock, &ctx);
+        assembly::apply(&mut state, AssemblyAction::New);
+        assembly::frame(&mut state, &ctx);
         assert!(!session(&mut state).doc.is_loading());
 
         assembly::insert_bytes(&mut state, vec![child.clone()]);
         let started = Instant::now();
         loop {
-            assembly::frame(&mut state, &mut dock, &ctx);
+            assembly::frame(&mut state, &ctx);
             if !session(&mut state).doc.is_loading() {
                 break;
             }
@@ -371,46 +368,45 @@ fn uploaded_assemblies_open_the_one_chosen() {
         })
         .collect();
     std::fs::remove_dir_all(dir.join("parts")).unwrap();
-    let mut dock = DockState::new(vec![Tab::Viewport]);
     let ctx = egui::Context::default();
-    let saved = |state: &mut AppState, dock: &mut DockState<Tab>, name: &str| {
+    let saved = |state: &mut AppState, name: &str| {
         let file = dir.join(name);
-        assembly::apply(state, dock, AssemblyAction::Save(Some(file.clone())));
+        assembly::apply(state, AssemblyAction::Save(Some(file.clone())));
         (name.to_owned(), std::fs::read(file).unwrap())
     };
 
     // The child places both parts; the parent places the child.
     let mut state = AppState::new(soliddraft_app::startup::new_document());
-    assembly::apply(&mut state, &mut dock, AssemblyAction::New);
+    assembly::apply(&mut state, AssemblyAction::New);
     assembly::insert_bytes(&mut state, parts.clone());
     session(&mut state).doc.finish_loading();
-    assembly::frame(&mut state, &mut dock, &ctx);
-    let child = saved(&mut state, &mut dock, "child.dwasm");
+    assembly::frame(&mut state, &ctx);
+    let child = saved(&mut state, "child.dwasm");
     let mut state = AppState::new(soliddraft_app::startup::new_document());
     assembly::hold_all(&mut state, &parts);
-    assembly::apply(&mut state, &mut dock, AssemblyAction::New);
+    assembly::apply(&mut state, AssemblyAction::New);
     assembly::insert_bytes(&mut state, vec![child.clone()]);
     session(&mut state).doc.finish_loading();
-    assembly::frame(&mut state, &mut dock, &ctx);
+    assembly::frame(&mut state, &ctx);
     assert_eq!(components(session(&mut state)).len(), 1);
-    let parent = saved(&mut state, &mut dock, "parent.dwasm");
+    let parent = saved(&mut state, "parent.dwasm");
 
     // The child first: nothing opens, and both assemblies are offered.
     let mut state = AppState::new(soliddraft_app::startup::new_document());
     let upload = vec![child, parent, parts[0].clone(), parts[1].clone()];
     assembly::open_uploaded(&mut state, upload);
-    assert!(state.assembly.session.is_none() && state.assembly.opening.is_none());
+    assert!(state.assembly.session.is_none() && state.assembly.opening.is_empty());
     let shown = assembly::shown(&state);
     assert_eq!(shown["choosing"], serde_json::json!(["child.dwasm", "parent.dwasm"]));
     assert_eq!(shown["held"], serde_json::json!([]));
 
     // A name that is not one of them changes nothing.
     assembly::open_choice(&mut state, "block.dwprt");
-    assert!(state.assembly.opening.is_none() && state.assembly.choice.is_some());
+    assert!(state.assembly.opening.is_empty() && state.assembly.choice.is_some());
 
     // The parent chosen: it opens, with the child and the parts held for it.
     assembly::open_choice(&mut state, "parent.dwasm");
-    wait_open(&mut state, &mut dock, &ctx);
+    wait_open(&mut state, &ctx);
     let shown = assembly::shown(&state);
     assert_eq!(shown["file"], "parent.dwasm");
     assert_eq!(shown["choosing"], serde_json::json!([]));
@@ -471,7 +467,7 @@ fn settle(harness: &mut App<'_>) {
     loop {
         harness.run_steps(4);
         let st = &harness.state().state;
-        let loaded = st.assembly.opening.is_none()
+        let loaded = st.assembly.opening.is_empty()
             && st.assembly.session.as_ref().is_some_and(|s| !s.doc.is_loading() && s.doc.store().len() > 1);
         if loaded {
             break;

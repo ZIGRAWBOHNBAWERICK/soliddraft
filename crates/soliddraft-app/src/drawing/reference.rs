@@ -186,6 +186,12 @@ impl DrawingSession {
     }
 }
 
+/// The assembly the drawing in hand shows, in whichever tab that is open.
+pub(crate) fn drawn_assembly(state: &AppState) -> Option<&crate::assembly::AssemblySession> {
+    let model = state.drawing.session.as_ref()?.doc.drawing.model.id?;
+    crate::tabs::assemblies(state).find(|a| a.doc.id() == model)
+}
+
 fn key(state: &AppState) -> Option<LinkKey> {
     let s = state.drawing.session.as_ref()?;
     Some(LinkKey {
@@ -197,10 +203,7 @@ fn key(state: &AppState) -> Option<LinkKey> {
         model_path: s.doc.drawing.model.path.clone(),
         pinned: s.doc.drawing.model.pinned.clone(),
         assembly: if s.doc.drawing.model.kind == soliddraft_document::DocKind::Assembly {
-            state
-                .assembly
-                .session
-                .as_ref()
+            drawn_assembly(state)
                 .map(|a| (a.doc.id(), a.doc.revision(), a.doc.is_dirty(), a.doc.path().map(Path::to_path_buf)))
         } else {
             None

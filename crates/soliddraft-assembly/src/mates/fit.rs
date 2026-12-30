@@ -472,7 +472,23 @@ pub fn flips(mate: PairMate, a: PickKind, b: PickKind) -> bool {
     }
 }
 
+/// Whether a distance between these two is measured to one side of a flat face, so that it has
+/// another answer on the other side.
+pub fn sided(mate: PairMate, a: PickKind, b: PickKind) -> bool {
+    matches!(mate, PairMate::Distance | PairMate::LimitDistance) && [a, b].contains(&PickKind::Plane)
+}
+
 impl Mate {
+    /// Whether its distance has another answer on the other side of a flat face.
+    pub fn sided(&self) -> bool {
+        match self {
+            Mate::Distance { a, b, .. } => sided(PairMate::Distance, kind_of(a), kind_of(b)),
+            Mate::LimitDistance { a, b, .. } => sided(PairMate::LimitDistance, kind_of(a), kind_of(b)),
+            Mate::ProfileCenter { .. } => true,
+            _ => false,
+        }
+    }
+
     /// Leaves a cone's slope out of what is stored where the mate does not read it: only a Tangent
     /// does. A release from before cones could touch a face still reads the others then.
     pub(super) fn store_what_it_reads(&mut self) {

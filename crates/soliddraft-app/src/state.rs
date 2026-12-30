@@ -217,7 +217,7 @@ pub enum AppAction {
     ShowAbout,
     /// Opens the Recover documents window.
     ShowRecovery,
-    /// Opens the document in a recovery copy, in place of the open one of its kind.
+    /// Opens the document in a recovery copy in a tab of its own.
     RestoreRecovery(PathBuf),
     /// Deletes a recovery copy the user does not want.
     DiscardRecovery(PathBuf),
@@ -233,8 +233,10 @@ pub enum AppAction {
     UpdateByItself(crate::behind::Shown),
     /// Writes the files Update left alone, as they were changed since they were written.
     WriteOver(crate::behind::Shown),
-    /// Shows the tab of this open copy of a part.
-    ShowPart(soliddraft_document::DocumentId),
+    /// Shows the tab of this open document.
+    ShowTab(soliddraft_document::DocumentId),
+    /// Closes the tab of this open document, after a question when that would lose something.
+    CloseTab(soliddraft_document::DocumentId),
     /// Opens a new part in a tab of its own.
     NewPartTab,
     /// Shows the part that was read while an open form held work, now that it may take its place.
@@ -244,8 +246,8 @@ pub enum AppAction {
     /// Makes this part, or this open copy of one, the active one without leaving what the window
     /// shows.
     BringPartForward(soliddraft_document::DocumentId),
-    /// Saves this open copy of a part.
-    SavePart(soliddraft_document::DocumentId),
+    /// Saves this open document, which is taken in hand for it.
+    SaveTab(soliddraft_document::DocumentId),
     /// Opens the sub-assembly that holds a changed part, for its own update.
     OpenSubassembly(crate::behind::Shown, soliddraft_assembly::OccurrencePath),
     /// Undoes the update a banner tells of.
@@ -1690,7 +1692,7 @@ pub struct OpenPart {
     pub unsaved: bool,
     /// What failed in it, as [`AppState::failed_feature`] says it.
     pub failed: Option<String>,
-    changed: (u64, u64),
+    pub(crate) changed: (u64, u64),
     pub(crate) filed_at: u64,
 }
 
@@ -1821,8 +1823,6 @@ pub struct AppState {
     pub drawing: crate::drawing::DrawingState,
     /// The open assembly and whether it is the active document.
     pub assembly: crate::assembly::AssemblyState,
-    /// A document a tool requested, consumed before the dock sets the active flags.
-    pub(crate) tool_document: Option<crate::app::Tab>,
     /// Previews of candidate configuration tables.
     pub grid: crate::grid::preview::GridState,
     /// The Values pane's drafts and refusals.
@@ -1836,8 +1836,8 @@ pub struct AppState {
     /// Where pinned revisions of referenced documents come from. Cache-only for now: the
     /// revisions this session opened or saved.
     pub revisions: Arc<dyn soliddraft_document::RevisionStore>,
-    /// The parts open in the other part tabs.
-    pub parked: Vec<OpenPart>,
+    /// Every other open document, and the order of the tabs.
+    pub tabs: crate::tabs::Tabs,
     /// The commands run lately and the pinned ones, for the command search.
     pub commands: crate::commands::History,
     /// The create commands pinned to the tool strip from the Create menu.
@@ -2100,11 +2100,10 @@ impl AppState {
             values: Default::default(),
             part_number: None,
             assembly: Default::default(),
-            tool_document: None,
             layout: crate::panels::Layout::load(),
             command_line: crate::command_line::CommandLine::load(),
             revisions: Arc::new(soliddraft_document::CacheOnlyStore::new()),
-            parked: Vec::new(),
+            tabs: Default::default(),
             commands: crate::settings::command_history(),
             create_pins: crate::settings::create_pins(),
             navigation: crate::settings::navigation(crate::settings::install_kind()),
@@ -2361,7 +2360,7 @@ impl AppState {
     /// their files. A file open in two tabs is one part, as the tab changed last has it. A copy
     /// without edits whose file was changed outside the app leaves its place to the file.
     pub fn open_parts(&self) -> Vec<OpenPart> {
-        let copies = std::iter::once(self.open_part()).chain(self.parked.iter().cloned());
+        let copies = std::iter::once(self.open_part()).chain(self.tabs.open_parts().cloned());
         let mut parts: Vec<OpenPart> = copies.filter(|part| !self.behind.file_is_newer(part)).collect();
         parts.sort_by_key(|part| std::cmp::Reverse(part.changed));
         let mut seen: Vec<OpenPart> = Vec::with_capacity(parts.len());

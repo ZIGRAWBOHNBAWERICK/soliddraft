@@ -108,7 +108,7 @@ fn open(app: &mut ribbon::App, path: &Path) {
     app.run_steps(3);
     ribbon::until(app, "the file to open", |app| {
         let assembly = &app.state().state.assembly;
-        assembly.opening.is_none()
+        assembly.opening.is_empty()
             && assembly.session.as_ref().is_some_and(|s| !s.doc.is_loading() && s.doc.path() == own)
     });
     app.run_steps(4);
@@ -194,33 +194,20 @@ fn an_assembly_opens_unsaved_is_worked_on_and_gets_its_files_at_the_first_save()
     assert_eq!(doc(&app), None);
     assert!(!says(&app, NOTICE), "a file is told about once");
 
-    // It has never been saved, so another file takes its place only once that is answered, and so
-    // does closing the window.
-    let shut = |app: &mut ribbon::App| {
-        let input = app.input_mut();
-        input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().events.push(egui::ViewportEvent::Close);
-        app.run_steps(4);
-    };
-    let ask = |app: &mut ribbon::App| {
-        app.state_mut().state.push(AppAction::Open(Some(out.clone())));
-        app.run_steps(4);
-    };
-    for close in [&ask as &dyn Fn(&mut ribbon::App), &shut] {
-        close(&mut app);
-        assert!(says(&app, "It has not been saved yet"));
-        press(&mut app, "Cancel");
-        let assembly = &app.state().state.assembly;
-        assert!(assembly.opening.is_none() && assembly.session.is_some());
-        assert_eq!(doc(&app), None);
-    }
+    // It has never been saved, so closing the window asks.
+    let window = app.input_mut().viewports.get_mut(&egui::ViewportId::ROOT).unwrap();
+    window.events.push(egui::ViewportEvent::Close);
+    app.run_steps(4);
+    assert!(says(&app, "It has not been saved yet"));
+    case.frame(&mut app, "asked");
+    press(&mut app, "Cancel");
+    assert_eq!(doc(&app), None);
+    drop(app);
+
     // A file that went missing is told about.
     std::fs::remove_file(dir.join("mine/stack.parts/Disc.dwprt")).unwrap();
-    ask(&mut app);
-    case.frame(&mut app, "asked");
-    press(&mut app, "Discard");
-    ribbon::until(&mut app, "the saved one", |app| {
-        app.state().state.assembly.session.as_ref().is_some_and(|s| !s.doc.is_loading() && s.doc.path().is_some())
-    });
+    let mut app = ribbon::app(ribbon::blank());
+    open(&mut app, &out);
     ribbon::until(&mut app, "the notice", |app| says(app, "was not found"));
     case.frame(&mut app, "missing");
 }

@@ -24,6 +24,13 @@ pub struct Blender {
     pub(crate) answer: Option<ToolOutput>,
 }
 
+impl Blender {
+    /// Whether an export is under way.
+    pub(crate) fn runs(&self) -> bool {
+        self.job.is_some()
+    }
+}
+
 struct Job {
     asked: AskedBy,
     path: PathBuf,

@@ -197,7 +197,9 @@ solve with the bounded solver and report bounded proofs.
 The Mate Controller drives chosen mates through named positions
 (`crates/soliddraft-assembly/src/mates/controller.rs`). It drives Distance and Angle mates,
 a Width by dimension or percentage, a Profile Center's distance, and a Slot's or a Path's
-distance or percentage. A mate driven by values is refused: drive the value instead.
+distance or percentage. A mate driven by values is refused: drive the value instead. A distance
+counts from the side its mate is on, here and on the timeline, so one less than zero is that far on
+the other side.
 
 `assembly_mate_controller` takes an `action`:
 
@@ -518,8 +520,11 @@ These are kinematic relations. They do not model teeth, thread contact, collisio
 - **Alignment** is the vector relation between the two outward normals: `aligned` when they
   agree, `opposed` when they oppose. The window may call one of them flipped. The saved word
   is always one of these two.
-- **Distance** is signed, measured from `a`'s plane toward `b`'s along `a`'s outward normal.
-  These are supporting planes: the faces need not overlap, so this is not the minimum
+- **Distance** is measured from `a`'s plane toward `b`'s along `a`'s outward normal, or against
+  the normal with `flipped`, which is written only when it is set. The number itself is not
+  negative: a negative one that is typed or sent is kept as the same distance with `flipped`
+  turned over. A value of the assembly or a Mate Controller position can still take it through
+  zero. Between points and between axes there is no side to flip. These are supporting planes: the faces need not overlap, so this is not the minimum
   distance between two trimmed faces unless their projections overlap.
 - **Coincident** puts `b`'s plane on `a`'s, with the normals as `alignment` says. It removes
   the two turns and the one translation a zero distance removes; it does not line up origins,
@@ -528,7 +533,7 @@ These are kinematic relations. They do not model teeth, thread contact, collisio
   `invalid`. The solver takes it as a distance of zero. A distance of zero stays a distance:
   nothing rewrites one family as the other.
 - **Parallel** keeps `b`'s plane parallel to `a`'s, the normals as `alignment` says. It stores
-  no distance. Its measurement is the signed gap, as a Distance's is.
+  no distance. Its measurement is the signed gap along `a`'s normal, as a Distance's is.
 - **Perpendicular** keeps the two normals at right angles. It has no alignment, because the
   normals are at right angles either way.
 - **Width** names the groove's two faces, on one part, and the tab's two, on another. The four
@@ -583,11 +588,11 @@ These are kinematic relations. They do not model teeth, thread contact, collisio
   written as an exact rational. Editing the ratio or `reverse` takes it again where the parts
   are then. The two directions may lie on different world axes.
 - **Limit Distance** reads its ends as a Distance does: a plane, and a plane, an axis or a
-  point. The signed distance from `a`'s plane may be anywhere from `min` to `max`, literal
-  lengths with `min` no more than `max`. Planes are kept parallel as `alignment` says.
+  point. The distance from `a`'s plane may be anywhere from `min` to `max`, literal
+  lengths with `min` no more than `max`, on the side `flipped` says. Planes are kept parallel as `alignment` says.
 - **Profile Center** reads two profiles of one kind: two circles, or two polygons with as many
   sides. `b`'s centre goes on the line through `a`'s along `a`'s plane normal, and `b`'s plane
-  `distance` from `a`'s, signed along `a`'s outward normal, the normals as `alignment` says.
+  `distance` from `a`'s along `a`'s outward normal, or the other way with `flipped`, the normals as `alignment` says.
   A polygon's edges line up with the other's: the solve takes the quarter turn about the
   normal nearest the authored one that does. Two circles keep their spin unless
   `lock_rotation` holds `b`'s turn in `a`'s frame, as a Concentric's does. The `distance` is
@@ -827,7 +832,7 @@ a time. `require_fully_constrained` refuses a result with any freedom left.
 | `assembly_mate_slot` | Puts `pin` in `slot`: `free`, `center`, `distance` or `percent`, with `flipped` and `lock_rotation` |
 | `assembly_mate_path` | Keeps `point` on the outline of the planar face `path` |
 | `assembly_mate_cam` | Keeps `follower` touching the profile of `cam`, the cam's flat end face |
-| `assembly_edit_mate` | Changes a literal distance, an alignment, `align_axes`, a width's or slot's `percent` or `flipped`, a hinge's `plane_alignment`, a `lock_rotation`, a limit's `min` or `max`, or a coupler's `ratio` or `reverse` |
+| `assembly_edit_mate` | Changes a literal distance, an alignment, `align_axes`, a width's or slot's `percent`, `flipped`, a hinge's `plane_alignment`, a `lock_rotation`, a limit's `min` or `max`, or a coupler's `ratio` or `reverse` |
 | `assembly_delete_mate` | Removes a mate; components stay where they are |
 | `assembly_set_value` | Adds or changes a value |
 | `assembly_rename_value` | Renames a value |
@@ -899,7 +904,15 @@ nothing. The alignment starts as the one that turns the part least, and as faces
 neither turns it less; Symmetric compares with the mirror image, and a Tangent to a reference plane
 keeps the part on its side. Flip is there where the mate reads which way both picks point, so not
 for a corner, nor for a line in a plane. A Distance starts at what it is now, unless one was typed.
-OK and Clear put the settings back, so none reaches the next mate.
+A distance from a flat face has a side: its Flip puts the part on the other one, and turning the part
+over is called Turn over there. OK and Clear put the settings back, so none reaches the next mate. After OK the form stays open with
+nothing picked, and pressing **Mate** then leaves it open.
+
+Each mate's row in the tree says its value. A double-click on the row, or **Edit mate** on its
+right-click menu, opens the form on that mate (`mates/edit.rs`) with the keyboard in its value. What
+is typed shows on the parts as a new mate does, through `edit_mates` in place of the command that
+adds one. OK keeps it as one undo step and closes the form. The mate keeps its type and its faces.
+What is typed over a distance that a value drives takes that value's place.
 
 Until OK the assembly is as it was. `AssemblyDocument::placed_local`, `placed_world`,
 `placed_bounds` and `accepted_worlds` give the accepted placements whatever the view shows: a mate

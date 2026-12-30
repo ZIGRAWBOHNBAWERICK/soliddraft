@@ -39,7 +39,6 @@ soliddraft-assistant.workspace = true
 egui.workspace = true
 eframe.workspace = true
 egui-wgpu.workspace = true
-egui_dock.workspace = true
 wgpu.workspace = true
 glam.workspace = true
 half = "2.7.1"

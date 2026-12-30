@@ -63,12 +63,12 @@ fn d1_top_bar_single_file_menu_tabs_and_utilities() {
         app.run_steps(4);
 
         // Document tabs + `+` button: open a second Part tab, switch back, then close it.
-        assert_eq!(app.state().open_parts.total(), 1);
+        assert_eq!(app.state().state.tabs.parts().count() + 1, 1);
         app.get_by_label("New tab").click();
         app.run_steps(6);
         app.get_by_label("New part (.dwprt)").click();
         app.run_steps(8);
-        assert_eq!(app.state().open_parts.total(), 2);
+        assert_eq!(app.state().state.tabs.parts().count() + 1, 2);
         assert_eq!(app.state().state.doc.name, "Part2");
         assert!(app.state().state.doc.features.is_empty());
 
@@ -81,7 +81,7 @@ fn d1_top_bar_single_file_menu_tabs_and_utilities() {
         // Close Part2.dwprt via its tab X.
         app.get_by_label("Close Part2.dwprt").click();
         app.run_steps(6);
-        assert_eq!(app.state().open_parts.total(), 1);
+        assert_eq!(app.state().state.tabs.parts().count() + 1, 1);
     });
 }
 
@@ -295,17 +295,13 @@ fn d1_build_edit_save_reopen_and_feature_on_top_round_trip() {
         let expected = 72_000.0 + std::f64::consts::PI * 100.0 * 10.0;
         assert!((v2 - expected).abs() < 1e-3, "volume after boss on top: {v2} vs {expected}");
 
-        // 6. Open the saved file again: it takes a new tab and the part with the boss stays
-        // open beside it.
-        let tabs = app.state().open_parts.total();
+        // 6. Open the saved file again: it goes to its tab, which keeps the boss that is not saved.
+        let tabs = app.state().state.tabs.parts().count() + 1;
         app.state_mut().state.push(AppAction::Open(Some(path.clone())));
         app.run_steps(10);
         ribbon::until(app, "part in the new tab settles", |app| !app.state().state.doc.proof_pending());
-        assert_eq!(app.state().open_parts.total(), tabs + 1, "the file opened in a new tab");
-        assert_eq!(app.state().state.doc.features.len(), 1, "the new tab shows the saved part");
-        let others = app.state().open_parts.before.iter().chain(&app.state().open_parts.after);
-        let parked = others.filter(|part| part.doc.path.is_some()).last().expect("the earlier part is parked");
-        assert_eq!(parked.doc.features.len(), 2, "the part with the boss kept its unsaved feature");
-        assert!(parked.doc.dirty);
+        assert_eq!(app.state().state.tabs.parts().count() + 1, tabs, "the file has one tab");
+        assert_eq!(app.state().state.doc.features.len(), 2, "the tab kept its unsaved feature");
+        assert!(app.state().state.doc.dirty);
     });
 }

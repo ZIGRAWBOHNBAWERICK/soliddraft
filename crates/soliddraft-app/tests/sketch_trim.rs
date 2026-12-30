@@ -450,6 +450,9 @@ fn live_trim_undo_works_in_a_reopened_part_without_document_history() {
     app.run_steps(6);
     app.state_mut().state.push(AppAction::SaveAs(Some(path.clone())));
     app.run_steps(6);
+    let tab = soliddraft_app::tabs::list(&app.state().state)[0].id;
+    app.state_mut().state.push(AppAction::CloseTab(tab));
+    app.run_steps(6);
     app.state_mut().state.push(AppAction::Open(Some(path)));
     app.run_steps(10);
     assert!(!app.state().state.doc.can_undo(), "reopening clears document history");

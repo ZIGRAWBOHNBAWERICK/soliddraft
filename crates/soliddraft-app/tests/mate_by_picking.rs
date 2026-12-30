@@ -443,3 +443,67 @@ fn a_pair_that_cannot_hold_is_said_before_ok() {
     assert_eq!(b.accepted(), kept);
     assert_eq!(b.mate().error.as_deref(), Some(said.as_str()));
 }
+
+/// Two flat faces that look the same way, the second 42 mm below the first: the distance is 42 and
+/// not -42, choosing it moves nothing, and Flip takes the part to the other side. The mate is then
+/// changed where the tree lists it.
+#[test]
+fn a_distance_is_never_negative_and_flips_to_the_other_side() {
+    let mut b = bench("mate-by-picking-distance", vec2(1440.0, 900.0), theme::Mode::Light);
+    let start = b.accepted();
+    b.button("Mate");
+    b.pick([-15.0, -12.0, 50.0]);
+    b.pick([75.0, -12.0, 8.0]);
+    let list = b.app.get_by_value("Coincident").rect().center();
+    b.press(list);
+    b.button("Distance");
+    assert_eq!((b.mate().distance.as_str(), b.mate().flipped), ("42 mm", true));
+    assert_eq!(b.shown(COVER), [90.0, 0.0, 0.0], "a distance starts as it is");
+    b.frame("1-as-it-is");
+    b.app.event(egui::Event::Text("20".into()));
+    b.app.run_steps(6);
+    assert_eq!(b.shown(COVER)[2], 22.0, "its top is 20 mm below the block's");
+    b.button("Flip");
+    assert_eq!(b.shown(COVER)[2], 62.0, "and now 20 mm above it");
+    b.frame("2-flipped");
+    b.button("OK");
+    assert_eq!((b.accepted().1, b.accepted().2), (start.1 + 1, start.2 + 1));
+
+    // Mate pressed for the next one finds the tool open and empty, and leaves it so.
+    b.button("Mate");
+    assert!(b.mate().open && b.kinds().is_empty());
+    b.button("Cancel");
+    assert!(!b.mate().open);
+
+    let row = b.app.get_by_role_and_label(egui::accesskit::Role::Button, "Distance1").rect().center();
+    // Long enough after Cancel that the two clicks are no triple.
+    b.app.run_steps(40);
+    ribbon::double_click_at(&mut b.app, row);
+    b.app.run_steps(6);
+    assert_eq!((b.mate().open, b.mate().distance.as_str(), b.mate().flipped), (true, "20 mm", false));
+    assert!(b.app.get_by_label("Mate value").is_focused(), "its value is typed at once");
+    // A negative distance is the same distance on the other side.
+    b.app.event(egui::Event::Text("-5".into()));
+    b.app.run_steps(6);
+    assert_eq!(b.shown(COVER)[2], 37.0);
+    b.frame("3-edited-in-the-tree");
+    b.app.key_press(Key::Enter);
+    b.app.run_steps(8);
+    assert!(!b.mate().open);
+    let s = b.session();
+    let Mate::Distance { distance, flipped, .. } = s.doc.assembly().known_mates().next().unwrap() else {
+        panic!("one distance mate")
+    };
+    assert_eq!((distance.text(), *flipped), ("5 mm", true));
+    assert_eq!((b.accepted().1, b.accepted().2), (start.1 + 1, start.2 + 2));
+    // Opened and closed without a change it leaves no step to undo.
+    ribbon::double_click_at(&mut b.app, row);
+    b.app.run_steps(6);
+    b.app.key_press(Key::Enter);
+    b.app.run_steps(8);
+    assert!(!b.mate().open);
+    assert_eq!(b.accepted().2, start.2 + 2);
+    b.app.state_mut().state.push(AppAction::Undo);
+    b.app.run_steps(12);
+    assert_eq!((b.shown(COVER)[2], b.accepted().1), (62.0, start.1 + 1), "one undo takes back one edit");
+}

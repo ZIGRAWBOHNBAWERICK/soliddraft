@@ -332,6 +332,8 @@ fn pick_drive_update_and_refuse_in_the_window() {
     button(&mut h, "Distance");
     type_into(&mut h, "Mate name", "Z");
     type_into(&mut h, "Mate distance", "5 mm");
+    // B's underside is below A's top, and stays on that side until it is flipped.
+    button(&mut h, "Flip");
     button(&mut h, "Add mate");
     settle(&mut h);
     assert!(h.state().state.assembly.mate.error.is_none(), "{:?}", h.state().state.assembly.mate.error);

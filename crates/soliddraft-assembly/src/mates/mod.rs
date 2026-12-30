@@ -53,7 +53,7 @@ use crate::placement::Placement;
 
 pub use command::{MateEdit, PathOptions, PlaneMeasurement, ProofIdentity, SlotInput, WidthInput};
 pub use controller::{ControllerPosition, controller_values};
-pub use fit::{PairMate, PickKind, Reference, flips, mates_for, nearest_alignment};
+pub use fit::{PairMate, PickKind, Reference, flips, mates_for, nearest_alignment, sided};
 pub use motion::BoundedProof;
 pub use pull::{Aim, Freedom, Pull, Pulls};
 pub use reach::Reach;
@@ -402,6 +402,9 @@ pub enum MateValue {
     Distance {
         /// The distance.
         distance: Expression,
+        /// Measured to the other side, or from the other end.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flipped: bool,
     },
     /// A Limit Distance mate's ends.
     LimitDistance {
@@ -409,6 +412,9 @@ pub enum MateValue {
         min: Expression,
         /// The greatest distance.
         max: Expression,
+        /// Measured to the other side.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flipped: bool,
     },
     /// An Angle mate's angle.
     Angle {
@@ -432,6 +438,9 @@ pub enum MateValue {
     Percent {
         /// The percentage.
         percent: f64,
+        /// Measured from the other end.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flipped: bool,
     },
 }
 
@@ -439,8 +448,8 @@ impl MateValue {
     /// The expressions it holds, which read values by name.
     pub(crate) fn expressions_mut(&mut self) -> Vec<&mut Expression> {
         match self {
-            MateValue::Distance { distance } => vec![distance],
-            MateValue::LimitDistance { min, max } => vec![min, max],
+            MateValue::Distance { distance, .. } => vec![distance],
+            MateValue::LimitDistance { min, max, .. } => vec![min, max],
             _ => Vec::new(),
         }
     }
@@ -591,8 +600,8 @@ pub enum Mate {
         /// Whether the component's axes match the assembly's as well.
         align_axes: bool,
     },
-    /// The signed distance from `a`'s plane to `b`'s, along `a`'s outward normal. It fixes
-    /// the normals' relation and one translation; the faces need not overlap.
+    /// The distance from `a`'s plane to `b`'s, along `a`'s outward normal or, `flipped`, against
+    /// it. It fixes the normals' relation and one translation; the faces need not overlap.
     Distance {
         /// The mate's id.
         id: MateId,
@@ -606,6 +615,9 @@ pub enum Mate {
         alignment: Alignment,
         /// The distance. An expression that reads values is driven by them.
         distance: Expression,
+        /// Measured to the other side of `a`'s plane, so that a distance is never negative by itself.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flipped: bool,
         /// The ends are the round edge or wall itself, not its centre line. Assemblies saved
         /// before this was asked have it absent and keep their answer.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -828,6 +840,9 @@ pub enum Mate {
         min: Expression,
         /// The greatest distance.
         max: Expression,
+        /// Measured to the other side of `a`'s plane, so that a distance is never negative by itself.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flipped: bool,
         /// The ends are the round edge or wall itself, not its centre line. Assemblies saved
         /// before this was asked have it absent and keep their answer.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -847,8 +862,11 @@ pub enum Mate {
         b: FaceEndpoint,
         /// How their planes' outward normals relate.
         alignment: Alignment,
-        /// The signed distance from `a`'s plane to `b`'s, along `a`'s outward normal.
+        /// The distance from `a`'s plane to `b`'s, along `a`'s outward normal.
         distance: Expression,
+        /// Measured to the other side of `a`'s plane, so that a distance is never negative by itself.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        flipped: bool,
         /// For circles, `b`'s turn in `a`'s frame as a quarter-turn matrix by rows. Absent
         /// leaves the spin free.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1013,14 +1031,16 @@ impl Mate {
             }
             Mate::Hinge { angle_limits, .. } => Some(MateValue::Hinge { angle_limits: *angle_limits }),
             Mate::LimitDistance { min, max, .. } => {
-                Some(MateValue::LimitDistance { min: min.clone(), max: max.clone() })
+                Some(MateValue::LimitDistance { min: min.clone(), max: max.clone(), flipped: self.flipped() })
             }
             Mate::Width { constraint: WidthConstraint::Percent { percent, .. }, .. }
             | Mate::Slot { constraint: SlotConstraint::Percent { percent, .. }, .. }
             | Mate::Path { constraint: SlotConstraint::Percent { percent, .. }, .. } => {
-                Some(MateValue::Percent { percent: *percent })
+                Some(MateValue::Percent { percent: *percent, flipped: self.flipped() })
             }
-            _ => self.expression().map(|distance| MateValue::Distance { distance: distance.clone() }),
+            _ => self
+                .expression()
+                .map(|distance| MateValue::Distance { distance: distance.clone(), flipped: self.flipped() }),
         }
     }
 
@@ -1033,18 +1053,22 @@ impl Mate {
                 MateValue::LimitAngle { min_degrees: low, max_degrees: high },
             ) => (*min_degrees, *max_degrees) = (*low, *high),
             (Mate::Hinge { angle_limits, .. }, MateValue::Hinge { angle_limits: to }) => *angle_limits = *to,
-            (Mate::LimitDistance { min, max, .. }, MateValue::LimitDistance { min: low, max: high }) => {
-                (*min, *max) = (low.clone(), high.clone())
-            }
             (
-                Mate::Width { constraint: WidthConstraint::Percent { percent, .. }, .. }
-                | Mate::Slot { constraint: SlotConstraint::Percent { percent, .. }, .. }
-                | Mate::Path { constraint: SlotConstraint::Percent { percent, .. }, .. },
-                MateValue::Percent { percent: to },
-            ) => *percent = *to,
-            (mate, MateValue::Distance { distance: to }) => {
+                Mate::LimitDistance { min, max, flipped, .. },
+                MateValue::LimitDistance { min: low, max: high, flipped: side },
+            ) => (*min, *max, *flipped) = (low.clone(), high.clone(), *side),
+            (
+                Mate::Width { constraint: WidthConstraint::Percent { percent, flipped }, .. }
+                | Mate::Slot { constraint: SlotConstraint::Percent { percent, flipped }, .. }
+                | Mate::Path { constraint: SlotConstraint::Percent { percent, flipped }, .. },
+                MateValue::Percent { percent: to, flipped: side },
+            ) => (*percent, *flipped) = (*to, *side),
+            (mate, MateValue::Distance { distance: to, flipped: side }) => {
                 if let Some(distance) = mate.expression_mut() {
                     *distance = to.clone();
+                    if let Some(flipped) = mate.flipped_mut() {
+                        *flipped = *side;
+                    }
                 }
             }
             _ => {}
@@ -1086,6 +1110,51 @@ impl Mate {
             | Mate::ProfileCenter { distance, .. }
             | Mate::Slot { constraint: SlotConstraint::Distance { distance, .. }, .. }
             | Mate::Path { constraint: SlotConstraint::Distance { distance, .. }, .. } => Some(distance),
+            _ => None,
+        }
+    }
+
+    /// Whether its distance is measured to the other side of the first plane, or from the other
+    /// face or end.
+    pub fn flipped(&self) -> bool {
+        match self {
+            Mate::Distance { flipped, .. }
+            | Mate::LimitDistance { flipped, .. }
+            | Mate::ProfileCenter { flipped, .. }
+            | Mate::Width {
+                constraint: WidthConstraint::Dimension { flipped, .. } | WidthConstraint::Percent { flipped, .. },
+                ..
+            }
+            | Mate::Slot {
+                constraint: SlotConstraint::Distance { flipped, .. } | SlotConstraint::Percent { flipped, .. },
+                ..
+            }
+            | Mate::Path {
+                constraint: SlotConstraint::Distance { flipped, .. } | SlotConstraint::Percent { flipped, .. },
+                ..
+            } => *flipped,
+            _ => false,
+        }
+    }
+
+    /// The side its distance is measured to, to change it.
+    pub(crate) fn flipped_mut(&mut self) -> Option<&mut bool> {
+        match self {
+            Mate::Distance { flipped, .. }
+            | Mate::LimitDistance { flipped, .. }
+            | Mate::ProfileCenter { flipped, .. }
+            | Mate::Width {
+                constraint: WidthConstraint::Dimension { flipped, .. } | WidthConstraint::Percent { flipped, .. },
+                ..
+            }
+            | Mate::Slot {
+                constraint: SlotConstraint::Distance { flipped, .. } | SlotConstraint::Percent { flipped, .. },
+                ..
+            }
+            | Mate::Path {
+                constraint: SlotConstraint::Distance { flipped, .. } | SlotConstraint::Percent { flipped, .. },
+                ..
+            } => Some(flipped),
             _ => None,
         }
     }

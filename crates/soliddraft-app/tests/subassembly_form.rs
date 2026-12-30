@@ -312,7 +312,7 @@ fn a_pending_form_does_not_follow_a_different_assembly() {
                 let mut doc = soliddraft_assembly::AssemblyDocument::open(&b, Default::default()).unwrap();
                 doc.finish_loading();
                 let scene = soliddraft_assembly::Scene::new(&mut doc);
-                soliddraft_app::assembly::replace(&mut r.state, doc, scene);
+                soliddraft_app::assembly::show_opened(&mut r.state, doc, scene);
             }
         }
         let before = r.assembly()["accepted_state"].clone();

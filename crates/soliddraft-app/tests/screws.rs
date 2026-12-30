@@ -72,8 +72,7 @@ fn plate_on_block(state: &mut AppState, folder: &Path) {
 }
 
 fn undo(state: &mut AppState) {
-    let mut dock = egui_dock::DockState::new(vec![soliddraft_app::app::Tab::Viewport]);
-    soliddraft_app::assembly::apply(state, &mut dock, AssemblyAction::Undo);
+    soliddraft_app::assembly::apply(state, AssemblyAction::Undo);
 }
 
 /// Every mate holds.
@@ -237,8 +236,7 @@ fn a_turned_flange_takes_socket_heads_washers_and_nuts() {
     let (cap, flange) = (folder.join("cap.dwprt"), folder.join("flange.dwprt"));
     part(&mut state, &cap, &ring("Cap", bored));
     part(&mut state, &flange, &ring("Flange", plain));
-    let mut dock = egui_dock::DockState::new(vec![soliddraft_app::app::Tab::Viewport]);
-    soliddraft_app::assembly::apply(&mut state, &mut dock, AssemblyAction::New);
+    soliddraft_app::assembly::apply(&mut state, AssemblyAction::New);
     state.assembly.active = true;
     tool(&mut state, "assembly_save", json!({ "path": folder.join("flange.dwasm") }));
     let (turn, half) = (glam::DQuat::from_axis_angle(DVec3::new(1.0, 2.0, 0.5).normalize(), 0.7), DVec3::Z * 16.0);
@@ -278,8 +276,7 @@ fn slab(state: &mut AppState, folder: &Path, name: &str, [across, deep, thick]: 
 
 /// A new assembly of those slabs, each moved, and their paths in it.
 fn stack(state: &mut AppState, folder: &Path, slabs: &[(&str, [f64; 3])]) -> Vec<String> {
-    let mut dock = egui_dock::DockState::new(vec![soliddraft_app::app::Tab::Viewport]);
-    soliddraft_app::assembly::apply(state, &mut dock, AssemblyAction::New);
+    soliddraft_app::assembly::apply(state, AssemblyAction::New);
     state.assembly.active = true;
     let file = (0..).map(|i| folder.join(format!("stack{i}.dwasm"))).find(|f| !f.exists()).unwrap();
     tool(state, "assembly_save", json!({ "path": file }));
@@ -442,9 +439,8 @@ fn a_screw_has_room_from_its_head_to_its_tip() {
 
     // In the panel each kind of screw is a row of its own, and it follows what is shown.
     let click = |st: &mut AppState, path: &str| {
-        let mut dock = egui_dock::DockState::new(vec![soliddraft_app::app::Tab::Viewport]);
         for action in [ScrewAction::Close, ScrewAction::Open] {
-            soliddraft_app::assembly::apply(st, &mut dock, AssemblyAction::Screws(action));
+            soliddraft_app::assembly::apply(st, AssemblyAction::Screws(action));
         }
         let wall = EndpointSelector { path: path.parse().unwrap(), face: FaceSelector::Label(WALL.into()) };
         panel::pick(st, &[wall], -DVec3::Z);

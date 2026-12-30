@@ -129,8 +129,7 @@ fn collision_and_dynamic_clearance_application_loops() {
         assert_eq!(result["motion"]["tier"], "certified_mesh");
         assert_eq!(result["motion"]["stopped"], true);
         assert!(result["motion"]["error"].is_null(), "{result}");
-        let mut dock = egui_dock::DockState::new(vec![soliddraft_app::app::Tab::Assembly]);
-        soliddraft_app::assembly::frame(&mut state, &mut dock, &egui::Context::default());
+        soliddraft_app::assembly::frame(&mut state, &egui::Context::default());
         let session = state.assembly.session.as_ref().unwrap();
         assert_eq!(session.scene.lock().unwrap().lit().len(), 2, "both nearest faces must be highlighted");
         assert_eq!(session.doc.assembly(), &before);

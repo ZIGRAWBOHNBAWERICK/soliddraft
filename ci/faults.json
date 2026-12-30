@@ -1155,7 +1155,7 @@
       "breaks": "A chamfer with two different distances is cut with the first distance on both faces.",
       "changes": [
         {
-          "file": "crates/soliddraft-model/src/evaluate.rs",
+          "file": "crates/soliddraft-model/src/document.rs",
           "find": "b.size, b.other_distance)",
           "put": "b.size, if FAULT { None } else { b.other_distance })"
         }

@@ -9,6 +9,11 @@ repository.workspace = true
 publish.workspace = true
 autotests = false
 
+[features]
+# Test builds only: no program built with it works in the person's own folders
+# (`user_folders`). Turned on as a dev-dependency, never for a release.
+test-folders = []
+
 [dependencies]
 blake3 = { version = "1.8.2", default-features = false, features = ["std"] }
 serde.workspace = true

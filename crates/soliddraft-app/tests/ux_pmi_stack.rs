@@ -175,9 +175,16 @@ fn the_stack_and_the_selected_face_follow_an_edit_built_in_the_background() {
         json!({"kind": "distance", "name": "Boss height", "from_faces": [f.a], "to_faces": [f.boss_top],
                "tolerance": "\u{b1}0.1", "design_size": "15", "replaces": "Boss height"}),
     );
+    // Stated as measured, so it is what the stack follows the edit by.
+    tool(
+        &mut app,
+        "pmi_add",
+        json!({"kind": "distance", "name": "Boss rise", "from_faces": [f.a], "to_faces": [f.boss_top],
+               "tolerance": "\u{b1}0.1"}),
+    );
     settle(&mut app);
     click_named(&mut app, "Add Slot height");
-    click_named(&mut app, "Subtract Boss height");
+    click_named(&mut app, "Subtract Boss rise");
     assert!(says(&app, "Total: 3 (2.8 to 3.2) mm"), "{:?}", texts(&app));
     let datum = face_named(&app, &f.a);
     app.state_mut().state.push(AppAction::Select(Some(Selection::Face(datum))));
@@ -190,7 +197,7 @@ fn the_stack_and_the_selected_face_follow_an_edit_built_in_the_background() {
     app.run_steps(3);
     settle(&mut app);
     assert_eq!(app.state().state.doc.selection, Some(Selection::Face(datum)), "datum A's face is still selected");
-    assert!(says(&app, "Boss height: -17 (-17.1 to -16.9) mm"), "{:?}", texts(&app));
+    assert!(says(&app, "Boss rise: -17 (-17.1 to -16.9) mm"), "{:?}", texts(&app));
     assert!(says(&app, "Total: 1 (0.8 to 1.2) mm"), "{:?}", texts(&app));
     assert!(!says(&app, "Boss height, Distance: In tolerance, 15 in 14.9 to 15.1 mm"), "{:?}", texts(&app));
     let datum = face_named(&app, &f.a);

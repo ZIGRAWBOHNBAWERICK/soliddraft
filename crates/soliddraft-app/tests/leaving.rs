@@ -305,7 +305,7 @@ fn every_copy_a_crash_left_can_be_restored() {
         ids.push((part.model().id(), drawing.id));
         let mut session = Recovery::start(&root, policy).unwrap();
         for after in [0, 2] {
-            session.tick(&[(&part, None)], Some(&drawing), "test", now + std::time::Duration::from_secs(after));
+            session.tick(&[(&part, None)], None, Some(&drawing), "test", now + std::time::Duration::from_secs(after));
         }
         session.flush();
         drop(session);

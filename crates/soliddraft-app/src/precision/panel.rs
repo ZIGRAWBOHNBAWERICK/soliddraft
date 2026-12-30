@@ -85,7 +85,7 @@ fn progress(ui: &mut egui::Ui, run: &Run, done: usize) {
     let name = run.pieces.get(done).map_or("", |(name, ..)| name.as_str());
     if total > 1 {
         ui.label(format!("Measuring {name}, part {} of {total}", (done + 1).min(total)));
-        ui.add(egui::ProgressBar::new(done as f32 / total as f32).desired_height(8.0).fill(theme::accent()));
+        crate::look::progress(ui, egui::ProgressBar::new(done as f32 / total as f32).desired_height(8.0));
     } else {
         ui.horizontal(|ui| {
             ui.spinner();

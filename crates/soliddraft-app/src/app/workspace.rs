@@ -570,38 +570,52 @@ impl SolidDraftApp {
         }
     }
 
-    /// Opens the document in a recovery copy: a part in a tab of its own, a drawing in place of
-    /// the open one.
+    /// Opens the document in a recovery copy: a part in a tab of its own, an assembly or a drawing
+    /// in place of the open one.
     pub(super) fn restore(&mut self, file: &std::path::Path) {
         use soliddraft_document::DocKind;
         enum Opened {
             Part(Box<Document>),
+            Assembly(Box<crate::assembly::AssemblySession>),
             Drawing(Box<crate::drawing::document::DrawingDoc>),
         }
-        // Restoring takes the copy off the offered list, so an unsaved drawing it would replace
-        // is asked about before that.
-        let drawing = self.state.recovery.as_ref().is_some_and(|recovery| {
-            recovery.offers.iter().any(|copy| copy.file == file && copy.record.kind == DocKind::Drawing)
-        });
-        if drawing {
-            use crate::top_bar::{After, CloseTarget, ask_before_closing};
-            let again = After::Run(Box::new(AppAction::RestoreRecovery(file.to_owned())));
-            if ask_before_closing(&mut self.state, CloseTarget::Drawing, again) {
-                return;
-            }
+        use crate::top_bar::{After, CloseTarget, ask_before_closing};
+        // One assembly and one drawing are open at a time. Restoring takes the copy off the
+        // offered list, so an unsaved one it would replace is asked about before that.
+        let replaced = match self.state.recovery.as_ref().and_then(|recovery| recovery.offered_kind(file)) {
+            Some(DocKind::Assembly) => Some(CloseTarget::Assembly),
+            Some(DocKind::Drawing) => Some(CloseTarget::Drawing),
+            _ => None,
+        };
+        let again = After::Run(Box::new(AppAction::RestoreRecovery(file.to_owned())));
+        if replaced.is_some_and(|target| ask_before_closing(&mut self.state, target, again)) {
+            return;
         }
-        let Some(recovery) = self.state.recovery.as_mut() else { return };
-        let (record, opened) = match recovery.restore(file, |record, bytes| match record.kind {
+        let Some(mut recovery) = self.state.recovery.take() else { return };
+        let restored = recovery.restore(file, |record, bytes| match record.kind {
+            DocKind::Assembly => crate::assembly::members::recovered(&mut self.state, record, bytes)
+                .map(|session| Opened::Assembly(Box::new(session))),
             DocKind::Drawing => {
                 crate::drawing::document::DrawingDoc::from_bytes(bytes).map(|doc| Opened::Drawing(Box::new(doc)))
             }
             _ => file::open_bytes(&record.name, bytes, self.state.doc.kernel().clone(), Some(self.state.doc.model()))
                 .map(|doc| Opened::Part(Box::new(doc))),
-        }) {
+        });
+        self.state.recovery = Some(recovery);
+        let (record, opened) = match restored {
             Ok(opened) => opened,
             Err(e) => return self.state.note(e, NoteKind::Error),
         };
         let (kind, edits) = match opened {
+            Opened::Assembly(session) => {
+                if let Some(recovery) = self.state.recovery.as_mut() {
+                    recovery.restored_assembly(&session.doc);
+                }
+                crate::assembly::show(&mut self.state, &mut self.dock, *session);
+                crate::assembly::refresh(&mut self.state);
+                self.state.assembly.look_for_missing = record.path.is_some();
+                return self.state.note(format!("Restored {} · not saved yet", record.name), NoteKind::Ok);
+            }
             Opened::Drawing(mut doc) => {
                 doc.path = record.path.clone();
                 doc.touch();
@@ -1057,8 +1071,8 @@ impl SolidDraftApp {
     /// something is asked about first, an open form's work included: quitting keeps no
     /// recovery copy.
     fn hold_close(&mut self, ctx: &egui::Context) {
-        // The browser asks in its own words. It keeps copies of unsaved parts and drawings for
-        // the next visit, but none of an assembly, and a form's last changes may not be in one.
+        // The browser asks in its own words. It keeps copies of unsaved documents for the next
+        // visit, but the last changes of a form or of an assembly may not be in one.
         #[cfg(target_arch = "wasm32")]
         crate::web::ask_before_leaving(
             self.state.form_holds_work() || self.state.assembly.session.as_ref().is_some_and(|s| s.doc.is_unsaved()),
@@ -1103,11 +1117,13 @@ impl SolidDraftApp {
         let Some(recovery) = self.state.recovery.as_mut() else { return };
         let backend = self.state.doc.kernel().backend();
         let kernel = format!("{} {}", backend.name, backend.version);
+        let assembly =
+            Some(crate::recovery::OpenAssembly { assembly: &self.state.assembly, revisions: &self.state.revisions });
         let drawing = self.state.drawing.session.as_ref().map(|s| &s.doc);
         let form = self.state.editor.as_ref().filter(|form| form.holds_work());
         let waiting = self.open_parts.before.iter().chain(&self.open_parts.after).map(|part| (&part.doc, None));
         let parts: Vec<_> = std::iter::once((&self.state.doc, form)).chain(waiting).collect();
-        let wait = recovery.tick(&parts, drawing, &kernel, Instant::now());
+        let wait = recovery.tick(&parts, assembly, drawing, &kernel, Instant::now());
         let failures = std::mem::take(&mut recovery.failures);
         if let Some(wait) = wait {
             ctx.request_repaint_after(wait);

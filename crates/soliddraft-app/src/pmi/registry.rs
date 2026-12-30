@@ -100,7 +100,7 @@ fn add_params() -> Vec<(&'static str, Value)> {
         (
             "design_size",
             optional(string(
-                "For a diameter, radius or distance: the design size in mm the user states, as a decimal. The model is compared with it; omit it unless the user gives one",
+                "For a diameter, radius or distance: the design size in mm the user states, as a decimal. It is the nominal: the callout and the files state it, the limits count from it and the model is compared with it. Omit it unless the user gives one",
             )),
         ),
         ("through", optional(boolean("true for a drill that goes through the part"))),

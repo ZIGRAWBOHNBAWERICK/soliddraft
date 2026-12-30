@@ -81,21 +81,7 @@ impl<'a> StatusInput<'a> {
         let faces = self.faces(refs)?;
         let nominal_mm = match nominal_mm {
             Some(_) => nominal_mm,
-            None => self.basic(|kind| match kind {
-                PmiKind::Size {
-                    size: basic_size,
-                    features,
-                    tolerance: Tolerance::Basic,
-                    nominal,
-                    thread: None,
-                    ..
-                } if *basic_size == size
-                    && features.iter().any(|refs| self.faces(refs).is_ok_and(|ids| same_faces(&ids, &faces))) =>
-                {
-                    *nominal
-                }
-                _ => None,
-            })?,
+            None => self.basic_cylinder(size, &faces)?,
         }
         .ok_or(InputProblem::MissingNominal)?;
         let [measured_mm] = self.measured(PmiKind::Size {
@@ -107,6 +93,68 @@ impl<'a> StatusInput<'a> {
             nominal: None,
         })?;
         Ok(DimensionInput { measured_mm, nominal_mm })
+    }
+
+    /// The design size a basic size of the same round face states.
+    fn basic_cylinder(&self, size: SizeKind, faces: &[FaceId]) -> Result<Option<f64>, InputProblem> {
+        self.basic(|kind| match kind {
+            PmiKind::Size {
+                size: basic_size, features, tolerance: Tolerance::Basic, nominal, thread: None, ..
+            } if *basic_size == size
+                && features.iter().any(|refs| self.faces(refs).is_ok_and(|ids| same_faces(&ids, faces))) =>
+            {
+                *nominal
+            }
+            _ => None,
+        })
+    }
+
+    /// The nominal values of an item that states a design size, its own or a basic
+    /// dimension's, which are the ones its status is judged by. `measured` fills in for a
+    /// value nothing states; empty when none is stated.
+    pub(crate) fn stated(&self, kind: &PmiKind<FaceRef>, measured: &[f64]) -> Vec<f64> {
+        let own = matches!(kind, PmiKind::Size { nominal: Some(_), .. } | PmiKind::Location { nominal: Some(_), .. });
+        let basic = |item: &PmiItem<FaceRef>| {
+            use Tolerance::Basic;
+            matches!(
+                item.kind,
+                PmiKind::Size { tolerance: Basic, nominal: Some(_), .. }
+                    | PmiKind::Location { tolerance: Basic, nominal: Some(_), .. }
+            )
+        };
+        if !own && !self.doc.pmi().items.iter().any(basic) {
+            return Vec::new();
+        }
+        let round = |size, refs: &[FaceRef]| self.basic_cylinder(size, &self.faces(refs).ok()?).ok().flatten();
+        let between = |pair: &[Vec<FaceRef>; 2], at| {
+            let [from, to] = pair.each_ref().map(|refs| Some(Anchor { feature: self.faces(refs).ok()?, at }));
+            self.basic_distance(&from?, &to?).ok().flatten()
+        };
+        let found = match kind {
+            PmiKind::Size { size, features, thread, nominal, .. } => vec![nominal.or_else(|| {
+                let mut each = features.iter().filter(|_| thread.is_none()).map(|refs| round(*size, refs));
+                let first = each.next()??;
+                each.all(|other| other == Some(first)).then_some(first)
+            })],
+            PmiKind::Hole { pilot, .. } => vec![round(SizeKind::Diameter, pilot)],
+            PmiKind::Location { from, to, nominal, .. } => vec![
+                nominal
+                    .or_else(|| self.basic_distance(&self.anchor(from).ok()?, &self.anchor(to).ok()?).ok().flatten()),
+            ],
+            PmiKind::Slot { flats, ends, .. } => vec![between(ends, At::Outer), between(flats, At::Feature), None],
+            PmiKind::Width { flats, .. } => vec![between(flats, At::Feature)],
+            _ => return Vec::new(),
+        };
+        if found.len() != measured.len() || found.iter().all(Option::is_none) {
+            return Vec::new();
+        }
+        found.into_iter().zip(measured).map(|(stated, measured)| stated.unwrap_or(*measured)).collect()
+    }
+
+    /// The distance a basic dimension states between the ends of the distance `kind`.
+    pub(crate) fn stated_distance(&self, kind: &PmiKind<FaceId>) -> Option<f64> {
+        let PmiKind::Location { from, to, .. } = kind else { return None };
+        self.basic_distance(from, to).ok().flatten()
     }
 
     pub(crate) fn distance(

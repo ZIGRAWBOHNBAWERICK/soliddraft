@@ -92,8 +92,8 @@ pub use cuts::{
     hole_sizes,
 };
 pub use document::{
-    AssemblyDocument, Changes, EditError, ExactInput, LookedBelow, Opening, RebuildReport, RefChange, Selection,
-    ShownConfiguration, SourceReport, look_below,
+    AssemblyDocument, AssemblySnapshot, Changes, EditError, ExactInput, LookedBelow, Opening, RebuildReport, RefChange,
+    Selection, ShownConfiguration, SourceReport, look_below,
 };
 pub use file::{AssemblyPackage, CopyReader, FileError, RefCopy, TruthEntries};
 pub use interference::{

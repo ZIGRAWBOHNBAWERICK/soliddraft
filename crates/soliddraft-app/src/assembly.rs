@@ -1169,7 +1169,7 @@ pub fn dropped(state: &mut AppState, files: Vec<PathBuf>) {
 }
 
 /// Puts a session in place of the open assembly and shows its tab.
-fn show(state: &mut AppState, dock: &mut DockState<Tab>, session: AssemblySession) {
+pub(crate) fn show(state: &mut AppState, dock: &mut DockState<Tab>, session: AssemblySession) {
     install(state, session);
     show_tab(dock);
 }
@@ -1984,6 +1984,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
         // A click names the face under it; with the Mate panel open it also picks it.
         let face = texel.and_then(|t| s.scene.lock().expect("the scene lock").decode(t));
         s.picked = face.map(|f| s.doc.selection(&f));
+        state.assembly.solids.chosen_again();
         if let Some(selection) = s.picked.clone().filter(|_| mirroring)
             && let Some(name) = selection.face
         {

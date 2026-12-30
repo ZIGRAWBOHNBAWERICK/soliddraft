@@ -2699,6 +2699,14 @@ pub trait Kernel: Send + Sync {
         self.source_solids(format, request.source).map(drop)
     }
 
+    /// Every sample the reader took to admit the file `sha256`, placed by `pose`. It is many
+    /// times the size of the file, so an import's record leaves it out and it is written only
+    /// when someone asks for it. `None` where the reader keeps none.
+    fn import_evidence(&self, sha256: &str, pose: Option<&ImportPose>) -> Option<serde_json::Value> {
+        let _ = (sha256, pose);
+        None
+    }
+
     /// Matches every import of one file to a replacement file by complete face definitions, so a
     /// changed file whose entity numbers alone moved keeps its solids and faces, and a mesh whose
     /// triangles come in another order its faces. It builds nothing into the part.

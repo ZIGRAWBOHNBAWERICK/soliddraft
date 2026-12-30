@@ -53,7 +53,7 @@ pub struct Reading {
 
 impl Reading {
     /// Whether the same reader made both.
-    fn same_reader(&self, other: &Reading) -> bool {
+    pub(crate) fn same_reader(&self, other: &Reading) -> bool {
         self.reader.is_some() && self.reader == other.reader
     }
 
@@ -67,7 +67,7 @@ impl Reading {
         self.measured.filter(|_| self.same_reader(now) && self.has_volume())
     }
 
-    fn has_volume(&self) -> bool {
+    pub(crate) fn has_volume(&self) -> bool {
         self.measured.is_some_and(|measured| measured.volume_mm3.is_some())
     }
 }
@@ -378,10 +378,17 @@ impl Readings {
         self.0.insert(key, Arc::new(record));
     }
 
-    fn saved(&self, features: &[Feature]) -> BTreeMap<FeatureId, SavedRecord> {
+    fn saved(
+        &self,
+        features: &[Feature],
+        weighed: impl Fn(FeatureId) -> Option<f64>,
+    ) -> BTreeMap<FeatureId, SavedRecord> {
         let saved = |f: &Feature| {
             let record = self.record(f.id, &f.kind)?;
-            let import = self.reading(f.id, &f.kind).cloned();
+            let mut import = self.reading(f.id, &f.kind).cloned();
+            if let Some(size) = import.as_mut().and_then(|reading| reading.measured.as_mut()) {
+                size.volume_mm3 = size.volume_mm3.or_else(|| weighed(f.id));
+            }
             let deviation = record.deviation.as_deref().cloned();
             Some((f.id, SavedRecord { import, deviation, faces: record.faces.clone() }))
         };
@@ -390,8 +397,8 @@ impl Readings {
 
     /// What the part file keeps, for the definitions the part has now. `None` when that is
     /// nothing.
-    pub(crate) fn to_value(&self, features: &[Feature]) -> Option<Value> {
-        let saved = self.saved(features);
+    pub(crate) fn to_value(&self, features: &[Feature], weighed: impl Fn(FeatureId) -> Option<f64>) -> Option<Value> {
+        let saved = self.saved(features, weighed);
         (!saved.is_empty()).then(|| serde_json::to_value(saved).expect("readings always serialise"))
     }
 
@@ -461,13 +468,14 @@ fn answered(kind: &FeatureKind, reading: Option<Reading>) -> Option<Answered> {
 pub(crate) const MEASURED_WITHIN: f64 = 0.01;
 
 impl Measured {
-    /// Measures an imported body. `None` when it has no extent to measure.
-    pub(crate) fn of(kernel: &dyn Kernel, body: BodyId, tolerance_mm: Option<f64>) -> Option<Measured> {
+    /// Measures an imported body. `None` when it has no extent to measure. Its volume is
+    /// worked out when `weigh` asks for it, and is otherwise the one already known.
+    pub(crate) fn of(kernel: &dyn Kernel, body: BodyId, tolerance_mm: Option<f64>, weigh: bool) -> Option<Measured> {
         let topology = kernel.shared_topology(body).ok()?;
         let (min, max) = (topology.bbox.min, topology.bbox.max);
         let bounds_mm = [[min.x, min.y, min.z], [max.x, max.y, max.z]];
         bounds_mm.iter().flatten().all(|v| v.is_finite()).then(|| Measured {
-            volume_mm3: volume(kernel, body, &topology),
+            volume_mm3: volume(kernel, body, &topology, weigh),
             bounds_mm,
             tolerance_mm,
             measured_within_mm: topology.display_chord_height.unwrap_or(0.0).max(MEASURED_WITHIN),
@@ -523,12 +531,14 @@ impl Measured {
     }
 }
 
-/// The volume a body encloses, zero for a sheet, or `None` when it has no weight.
-fn volume(kernel: &dyn Kernel, body: BodyId, topology: &Topology) -> Option<f64> {
+/// The volume a body encloses, zero for a sheet, or `None` when it has no weight or has not
+/// been weighed and `weigh` does not ask for it.
+fn volume(kernel: &dyn Kernel, body: BodyId, topology: &Topology, weigh: bool) -> Option<f64> {
     if topology.kind == BodyKind::Sheet {
         return Some(0.0);
     }
-    kernel.mass_properties(body).ok().map(|mass| mass.volume.without_mark())
+    let mass = if weigh { kernel.mass_properties(body).ok() } else { kernel.cached_mass_properties(body) };
+    mass.map(|mass| mass.volume.without_mark())
 }
 
 /// A length or volume to six significant digits.
@@ -908,8 +918,9 @@ mod tests {
             readings.settle(&feature(), Some(&imported), &mut names, reader, || Some(Arc::new(topology)), Vec::new);
             names.iter().map(|name| name.stated).collect::<Vec<_>>()
         };
-        let reopened =
-            |readings: &Readings| Readings::from_value(readings.to_value(&[feature()]).unwrap(), &[feature()]).unwrap();
+        let reopened = |readings: &Readings| {
+            Readings::from_value(readings.to_value(&[feature()], |_| None).unwrap(), &[feature()]).unwrap()
+        };
         let mut readings = Readings::default();
         assert_eq!(stated(&mut readings, "one"), [None, None], "a new import");
         let mut readings = reopened(&readings);
@@ -955,7 +966,7 @@ mod tests {
     fn a_reader_that_finds_other_faces_moves_no_name() {
         let mut readings = Readings::default();
         assert_eq!(ordinals(&mut readings, &["#10", "#20", "#30"], &[]), [0, 1, 2]);
-        let kept = readings.to_value(&[feature()]).unwrap();
+        let kept = readings.to_value(&[feature()], |_| None).unwrap();
         let mut readings = Readings::from_value(kept, &[feature()]).unwrap();
         assert_eq!(ordinals(&mut readings, &["#10", "#10/2", "#20", "#30"], &[]), [0, 3, 1, 2]);
         assert_eq!(ordinals(&mut readings, &["#10", "#30", "#40"], &[]), [0, 2, 4]);

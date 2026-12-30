@@ -29,7 +29,7 @@ use crate::feature::{Feature, FeatureId, FeatureKind, ImportStepFeature};
 /// of the file, so the file's sha256 stands for it. `None` for any other feature.
 fn short_import(kind: &FeatureKind) -> Option<FeatureKind> {
     let FeatureKind::ImportStep(import) = kind else { return None };
-    Some(FeatureKind::ImportStep(ImportStepFeature { source: Vec::new(), ..import.clone() }))
+    Some(FeatureKind::ImportStep(ImportStepFeature { source: Default::default(), ..import.clone() }))
 }
 
 /// The default budget for kept builds, in bytes.

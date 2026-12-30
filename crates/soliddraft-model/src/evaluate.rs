@@ -3427,9 +3427,22 @@ impl Document {
         let (Some(body), Some(imported)) = (built.owned, &mut built.import_record) else { return };
         let Some(now) = &mut imported.reading else { return };
         let saved = self.readings.reading(f.id, &f.kind);
-        now.measured = saved
-            .and_then(|saved| saved.size_for(now))
-            .or_else(|| Measured::of(self.kernel.as_ref(), body, imported.tolerance_mm));
+        now.measured = saved.and_then(|saved| saved.size_for(now)).or_else(|| {
+            // Weighing a body can take minutes, so opening a part does not wait for it. Only a
+            // body another reader's volume is to be compared with is weighed here.
+            let compare = saved.is_some_and(|saved| saved.has_volume() && !saved.same_reader(now));
+            Measured::of(self.kernel.as_ref(), body, imported.tolerance_mm, compare)
+        });
+    }
+
+    /// What the part file keeps of the files its features read, with the volume of each
+    /// body that has been weighed by now.
+    pub(crate) fn readings_value(&self) -> Option<serde_json::Value> {
+        self.readings.to_value(&self.features, |id| {
+            let at = self.features.iter().position(|f| f.id == id)?;
+            let body = self.built.get(at)?.owned?;
+            self.kernel.cached_mass_properties(body).map(|mass| mass.volume.without_mark())
+        })
     }
 
     /// Keeps what the build of a feature that reads a file says of it, and gives the faces

@@ -157,6 +157,10 @@ impl Kernel for Counting {
         self.inner.source_solids(format, source)
     }
 
+    fn import_evidence(&self, sha256: &str, pose: Option<&crate::ImportPose>) -> Option<serde_json::Value> {
+        self.inner.import_evidence(sha256, pose)
+    }
+
     fn source_solid_names(&self, format: crate::ImportFormat, source: &[u8]) -> KernelResult<Vec<String>> {
         self.inner.source_solid_names(format, source)
     }

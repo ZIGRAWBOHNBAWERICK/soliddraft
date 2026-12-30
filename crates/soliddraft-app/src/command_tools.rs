@@ -5108,6 +5108,13 @@ impl CommandTools<'_> {
         if let Some(record) = doc.model().import_record(soliddraft_model::FeatureId(id as u32)) {
             v["record"] = if evidence { json!(record) } else { crate::brief::record(record) };
         }
+        if evidence
+            && let FeatureKind::ImportStep(import) = &f.kind
+            && v["record"]["tolerant"].is_object()
+            && let Some(samples) = doc.kernel().import_evidence(&import.sha256, import.pose.as_ref())
+        {
+            v["record"]["tolerant"]["native"] = samples;
+        }
         if let Some(note) = import_note(doc, id) {
             v["import_note"] = note;
         }

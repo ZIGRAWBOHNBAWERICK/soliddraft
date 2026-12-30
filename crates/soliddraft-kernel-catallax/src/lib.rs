@@ -2568,6 +2568,10 @@ impl Kernel for CatallaxKernel {
         self.observe("source_solids", || import::read_ahead(self, format, request))
     }
 
+    fn import_evidence(&self, sha256: &str, pose: Option<&ImportPose>) -> Option<Value> {
+        self.admission_evidence(sha256, pose)
+    }
+
     fn source_solid_names(&self, format: ImportFormat, source: &[u8]) -> KernelResult<Vec<String>> {
         self.observe("source_solid_names", || import::source_solid_names(self, format, source))
     }

@@ -243,6 +243,13 @@ impl CatallaxKernel {
         Ok(opened)
     }
 
+    /// Every sample the admission of the file `sha256` took, where the read is still held.
+    pub(crate) fn admission_evidence(&self, sha256: &str, pose: Option<&ImportPose>) -> Option<serde_json::Value> {
+        let key = reading_key(sha256, pose);
+        let opened = self.state().ok()?.tolerant_imports.get(&key)?.0.clone();
+        opened.tolerant_admission().and_then(|import| serde_json::to_value(import.evidence()).ok())
+    }
+
     /// What the read kept under `key` recorded, the same for every body of the file.
     fn evidence(&self, key: String, opened: &Arc<OpenedStep>) -> KernelResult<SharedJson> {
         if let Some((read, evidence)) = self.state()?.tolerant_evidence.get(&key)
@@ -255,8 +262,7 @@ impl CatallaxKernel {
                 |(index, body)| json!({"source_solid": opened.source().bodies()[index].name(), "tier": body.tier()}),
             );
         let bodies: Vec<_> = bodies.collect();
-        let evidence = SharedJson::from(json!({"controls": opened.saved_controls(), "bodies": bodies,
-            "native": opened.tolerant_admission().map(|import| import.evidence())}));
+        let evidence = SharedJson::from(json!({"controls": opened.saved_controls(), "bodies": bodies}));
         self.state()?.tolerant_evidence.insert(key, (opened.clone(), evidence.clone()));
         Ok(evidence)
     }

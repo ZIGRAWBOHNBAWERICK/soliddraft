@@ -308,7 +308,7 @@ fn a_lid_takes_a_lip_and_hooks() {
     // A mirrored lid's catches are catches too.
     let datum = DatumPlane::Right;
     let plane = PlaneRef::Datum { datum, offset: 60.0 };
-    add(&mut lid, FeatureKind::Mirror(MirrorFeature { plane, keep_original: false }));
+    add(&mut lid, FeatureKind::Mirror(MirrorFeature { plane, keep_original: false, sources: Vec::new() }));
     assert_eq!(lid.check_draft(None).unwrap().listed().filter(|f| f.verdict == Verdict::Catch).count(), 2);
     lid.undo().unwrap();
 }

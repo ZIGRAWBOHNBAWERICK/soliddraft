@@ -445,7 +445,7 @@ impl Ids {
                     .iter()
                     .filter(|origin| {
                         origin.step.as_str() == step
-                            || (op == OpKind::Pattern
+                            || (matches!(op, OpKind::Pattern | OpKind::Mirror)
                                 && origin
                                     .step
                                     .as_str()

@@ -643,6 +643,14 @@ pub enum PatternLayout {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         skipped: Vec<[u32; 2]>,
     },
+    /// Copy 1 is reflected in a plane. Only features are copied this way; a whole body
+    /// is mirrored by [`Kernel::mirror`].
+    Mirror {
+        /// A point on the mirror plane.
+        plane_origin: Vec3,
+        /// The mirror plane's normal.
+        plane_normal: Vec3,
+    },
 }
 
 impl PatternLayout {
@@ -651,6 +659,7 @@ impl PatternLayout {
     pub fn copies(&self) -> Vec<(u32, [u32; 2])> {
         match self {
             Self::Linear { count, .. } | Self::Circular { count, .. } => (1..*count).map(|k| (k, [k, 0])).collect(),
+            Self::Mirror { .. } => vec![(1, [1, 0])],
             Self::Grid { count, second_count, skipped, .. } => (0..*second_count)
                 .flat_map(|j| (0..*count).map(move |i| [i, j]))
                 .filter(|cell| *cell != [0, 0] && !skipped.contains(cell))

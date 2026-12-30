@@ -501,6 +501,57 @@ pub(crate) fn pattern_source(
     });
 }
 
+/// The features before `target` that a mirror can copy.
+pub(crate) fn mirror_sources(
+    doc: &crate::document::Document,
+    target: usize,
+) -> Vec<(soliddraft_model::FeatureId, String)> {
+    doc.features
+        .iter()
+        .take(target)
+        .filter(|f| f.kind.to_model().can_mirror_feature())
+        .map(|f| (soliddraft_model::FeatureId(f.id as u32), f.name.clone()))
+        .collect()
+}
+
+/// What a mirror copies: the whole body, or the features ticked here or clicked in the tree.
+pub(crate) fn mirror_source(
+    ui: &mut egui::Ui,
+    sources: &mut Vec<soliddraft_model::FeatureId>,
+    choices: &[(soliddraft_model::FeatureId, String)],
+) {
+    let names: Vec<&str> =
+        choices.iter().filter(|(id, _)| sources.contains(id)).map(|(_, name)| name.as_str()).collect();
+    let shown = if sources.is_empty() { "Mirrors the whole body".to_owned() } else { names.join(", ") };
+    let response = egui::ComboBox::from_id_salt("mirror_source")
+        .width(ui.available_width().max(40.0))
+        .truncate()
+        .selected_text(shown.as_str())
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(sources.is_empty(), "Whole body").clicked() {
+                sources.clear();
+            }
+            for (id, name) in choices {
+                let chosen = sources.contains(id);
+                if ui.selectable_label(chosen, name).clicked() {
+                    if chosen {
+                        sources.retain(|source| source != id);
+                    } else {
+                        sources.push(*id);
+                    }
+                }
+            }
+        });
+    let response =
+        response.response.on_hover_text(format!("{shown}. Click features in the tree to add or remove them"));
+    response.widget_info(|| {
+        let mut info = egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, true, "Mirror source");
+        info.current_text_value = Some(shown.clone());
+        info
+    });
+}
+
 pub(crate) fn thicken_side(ui: &mut egui::Ui, side: &mut soliddraft_kernel_api::ThickenSide) {
     use soliddraft_kernel_api::ThickenSide;
     let name = match side {

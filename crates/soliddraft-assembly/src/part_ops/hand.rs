@@ -11,8 +11,7 @@ use std::collections::HashMap;
 
 use glam::DVec3;
 use soliddraft_kernel_api::{
-    BodyAccuracy, BodyId, CONTACT_MM, EdgeInfo, FaceCarrier, FaceId, Form, Kernel, KernelResult, MeasuredEntity,
-    MeasuredShape, Vec3,
+    BodyAccuracy, BodyId, CONTACT_MM, EdgeInfo, FaceCarrier, FaceId, Form, Kernel, MeasuredEntity, MeasuredShape, Vec3,
 };
 use soliddraft_model::Document as PartDocument;
 
@@ -270,30 +269,28 @@ fn one_surface(a: &FaceCarrier, b: &FaceCarrier) -> bool {
     }
 }
 
-/// The pieces of one body, and whether each is known closely enough.
+/// The pieces of one body. It stops at the first that is not known closely enough: whatever the
+/// others are, the answer is then that nothing is known.
 struct Reader<'a> {
     kernel: &'a dyn Kernel,
     body: BodyId,
     exact: bool,
-    close: bool,
 }
 
 impl Reader<'_> {
-    fn shape(&mut self, entity: MeasuredEntity) -> KernelResult<MeasuredShape> {
-        let mut shape = self.kernel.measured_shape(self.body, entity, false)?;
-        let formless = |s: &MeasuredShape| matches!(s.form, Form::Other | Form::Cone { .. });
+    fn shape(&self, entity: MeasuredEntity) -> Option<MeasuredShape> {
+        let shape = self.kernel.measured_shape(self.body, entity, false).ok()?;
+        let formless = matches!(shape.form, Form::Other | Form::Cone { .. });
         // A body known only within a tolerance has no finer samples, and is compared as it is known.
-        if self.exact && formless(&shape) && shape.within > SAMPLED_MM {
-            if let Ok(finer) = self.kernel.measured_shape(self.body, entity, true) {
-                shape = finer;
-            }
-            self.close &= shape.within <= SAMPLED_MM;
+        if !(self.exact && formless && shape.within > SAMPLED_MM) {
+            return Some(shape);
         }
-        Ok(shape)
+        let finer = self.kernel.measured_shape(self.body, entity, true).ok()?;
+        (finer.within <= SAMPLED_MM).then_some(finer)
     }
 
-    fn edges(&mut self) -> KernelResult<Vec<Piece>> {
-        let topology = self.kernel.shared_topology(self.body)?;
+    fn edges(&self) -> Option<Vec<Piece>> {
+        let topology = self.kernel.shared_topology(self.body).ok()?;
         let carriers = self.kernel.face_carriers(self.body).unwrap_or_default();
         let carriers: HashMap<FaceId, &FaceCarrier> = carriers.iter().map(|c| (c.id, c)).collect();
         let turns = |edge: &EdgeInfo| match edge.faces[..] {
@@ -302,12 +299,12 @@ impl Reader<'_> {
             _ => true,
         };
         let edges = topology.edges.iter().filter(|e| e.length > CONTACT_MM && turns(e));
-        edges.map(|e| Ok(Piece::edge(self.shape(MeasuredEntity::Edge(e.id))?))).collect()
+        edges.map(|e| Some(Piece::edge(self.shape(MeasuredEntity::Edge(e.id))?))).collect()
     }
 
-    fn faces(&mut self) -> KernelResult<Vec<Piece>> {
-        let topology = self.kernel.shared_topology(self.body)?;
-        topology.faces.iter().map(|f| Ok(Piece::face(self.shape(MeasuredEntity::Face(f.id))?))).collect()
+    fn faces(&self) -> Option<Vec<Piece>> {
+        let topology = self.kernel.shared_topology(self.body).ok()?;
+        topology.faces.iter().map(|f| Some(Piece::face(self.shape(MeasuredEntity::Face(f.id))?))).collect()
     }
 }
 
@@ -350,24 +347,23 @@ struct Placed {
 }
 
 impl Placed {
-    /// The pieces `read` takes from every body, and whether all are known closely enough.
-    fn pieces(&self, read: impl Fn(&mut Reader) -> KernelResult<Vec<Piece>>) -> Option<(Vec<Piece>, bool)> {
-        let (mut out, mut close) = (Vec::new(), true);
+    /// The pieces `read` takes from every body, when all are known closely enough.
+    fn pieces(&self, read: impl Fn(&Reader) -> Option<Vec<Piece>>) -> Option<Vec<Piece>> {
+        let mut out = Vec::new();
         for (part, at) in &self.parts {
             let part = part.lock().ok()?;
             let kernel = part.kernel();
             for (_, body) in part.live_bodies() {
                 let exact = kernel.body_accuracy(body).ok()? == BodyAccuracy::Exact;
-                let mut reader = Reader { kernel: &**kernel, body, exact, close: true };
-                out.extend(read(&mut reader).ok()?.into_iter().map(|piece| piece.placed(at)));
-                close &= reader.close;
+                let pieces = read(&Reader { kernel: &**kernel, body, exact })?;
+                out.extend(pieces.into_iter().map(|piece| piece.placed(at)));
             }
         }
-        Some((out, close))
+        Some(out)
     }
 
     fn hand(&self) -> Hand {
-        let Some((mut edges, close)) = self.pieces(|body| body.edges()) else { return Hand::Unknown };
+        let Some(mut edges) = self.pieces(|body| body.edges()) else { return Hand::Unknown };
         for (mesh, at) in &self.meshes {
             let Some(own) = mesh_edges(mesh) else { return Hand::Unknown };
             edges.extend(own.into_iter().map(|piece| piece.placed(at)));
@@ -380,20 +376,16 @@ impl Placed {
             tried
         });
         if middles.iter().all(Vec::is_empty) {
-            return if close { Hand::Handed } else { Hand::Unknown };
+            return Hand::Handed;
         }
         // Faces take longer to read, and most parts with a hand show it in their edges.
-        let Some((faces, faces_close)) = self.pieces(|body| body.faces()) else { return Hand::Unknown };
+        let Some(faces) = self.pieces(|body| body.faces()) else { return Hand::Unknown };
         let faces = Pieces::new(faces);
         for (axis, tried) in middles.iter_mut().enumerate() {
             tried.retain(|middle| faces.mirror(axis, *middle));
         }
         let found = middles.map(|tried| tried.first().map(|v| (v * 1e9).round() / 1e9 + 0.0));
-        match (found.iter().any(Option::is_some), close && faces_close) {
-            (true, true) => Hand::Either(found),
-            (false, true) => Hand::Handed,
-            (_, false) => Hand::Unknown,
-        }
+        if found.iter().any(Option::is_some) { Hand::Either(found) } else { Hand::Handed }
     }
 }
 

@@ -713,7 +713,12 @@ fn shows_with(app: &App, text: &str) -> bool {
 #[test]
 fn pattern_mirror_and_draft_preview_before_ok() {
     let mut case = Case::new("feature-panel/built-previews");
-    let (doc, _) = plate_with_circle();
+    let (mut doc, sketch) = plate_with_circle();
+    // Beside the Right plane, so that the boss has a mirror image that is not itself.
+    let mut drawing = soliddraft_sketch::Sketch::new();
+    drawing.circle_at(soliddraft_sketch::P2::new(14.0, 0.0), 6.0).unwrap();
+    doc.apply(Command::EditSketch { id: sketch, sketch: drawing }).unwrap();
+    doc.selection = Some(Selection::Feature(sketch));
     let mut app = launch(doc, STANDARD);
     case.run(&mut app, |case, app| {
         // A boss to copy: the circle on the plate, extruded.

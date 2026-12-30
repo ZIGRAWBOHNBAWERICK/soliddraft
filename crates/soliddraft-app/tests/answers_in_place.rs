@@ -225,6 +225,9 @@ fn export_commands_say_export_in_the_search_and_in_the_ribbon() {
         let case = ribbon::case(&format!("export-search-{size}"));
         let mut app = ribbon::app_at(ribbon::plate(), vec2(width, height), 1.0);
         case.run(&mut app, |app| {
+            ribbon::run_command(app, "make_drawing");
+            ribbon::click_option(app, "Create drawing");
+            ribbon::until(app, "the drawing opens", |app| app.state().state.drawing.is_active());
             app.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::P);
             app.run_steps(4);
             app.event(egui::Event::Text("export drawing".to_owned()));

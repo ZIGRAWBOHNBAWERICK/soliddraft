@@ -98,7 +98,7 @@ impl Document {
             return message;
         }
         let limit = sizes(&message, LIMIT).min_by(f64::total_cmp);
-        let Some(limit) = limit.filter(|limit| *limit < b.size) else { return message };
+        let Some(limit) = limit.filter(|limit| *limit <= b.size) else { return message };
         // The limit is where one contact ends. Below it the blend can be refused for another
         // reason, so a size is named only once it was built.
         let trial = OpTag::new(format!("{tag}.smaller"));

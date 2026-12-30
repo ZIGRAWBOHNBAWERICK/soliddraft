@@ -569,7 +569,7 @@ fn drive_a_mate(ui: &mut Ui, doc: &AssemblyDocument, asks: &mut Vec<Ask>) {
             let why = "Add a mate with a distance, an angle or a percentage first";
             let _ = Row::new(Icon::AddKey, "No other mate to drive").enabled(false, why).show(ui);
         }
-        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+        egui::ScrollArea::vertical().max_height((ui.ctx().content_rect().height() - 160.0).max(78.0)).show(ui, |ui| {
             for mate in free {
                 let now = format!("{}{}", (mate.value * 1e3).round() / 1e3, mate.unit);
                 #[cfg(target_arch = "wasm32")]

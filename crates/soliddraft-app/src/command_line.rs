@@ -768,11 +768,14 @@ fn status_lines(ui: &mut egui::Ui, status: &Status, messages: &std::collections:
     ui.label(
         egui::RichText::new("Last messages").family(theme::semibold()).size(theme::text::LABEL).color(theme::ink()),
     );
-    egui::ScrollArea::vertical().id_salt("last_messages").max_height(220.0).show(ui, |ui| {
-        for message in earlier {
-            row(ui, &format!("{} · {}", ago(message.at.elapsed()), message.text), message.color);
-        }
-    });
+    egui::ScrollArea::vertical()
+        .id_salt("last_messages")
+        .max_height((ui.ctx().content_rect().height() - 200.0).max(120.0))
+        .show(ui, |ui| {
+            for message in earlier {
+                row(ui, &format!("{} · {}", ago(message.at.elapsed()), message.text), message.color);
+            }
+        });
 }
 
 /// How long ago a message showed, in words.

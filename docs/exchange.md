@@ -30,7 +30,7 @@ Meshes use the export tolerance in the part's `settings.json`, 0.01 mm and 10 de
 
 The kernel's display mesh repeats a position on every face that meets there, so each face keeps its own normals. Catallax's meshes share edges exactly, so `mesh::weld` merges vertices whose 32-bit coordinates are bit for bit equal. That restores the shared mesh without a distance tolerance. A triangle left with a repeated vertex has no area and is dropped.
 
-The mesh report says whether the welded mesh is closed: every edge joins exactly two triangles that run it in opposite directions. 3MF requires a closed mesh, so a 3MF export of an open mesh is refused. STL and OBJ have no such rule; their reports still say whether the mesh is closed.
+A body with a face that could not be drawn has no STL, 3MF, OBJ or 3D PDF, since its mesh would have a hole there; it can be exported as STEP. The mesh report says whether the welded mesh is closed: every edge joins exactly two triangles that run it in opposite directions. 3MF requires a closed mesh, so a 3MF export of an open mesh is refused. STL and OBJ have no such rule; their reports still say whether the mesh is closed.
 
 Binary STL headers never start with `solid` in any case, because some readers then take the file for ASCII STL. 3MF packages carry a fixed timestamp, so the same mesh always gives the same bytes.
 
@@ -254,7 +254,8 @@ File > Import IGES reads `.igs` and `.iges` files through the same dialog as
 STEP. Accept imports a supported closed solid and saves the unchanged source,
 its format, digest and record. Cancel leaves the part unchanged.
 A solid whose edges miss its faces by a little opens within a tolerance, as one of
-a STEP file does, and a solid with a hollow keeps it.
+a STEP file does, and a solid with a hollow keeps it. A file with a face that
+cannot be opened is refused.
 The command is hidden while a sketch is open in both internal frame choices.
 
 Reopening uses the saved format even if the source filename has a different

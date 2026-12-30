@@ -192,13 +192,16 @@ fn u3d(pdf: &[u8]) -> Triangles {
     (0..faces).map(|face| [1, 3, 5].map(|field| point(word(first + 28 * face + 4 * field) as usize))).collect()
 }
 
-/// Whether every side of a triangle is run once each way.
+/// Whether every side of a triangle is run once each way. One shorter than the rounding is a point.
 fn closed(mesh: &[[Vec3; 3]]) -> bool {
     let at = |p: Vec3| [p.x, p.y, p.z].map(|v| (v * 1e4).round() as i64);
     let mut sides = std::collections::BTreeMap::new();
     for [a, b, c] in mesh {
         for (from, to) in [(a, b), (b, c), (c, a)] {
             let (from, to) = (at(*from), at(*to));
+            if from == to {
+                continue;
+            }
             *sides.entry((from.min(to), from.max(to))).or_insert(0) += if from < to { 1 } else { -1 };
         }
     }
@@ -355,5 +358,30 @@ fn a_loose_lofted_part_is_hollowed_whole_or_not_at_all() {
         let mut read = Part::new(&format!("loft-{way}-read"));
         read.import("step", &step);
         assert!((read.volume() - PLATES).abs() < 1.0, "{way}: STEP holds {} of {PLATES}", read.volume());
+    }
+}
+
+/// A cylinder with a spline side, one rim of which its file writes as a sliver of the circle, so
+/// two of its faces have no boundary. An IGES file like that is refused. The same solid as STEP
+/// opens, says which faces it misses, and gives no mesh, which would have holes.
+#[test]
+fn a_solid_that_misses_faces_is_no_iges_import_and_gives_no_mesh() {
+    let mut part = Part::new("sliver");
+    let path = part.dir.join("in.iges");
+    std::fs::write(&path, include_bytes!("data/sliver-rim.iges")).unwrap();
+    let preview = part.ok("preview_import", json!({ "path": path, "format": "iges" }));
+    let refusal = part.call("import_iges", json!({ "path": path, "preview_token": preview["token"] })).unwrap_err();
+    assert!(refusal.contains("This IGES file holds a kind of surface or curve that cannot be read"), "{refusal}");
+    assert!(part.state.doc.features.is_empty());
+
+    part.import("step", include_bytes!("data/sliver-rim.step"));
+    let summary = part.ok("model_summary", json!({}));
+    let missing = "Face 1 and Face 2 could not be drawn and are missing from the picture.";
+    assert_eq!(summary["features"][0]["not_drawn"], missing, "{summary}");
+    for (format, file) in [("stl", "out.stl"), ("obj", "out.obj"), ("3mf", "out.3mf"), ("3d_pdf", "out.pdf")] {
+        let path = part.dir.join(file);
+        let refusal = part.call(&format!("export_{format}"), json!({ "path": path })).unwrap_err();
+        assert!(refusal.contains("2 faces of this body could not be drawn"), "{format}: {refusal}");
+        assert!(!path.exists(), "{format}");
     }
 }

@@ -128,6 +128,7 @@ impl SolidDraftApp {
                     return;
                 }
                 // A From or Direction 2 still waiting for its pick keeps the form open.
+                let mut withheld = None;
                 if let Some(editor) = self.state.editor.as_mut() {
                     let choices = match &editor.params {
                         EditorParams::Extrude(p) => Some(&p.choices),
@@ -135,9 +136,13 @@ impl SolidDraftApp {
                         _ => None,
                     };
                     if let Some(Err(why)) = choices.map(|c| c.to_model()) {
-                        editor.refuse(why);
-                        return;
+                        editor.refuse(why.clone());
+                        withheld = Some(why);
                     }
+                }
+                if let Some(why) = withheld {
+                    self.state.note_shown_in_form(why, NoteKind::Refused);
+                    return;
                 }
                 if let Some(session) =
                     self.state.sketch.take_if(|s| s.feature == crate::hole_form::INLINE_POSITION_SKETCH_ID)
@@ -369,7 +374,7 @@ impl SolidDraftApp {
             EditorAction::FormEscape => {
                 let Some(EditorParams::Form(form)) = self.state.editor.as_mut().map(|e| &mut e.params) else { return };
                 if !form.escape() {
-                    self.state.note("Finish keeps the shape, Cancel leaves the part as it was", NoteKind::Info);
+                    self.state.note("Finish keeps the shape, Cancel leaves the part as it was", NoteKind::Refused);
                 }
             }
             EditorAction::ApplySuggestedFilletRadius(radius) => {

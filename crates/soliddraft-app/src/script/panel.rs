@@ -241,7 +241,7 @@ fn save_copy(state: &mut AppState, text: &str) {
     #[cfg(target_arch = "wasm32")]
     let saved = crate::web::download(&path.to_string_lossy(), text.as_bytes());
     match saved {
-        Ok(()) => state.note(format!("Saved {}", path.display()), NoteKind::Ok),
+        Ok(()) => state.note(format!("Saved {}", path.display()), NoteKind::Answer),
         Err(why) => state.note(why, NoteKind::Error),
     }
 }

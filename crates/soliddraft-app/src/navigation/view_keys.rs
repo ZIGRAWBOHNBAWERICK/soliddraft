@@ -425,7 +425,7 @@ pub fn run(state: &mut AppState, action: Action) {
                 let bounds = state.doc.bounds();
                 state.viewport.camera.fit_framed(bounds);
             }
-            None => state.note("Fit selected: select something to fit", NoteKind::Info),
+            None => state.note("Fit selected: select something to fit", NoteKind::Refused),
         },
         Action::NormalTo => state.push(AppAction::NormalTo),
         Action::NormalToggle => match selected_normal(state) {
@@ -445,7 +445,7 @@ pub fn run(state: &mut AppState, action: Action) {
         },
         Action::AlignTopToFace => match selected_normal(state) {
             Some(n) => state.viewport.camera.look_along(n),
-            None => state.note("Align view: select a planar face first", NoteKind::Info),
+            None => state.note("Align view: select a planar face first", NoteKind::Refused),
         },
         Action::Front => state.push(view(StandardView::Front)),
         Action::Back => state.push(view(StandardView::Back)),

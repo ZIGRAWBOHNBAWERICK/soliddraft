@@ -164,7 +164,7 @@ pub fn window(ctx: &egui::Context, app: &mut crate::state::AppState) {
         let result = js_read(&id).map_err(error).and_then(|text| export_report(&text));
         match result {
             Ok(()) => {
-                app.note("Crash report journal downloaded. Review it before sharing.", crate::state::NoteKind::Ok)
+                app.note("Crash report journal downloaded. Review it before sharing.", crate::state::NoteKind::Answer)
             }
             Err(error) => app.note(error, crate::state::NoteKind::Error),
         }

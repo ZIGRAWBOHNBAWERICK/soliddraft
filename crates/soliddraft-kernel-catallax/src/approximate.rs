@@ -931,13 +931,69 @@ fn entity_labels(step: &[u8], types: &[&str]) -> BTreeMap<String, String> {
         if !entity.starts_with('#') {
             continue;
         }
-        let Some(kind) = types.iter().find(|kind| rest.starts_with(&format!("{kind}("))) else { continue };
-        let argument = rest[kind.len() + 1..].trim_start();
+        let arguments = |kind: &&str| rest.strip_prefix(kind)?.trim_start().strip_prefix('(');
+        let Some(argument) = types.iter().find_map(arguments) else { continue };
+        let argument = argument.trim_start();
         if let Some(label) = quoted(argument) {
             labels.insert(entity.to_owned(), label);
         }
     }
     labels
+}
+
+/// The name STEP text gives each of its solids and surface models, by entity name such as
+/// `#12`.
+pub(crate) fn step_body_names(step: &[u8]) -> BTreeMap<String, String> {
+    const BODIES: [&str; 5] = [
+        "MANIFOLD_SOLID_BREP",
+        "BREP_WITH_VOIDS",
+        "FACETED_BREP",
+        "SHELL_BASED_SURFACE_MODEL",
+        "FACE_BASED_SURFACE_MODEL",
+    ];
+    entity_labels(step, &BODIES).into_iter().map(|(entity, literal)| (entity, spelled(&literal))).collect()
+}
+
+/// What a STEP string literal says: a doubled quote and backslash, and the encodings of
+/// ISO 10303-21 for letters beyond ASCII.
+fn spelled(literal: &str) -> String {
+    let mut rest = literal.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')).unwrap_or(literal);
+    let mut said = String::new();
+    let hex = |digits: &str| u32::from_str_radix(digits, 16).ok();
+    while let Some(next) = rest.chars().next() {
+        if let Some(after) = rest.strip_prefix("''").or_else(|| rest.strip_prefix("\\\\")) {
+            said.push(next);
+            rest = after;
+        } else if let Some((wide, after)) = rest
+            .strip_prefix("\\X2\\")
+            .map(|after| (4, after))
+            .or_else(|| rest.strip_prefix("\\X4\\").map(|after| (8, after)))
+        {
+            let (codes, after) = after.split_once("\\X0\\").unwrap_or((after, ""));
+            let units = codes.as_bytes().chunks(wide).filter_map(|code| hex(std::str::from_utf8(code).ok()?));
+            if wide == 4 {
+                let units = units.filter_map(|unit| u16::try_from(unit).ok());
+                said.extend(char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)));
+            } else {
+                said.extend(units.filter_map(char::from_u32));
+            }
+            rest = after;
+        } else if let Some(after) = rest.strip_prefix("\\X\\")
+            && let Some(code) = after.get(..2).and_then(hex)
+        {
+            said.extend(char::from_u32(code));
+            rest = &after[2..];
+        } else if let Some(after) = rest.strip_prefix("\\S\\")
+            && let Some(letter) = after.chars().next()
+        {
+            said.extend(char::from_u32(letter as u32 + 128));
+            rest = &after[letter.len_utf8()..];
+        } else {
+            said.push(next);
+            rest = &rest[next.len_utf8()..];
+        }
+    }
+    said
 }
 
 /// The statements of STEP text: split at each `;` outside a string literal and a comment,

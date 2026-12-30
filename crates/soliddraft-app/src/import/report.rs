@@ -263,12 +263,15 @@ pub fn notice(ctx: &egui::Context, state: &AppState) {
     if note.at.elapsed() >= crate::command_line::NOTE_ON_BAR || state.import_report {
         return;
     }
+    let free = crate::windows::free_view(ctx, state);
+    let width = (free.width() - 16.0).clamp(120.0, 420.0);
     egui::Area::new(egui::Id::new("import notice"))
-        .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-12.0, -36.0))
+        .pivot(egui::Align2::RIGHT_BOTTOM)
+        .fixed_pos(free.right_bottom())
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style()).show(ui, |ui| {
-                ui.set_max_width(420.0);
+                ui.set_max_width(width);
                 let color = if note.kind == crate::state::NoteKind::Error {
                     crate::theme::error()
                 } else {

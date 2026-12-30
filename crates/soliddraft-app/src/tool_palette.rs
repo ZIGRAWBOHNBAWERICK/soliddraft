@@ -26,7 +26,7 @@ fn label(command: &CommandSpec, state: &AppState) -> String {
     match command.id {
         "sketch" if !state.in_sketch() => "Start sketch".to_owned(),
         "smart_dimension" => "Smart Dimension".to_owned(),
-        _ => command.label_in(state),
+        _ => command.tile_in(state),
     }
 }
 
@@ -35,7 +35,7 @@ fn card_caption(command: &CommandSpec, state: &AppState) -> String {
     match command.id {
         "sketch" if !state.in_sketch() => "New Sketch".to_owned(),
         "smart_dimension" => "Smart Dim".to_owned(),
-        _ => command.label_in(state),
+        _ => command.tile_in(state),
     }
 }
 
@@ -77,16 +77,17 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         egui::Layout::right_to_left(egui::Align::Center),
         |ui| {
             ui.add_space(10.0);
-            // In sketch mode, red Close sketch + solve status pill sit at the far right (step_139).
+            // The sketch's solve status sits at the far right. Its room is kept on the Sketch
+            // workspace with no sketch open too, so the tools stand where they will stand.
             if locked {
-                if close_sketch_button(ui).clicked() {
-                    state.push(AppAction::ExitSketch);
-                }
                 ui.add_space(6.0);
                 if let Some(sketch) = &state.sketch {
                     sketch_status_pill(ui, &sketch.sketch.status);
                 }
                 ui.add_space(8.0);
+            } else if tab == Tab::Part(RibbonTab::Sketch) {
+                let pill = pill_width(ui) + ui.spacing().item_spacing.x;
+                ui.add_space(6.0 + pill + 8.0);
             }
 
             // Icon-over-label tool cards, left to right. When a tab has more tools than the strip
@@ -94,7 +95,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             // out of sight.
             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.add_space(10.0);
-                let start = matches!(tab, Tab::Part(RibbonTab::Solid | RibbonTab::Sketch)) && !state.in_sketch();
+                // Start sketch leads both of a part's modelling workspaces, and Close sketch
+                // stands in its place while a sketch is open.
+                let start = matches!(tab, Tab::Part(RibbonTab::Solid | RibbonTab::Sketch));
                 let mut lead: Vec<(&'static CommandSpec, bool)> = Vec::new();
                 if start {
                     lead.push((commands::get("sketch").expect("the registry has Start sketch"), true));
@@ -115,7 +118,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                 && (tab != Tab::Part(RibbonTab::Solid) || crate::create_menu::shows(state, command))
                                 && !(start && command.id == "sketch")
                                 && command.id != "smart_dimension"
-                                && !(state.in_sketch() && matches!(command.id, "sketch" | "exit_sketch"))
                         })
                         .map(|(command, rank)| Tool { command, rank, width: card_width(ui, state, command, false) })
                         .collect();
@@ -138,8 +140,17 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                             ui.spacing_mut().item_spacing.x = GAP;
                             let mut drew_any = false;
                             for (command, primary) in &lead {
-                                if tool_card(ui, state, command, *primary).clicked() {
-                                    pending = Some(*command);
+                                if command.id == "sketch" && state.in_sketch() {
+                                    let width = card_width(ui, state, command, *primary);
+                                    if close_sketch_button(ui, width).clicked() {
+                                        state.push(AppAction::ExitSketch);
+                                    }
+                                } else {
+                                    let resp = tool_card(ui, state, command, *primary);
+                                    state.answers.tile(command.id, resp.rect);
+                                    if resp.clicked() {
+                                        pending = Some(*command);
+                                    }
                                 }
                                 drew_any = true;
                             }
@@ -165,6 +176,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                 }
                                 for (tool, _) in group.tools.iter().zip(shown).filter(|(_, on)| **on) {
                                     let resp = tool_card(ui, state, tool.command, false);
+                                    state.answers.tile(tool.command.id, resp.rect);
                                     if tool.command.id == "relations" {
                                         relations_anchor = resp.rect;
                                     }
@@ -185,6 +197,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                                     group_divider(ui);
                                 }
                                 let more = more_card(ui, state, "More", "More tools", &folded, &mut pending);
+                                for command in folded.iter().flat_map(|(_, tools)| tools) {
+                                    state.answers.tile(command.id, more);
+                                }
                                 if folded.iter().flat_map(|(_, tools)| tools).any(|c| c.id == "relations") {
                                     relations_anchor = more;
                                 }
@@ -342,8 +357,13 @@ fn fit(groups: &[Group], lead: f32, room: f32) -> Vec<Vec<bool>> {
 fn card_width(ui: &egui::Ui, state: &AppState, command: &CommandSpec, primary: bool) -> f32 {
     let font = if primary { theme::font_semibold(theme::text::SMALL) } else { theme::font_medium(theme::text::SMALL) };
     let width = |text: String| ui.painter().layout_no_wrap(text, font.clone(), Color32::PLACEHOLDER).size().x;
-    let changes = command.labels.iter().chain((!command.labels.is_empty()).then_some(&command.label));
-    let widest = changes.map(|label| width((*label).to_owned())).fold(width(card_caption(command, state)), f32::max);
+    let short = command.tile.unwrap_or(command.label);
+    let changes = command.labels.iter().copied().chain((!command.labels.is_empty()).then_some(short));
+    let mut widest = changes.map(|label| width(label.to_owned())).fold(width(card_caption(command, state)), f32::max);
+    // Start sketch and Close sketch share one place.
+    if command.id == "sketch" {
+        widest = widest.max(width("New Sketch".to_owned())).max(width(CLOSE_SKETCH.to_owned()));
+    }
     (widest + 16.0).max(if primary { 76.0 } else { 54.0 })
 }
 
@@ -570,30 +590,37 @@ fn tool_card(ui: &mut egui::Ui, state: &AppState, command: &'static CommandSpec,
     response.on_hover_text(format!("{accessible}\n{}", command.tip(state)))
 }
 
-fn close_sketch_button(ui: &mut egui::Ui) -> egui::Response {
-    let text = "Close sketch";
-    let galley =
-        ui.painter().layout_no_wrap(text.to_owned(), theme::font_semibold(theme::text::BODY), theme::on_danger());
-    let size = vec2(galley.size().x + 28.0, 36.0);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, text));
+const CLOSE_SKETCH: &str = "Close sketch";
+
+/// The red card that stands in Start sketch's place while a sketch is open.
+fn close_sketch_button(ui: &mut egui::Ui, width: f32) -> egui::Response {
+    let ink = theme::on_danger();
+    let galley = ui.painter().layout_no_wrap(CLOSE_SKETCH.to_owned(), theme::font_semibold(theme::text::SMALL), ink);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 48.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, CLOSE_SKETCH));
     let fill = if resp.hovered() { theme::danger().gamma_multiply(0.9) } else { theme::danger() };
-    ui.painter().rect_filled(rect, CornerRadius::same(7), fill);
-    ui.painter().galley(
-        pos2(rect.center().x - galley.size().x / 2.0, rect.center().y - galley.size().y / 2.0),
-        galley,
-        theme::on_danger(),
-    );
+    let stroke = if resp.has_focus() { Stroke::new(2.0, ink) } else { Stroke::NONE };
+    ui.painter().rect(rect, CornerRadius::same(theme::radii().tool), fill, stroke, StrokeKind::Inside);
+    let icon_size = theme::spacing().ribbon_icon_size;
+    let icon = Rect::from_center_size(pos2(rect.center().x, rect.top() + 17.0), vec2(icon_size, icon_size));
+    icons::paint(ui.painter(), icons::Icon::Cad("exit_sketch"), icon, ink);
+    let at = pos2(rect.center().x - galley.size().x / 2.0, rect.bottom() - galley.size().y - 5.0);
+    ui.painter().galley(at, galley, ink);
     resp.on_hover_text("Close sketch (Enter)")
 }
 
-fn sketch_status_pill(ui: &mut egui::Ui, status: &crate::sketch::SolveStatus) {
-    // As wide for every state, so the tools beside it stay where they are while drawing.
-    let font = || theme::font_semibold(theme::text::LABEL);
+/// As wide for every state, so the tools beside it stay where they are while drawing.
+fn pill_width(ui: &egui::Ui) -> f32 {
+    let font = theme::font_semibold(theme::text::LABEL);
     let widest = ["Under defined", "Fully defined", "Over defined", "Solver failed"]
-        .map(|text| ui.painter().layout_no_wrap(text.to_owned(), font(), Color32::PLACEHOLDER).size().x)
+        .map(|text| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER).size().x)
         .into_iter()
         .fold(0.0, f32::max);
+    widest + 20.0
+}
+
+fn sketch_status_pill(ui: &mut egui::Ui, status: &crate::sketch::SolveStatus) {
+    let font = || theme::font_semibold(theme::text::LABEL);
     let (text, fg, bg) = match status {
         crate::sketch::SolveStatus::Empty => ("Empty", theme::muted(), theme::chip()),
         crate::sketch::SolveStatus::UnderDefined => ("Under defined", theme::accent(), theme::accent_soft()),
@@ -603,7 +630,7 @@ fn sketch_status_pill(ui: &mut egui::Ui, status: &crate::sketch::SolveStatus) {
     };
     let words = ui.painter().layout_no_wrap(text.to_owned(), font(), fg);
     // A pill of its own height, not of the strip's.
-    let (pill, response) = ui.allocate_exact_size(vec2(widest + 20.0, words.size().y + 10.0), Sense::hover());
+    let (pill, response) = ui.allocate_exact_size(vec2(pill_width(ui), words.size().y + 10.0), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
     ui.painter().rect_filled(pill, theme::radii().pill, bg);
     ui.painter().galley(pill.center() - words.size() / 2.0, words, fg);

@@ -43,7 +43,8 @@ fn open(app: &mut App) {
     app.run_steps(4);
     assert!(session(app).relations_open);
 }
-/// The Relations menu, which is 220 wide. The options panel beside it has buttons of the same names.
+/// The Relations menu, which is 220 wide. Its options panel has buttons of the same names,
+/// so the test closes that panel before reopening the menu.
 fn menu(app: &App) -> Rect {
     let control = ribbon::painted(app).into_iter().find(|p| p.text == "Show all relations").unwrap();
     Rect::from_min_max(
@@ -127,6 +128,7 @@ fn relation_sets_apply_once_undo_together_and_survive_reopening() {
             after.status
         );
         proof(&mut app, &format!("{name}-applied"));
+        ribbon::close_options(&mut app);
         open(&mut app);
         assert!(!ribbon::control(&app, name, menu(&app)).enabled, "{name}: already applied");
         app.key_press(Key::Escape);

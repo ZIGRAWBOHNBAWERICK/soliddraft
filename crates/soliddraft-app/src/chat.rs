@@ -478,7 +478,7 @@ impl AppState {
                 self.chat.end_stream();
                 self.chat.current();
             }
-            Err(e) => self.note(e, NoteKind::Info),
+            Err(e) => self.note(e, NoteKind::Refused),
         }
     }
 
@@ -589,7 +589,7 @@ impl AppState {
         }
         match self.chat.book.get(id).map(|p| p.preview.clone()) {
             Some(preview) if preview.result.is_some() => self.chat.preview = Some((id.to_owned(), preview)),
-            _ => self.note("This proposal leaves no body to preview", NoteKind::Info),
+            _ => self.note("This proposal leaves no body to preview", NoteKind::Refused),
         }
     }
 

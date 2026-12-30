@@ -303,6 +303,11 @@ fn match_file(doc: &Document, old: &ImportStepFeature, new: &ImportStepFeature) 
         names.push(current);
         firsts.push(first);
     }
+    let labels = doc.kernel().source_body_labels(new.format, &new.source).unwrap_or_default();
+    let new_solids = match new.format {
+        ImportFormat::Mesh => Vec::new(),
+        format => doc.kernel().source_solids(format, &new.source).unwrap_or_default(),
+    };
     let edits_for = |pairs: &[BTreeMap<String, String>]| -> Vec<(FeatureId, soliddraft_model::FeatureKind)> {
         imports
             .iter()
@@ -311,6 +316,7 @@ fn match_file(doc: &Document, old: &ImportStepFeature, new: &ImportStepFeature) 
             .map(|(index, ((id, _), replaced))| {
                 let mut import = new.clone();
                 import.source_solid = replaced.source_solid.clone();
+                import.take_body_name(&new_solids, &labels);
                 import.pose = imports[index].1.pose.clone();
                 import.source_bound_names = true;
                 import.face_names =
@@ -657,13 +663,34 @@ fn finish_in(
         Ok((_, refusals)) => {
             state.import_refusals.retain(|r| r.file != file || r.format != format);
             if !refusals.is_empty() {
-                report::keep_refusal(state, file, format, refusals.join(" "));
+                report::keep_refusal(state, file.clone(), format, refusals.join(" "));
             }
         }
-        Err(CommitError::Refused(reason)) => report::keep_refusal(state, file, format, reason.clone()),
+        Err(CommitError::Refused(reason)) => report::keep_refusal(state, file.clone(), format, reason.clone()),
         Err(CommitError::Review(_)) => {}
     }
+    if result.is_ok() {
+        name_after_file(state, &file);
+    }
     result.map(|(id, _)| id)
+}
+
+/// A part that had no name of its own, and that is nothing but `file`, is called as the file.
+/// A part open under that name already keeps it, and this one is numbered.
+fn name_after_file(state: &mut AppState, file: &str) {
+    let of_the_file =
+        |f: &crate::document::Feature| matches!(&f.kind, FeatureKind::ImportStep(import) if import.source_name == file);
+    let only_the_file = state.doc.features.iter().all(of_the_file);
+    if !state.doc.never_named() || !only_the_file {
+        return;
+    }
+    let stem = crate::file::part_name(std::path::Path::new(file));
+    let this = state.doc.instance();
+    let others: Vec<String> =
+        state.open_parts().iter().filter(|p| p.instance != this).map(|p| p.name.to_lowercase()).collect();
+    let numbered = (2..).map(|n| format!("{stem} {n}"));
+    let name = std::iter::once(stem.clone()).chain(numbered).find(|name| !others.contains(&name.to_lowercase()));
+    state.doc.called(&name.expect("the numbers go on"));
 }
 
 /// Whether the part is still the one the file was reviewed for.
@@ -719,7 +746,7 @@ pub(crate) fn make_exact(ctx: &egui::Context, state: &mut AppState, id: FeatureI
 
 fn show_exact(state: &mut AppState, name: &str, made: Result<(), String>) {
     match made {
-        Ok(()) => state.note(format!("The body of {name} is exact"), NoteKind::Info),
+        Ok(()) => state.note(format!("The body of {name} is exact"), NoteKind::Answer),
         Err(why) => state.note(why, NoteKind::Error),
     }
 }
@@ -732,15 +759,18 @@ struct Prepared {
 }
 
 fn prepare(doc: &Document, preview: &Preview) -> Result<Prepared, String> {
-    let feature = preview.feature.clone();
+    let mut feature = preview.feature.clone();
+    let solids = match preview.replacement {
+        _ if feature.format == ImportFormat::Mesh => Vec::new(),
+        None => doc.kernel().source_solids(feature.format, &feature.source).map_err(plain)?,
+        // A file that replaces one is read whole, and what cannot be read is said by its build.
+        Some(_) => doc.kernel().source_solids(feature.format, &feature.source).unwrap_or_default(),
+    };
+    let labels = doc.kernel().source_body_labels(feature.format, &feature.source).unwrap_or_default();
+    feature.take_body_name(&solids, &labels);
     let mut command = match preview.replacement {
         Some(id) => Command::EditFeature { id, kind: FeatureKind::ImportStep(feature) },
         None => {
-            let solids = if feature.format == ImportFormat::Mesh {
-                Vec::new()
-            } else {
-                doc.kernel().source_solids(feature.format, &feature.source).map_err(plain)?
-            };
             // An imported body comes first in its own body of the part, so one more needs a new one.
             let begun = doc.model().live_bodies().iter().any(|(key, _)| *key == doc.active_body);
             if solids.len() < 2 && begun {
@@ -752,6 +782,7 @@ fn prepare(doc: &Document, preview: &Preview) -> Result<Prepared, String> {
                         .map(|entity| {
                             let mut selected = feature.clone();
                             selected.source_solid = Some(entity);
+                            selected.take_body_name(&[], &labels);
                             selected
                         })
                         .collect(),
@@ -986,7 +1017,7 @@ fn show_result(state: &mut AppState, preview: Preview, committed: Result<Feature
             } else {
                 format!("Imported {} body", format.label())
             },
-            NoteKind::Info,
+            NoteKind::Answer,
         ),
         Err(CommitError::Review(error)) => {
             // The file can be reviewed again, so the dialog stays.

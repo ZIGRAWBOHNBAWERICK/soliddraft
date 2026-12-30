@@ -997,9 +997,17 @@ fn take_opened(state: &mut AppState, ctx: &egui::Context) {
                 continue;
             }
         };
+        let drawing = for_drawing && state.drawing.is_active();
+        if let Some(open) = crate::tabs::has_assembly(state, &doc) {
+            if drawing {
+                crate::tabs::take_in_hand(state, open)
+            } else {
+                crate::tabs::show(state, open)
+            }
+            continue;
+        }
         let n = doc.assembly().components.len();
         let settled = doc.settled_on_open();
-        let drawing = for_drawing && state.drawing.is_active();
         show(state, AssemblySession::new(doc, scene));
         if drawing {
             crate::tabs::set_front(state, Tab::Drawing);

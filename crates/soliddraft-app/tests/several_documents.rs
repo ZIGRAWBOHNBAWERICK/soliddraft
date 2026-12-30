@@ -235,8 +235,10 @@ fn every_assembly_and_drawing_has_a_tab_of_its_own() {
 
 /// Clicks a tab, which goes by its whole name also where that is cut short.
 fn go_to(app: &mut App, title: &str) {
-    let rect = app.get_by_role_and_label(egui::accesskit::Role::Button, title).rect();
-    ribbon::click_at(app, rect.center());
+    let named = app.query_all_by_role_and_label(egui::accesskit::Role::Button, title);
+    let bar = ribbon::window(app).top() + 36.0;
+    let at = named.map(|tab| tab.rect().center()).find(|at| at.y < bar).expect("the tab");
+    ribbon::click_at(app, at);
     app.run_steps(4);
 }
 

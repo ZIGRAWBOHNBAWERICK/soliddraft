@@ -348,15 +348,30 @@ pub fn bring_forward(state: &mut AppState, id: DocumentId) {
     }
 }
 
+/// The tab that has this assembly already, with changes of its own or as this file has it. A drawing
+/// asks for its assembly while the user may be opening or restoring that too.
+pub(crate) fn has_assembly(state: &AppState, doc: &soliddraft_assembly::AssemblyDocument) -> Option<DocumentId> {
+    let path = doc.path()?;
+    let same = |s: &&AssemblySession| s.doc.id() == doc.id() && s.doc.path() == Some(path);
+    let open = assemblies(state).find(same)?;
+    (open.doc.is_unsaved() || open.doc.revision() == doc.revision()).then_some(open.instance)
+}
+
 /// Shows `doc` without closing anything. It takes the place of the blank part the window starts
 /// with, or of an unchanged copy of its own file, which it reads again; else it takes a tab of its
 /// own, so no work is lost and no document inherits another's view.
 pub fn arrive(state: &mut AppState, doc: Document) {
     // An open sketch or editor ends first, however the part arrives.
     state.end_document_views();
+    let same = |open: &Document| {
+        !open.dirty && open.path.is_some() && open.path == doc.path && open.model().id() == doc.model().id()
+    };
+    let waits = state.tabs.parts().find(|part| same(&part.doc)).map(|part| part.doc.instance());
+    if let Some(id) = waits.filter(|_| !same(&state.doc)) {
+        take_in_hand(state, id);
+    }
     let replaces_blank = retire_blank(state) || untouched(&state.doc);
-    let same = state.doc.path == doc.path && state.doc.model().id() == doc.model().id();
-    let reloads = !state.doc.dirty && state.doc.path.is_some() && same;
+    let reloads = same(&state.doc);
     if reloads {
         state.doc = doc;
     } else if replaces_blank {

@@ -1423,48 +1423,81 @@ fn a_drag_solves_the_parts_it_can_move_and_leaves_the_others() {
     std::fs::remove_dir_all(r.dir).unwrap();
 }
 
-/// A drag that was let go is kept, whatever comes before its last step is solved: another drag, an
-/// edit, an undo, which takes back the drag alone, or a save.
+/// A host that takes every step of a drag and never answers.
+#[derive(Default)]
+struct Silent(std::sync::Mutex<Vec<std::sync::mpsc::Sender<Result<soliddraft_assembly::MotionAnswer, String>>>>);
+
+impl soliddraft_assembly::MotionHost for Silent {
+    fn start(
+        &self,
+        _: Arc<Vec<u8>>,
+        _: soliddraft_assembly::MotionTask,
+        _: &soliddraft_kernel_api::Interrupt,
+    ) -> soliddraft_assembly::MotionReply {
+        let (send, reply) = std::sync::mpsc::channel();
+        self.0.lock().unwrap().push(send);
+        reply
+    }
+}
+
+/// A drag that was let go is kept, whether its last step is solved by then or not, and whatever
+/// comes before it is: another drag, an edit, an undo, which takes back the drag alone, or a save.
 #[test]
 fn a_released_drag_is_never_lost() {
     use soliddraft_assembly::Pull;
     let mut r = rig("released", Profile::Circle);
     hinge(&mut r.doc, "Hinge", r.a, r.b);
-    let (path, depth) = (occurrence(r.b), r.doc.undo_depth());
-    let start = world(&r.doc, &path);
-    let let_go = |doc: &mut AssemblyDocument| {
-        doc.begin_drag(path.clone()).unwrap();
-        doc.drag_beside();
-        for turn in [0.2, 0.9] {
-            let turn = [DVec3::Z * turn, DVec3::ZERO];
-            doc.pull_drag(Pull::turn(DVec3::ZERO, start.rotation, [DVec3::ZERO; 2], turn)).unwrap();
-        }
-        doc.commit_drag().unwrap();
-        assert!(doc.drag_released() && doc.is_dirty());
-    };
-    let turned = |at: Placement| at.rotation.angle_between(start.rotation);
-    let_go(&mut r.doc);
-    r.doc.cancel_drag();
-    assert_eq!((r.doc.undo_depth(), r.doc.drag_released()), (depth + 1, false));
-    assert!((turned(world(&r.doc, &path)) - 0.9).abs() < 1e-6);
-    assert!(r.doc.undo());
-
-    let_go(&mut r.doc);
-    assert!(r.doc.undo());
-    assert_eq!((r.doc.undo_depth(), world(&r.doc, &path)), (depth, start));
-
-    let_go(&mut r.doc);
-    r.doc.begin_drag(path.clone()).unwrap();
-    assert!((turned(world(&r.doc, &path)) - 0.9).abs() < 1e-6);
-    r.doc.cancel_drag();
-    assert_eq!(r.doc.undo_depth(), depth + 1);
-    assert!(r.doc.undo());
-
-    let_go(&mut r.doc);
     r.doc.save(None).unwrap();
-    assert!(!r.doc.is_dirty());
-    let opened = AssemblyDocument::open(&r.file, options()).unwrap();
-    assert!((turned(world(&opened, &path)) - 0.9).abs() < 1e-6);
+    let path = occurrence(r.b);
+    // Its own thread can answer before the release or after it.
+    for answer in ["to come", "there", "at any time"] {
+        for next in ["another drag", "an edit", "an undo", "a save"] {
+            let what = format!("the answer {answer}, then {next}");
+            let mut doc = AssemblyDocument::open(&r.file, options()).unwrap();
+            doc.finish_loading();
+            if answer == "to come" {
+                doc.set_motion_host(Arc::new(Silent::default()));
+            }
+            let (start, depth) = (world(&doc, &path), doc.undo_depth());
+            let turned = |doc: &AssemblyDocument| world(doc, &path).rotation.angle_between(start.rotation);
+            doc.begin_drag(path.clone()).unwrap();
+            doc.drag_beside();
+            for turn in [0.2, 0.9] {
+                let turn = [DVec3::Z * turn, DVec3::ZERO];
+                doc.pull_drag(Pull::turn(DVec3::ZERO, start.rotation, [DVec3::ZERO; 2], turn)).unwrap();
+            }
+            if answer == "there" {
+                wait_motion(&mut doc);
+            }
+            doc.commit_drag().unwrap();
+            let (released, kept) = (doc.drag_released(), doc.undo_depth() == depth + 1);
+            assert!(released != kept && doc.is_dirty(), "{what}: released {released}, kept {kept}");
+            assert!(answer == "at any time" || released == (answer == "to come"), "{what}");
+            match next {
+                "another drag" => {
+                    doc.begin_drag(path.clone()).unwrap();
+                    assert!((turned(&doc) - 0.9).abs() < 1e-6, "{what}");
+                    doc.cancel_drag();
+                }
+                // Every edit starts with this.
+                "an edit" => doc.cancel_drag(),
+                "an undo" => {
+                    assert!(doc.undo(), "{what}");
+                    assert_eq!((doc.undo_depth(), world(&doc, &path)), (depth, start), "{what}");
+                    continue;
+                }
+                _ => {
+                    doc.save(None).unwrap();
+                    assert!(!doc.is_dirty(), "{what}");
+                    doc = AssemblyDocument::open(&r.file, options()).unwrap();
+                    assert!((turned(&doc) - 0.9).abs() < 1e-6, "{what}");
+                    continue;
+                }
+            }
+            assert_eq!((doc.undo_depth(), doc.drag_released()), (depth + 1, false), "{what}");
+            assert!((turned(&doc) - 0.9).abs() < 1e-6, "{what}");
+        }
+    }
     std::fs::remove_dir_all(r.dir).unwrap();
 }
 

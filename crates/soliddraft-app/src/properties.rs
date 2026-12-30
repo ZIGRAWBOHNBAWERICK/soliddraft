@@ -1082,6 +1082,16 @@ fn selection(ui: &mut egui::Ui, state: &mut AppState) {
             Selection::Reference(_) => "Reference",
         };
         theme::section_label(ui, kind);
+        // The body and a feature have mass properties: what is being done about them, or why
+        // there are none, stands where they will.
+        let measured = match sel {
+            Selection::Feature(id) => Some(id),
+            Selection::Body => state.doc.display_index().map(|last| state.doc.features[last].id),
+            _ => None,
+        };
+        if let Some(message) = measured.and_then(|id| state.mass.message(&state.doc, id)) {
+            note(ui, message, theme::muted());
+        }
         egui::Grid::new("props").num_columns(2).spacing([12.0, 5.0]).show(ui, |ui| {
             for (k, v) in &info.details {
                 ui.label(egui::RichText::new(k).size(theme::text::LABEL).color(theme::muted()));
@@ -1096,7 +1106,7 @@ fn selection(ui: &mut egui::Ui, state: &mut AppState) {
         });
         if sel == Selection::Body {
             part_panel(ui, state);
-            material_panel(ui, state);
+            material_panel(ui, state, &info.details);
             appearance_panel(ui, state, AppearanceTarget::Part, None);
             if ui.button("Body appearance…").clicked() {
                 state.push(AppAction::ShowBodyAppearance);
@@ -1115,9 +1125,6 @@ fn selection(ui: &mut egui::Ui, state: &mut AppState) {
             && f.status != FeatureStatus::Inactive
         {
             dimension_field(ui, state, id, &f.kind);
-            if let Some(message) = state.mass.message(&state.doc, id) {
-                note(ui, message, theme::muted());
-            }
         }
         if matches!(sel, Selection::Feature(_))
             && let Some(sketch) = crate::in_context::links::selected_sketch(state)
@@ -1301,13 +1308,14 @@ pub(crate) fn part_panel(ui: &mut egui::Ui, state: &mut AppState) {
     }
 }
 
-fn material_panel(ui: &mut egui::Ui, state: &mut AppState) {
+/// `info_rows` are the rows the panel shows for the body.
+fn material_panel(ui: &mut egui::Ui, state: &mut AppState, info_rows: &[(String, String)]) {
     static CATALOG: std::sync::OnceLock<soliddraft_materials::Catalog> = std::sync::OnceLock::new();
     let catalog = CATALOG.get_or_init(soliddraft_materials::Catalog::built_in);
     let current = state.doc.material();
     let mut selected = state.doc.material_assignment().cloned();
     let before = selected.clone();
-    let mut error = None;
+    let mut calculate = false;
     section(ui, "Material", |ui| {
         if ui.button("Material library…").clicked() {
             state.material_dialog = Some(crate::material_dialog::Dialog::new(&state.doc, None));
@@ -1338,37 +1346,14 @@ fn material_panel(ui: &mut egui::Ui, state: &mut AppState) {
                 }
             }
         }
-        if let Some(index) = state.doc.display_index() {
-            let id = state.doc.features[index].id;
-            if ui.button("Calculate mass").clicked() {
-                error = state.mass.request(&state.doc, id, ui.ctx()).err();
-            }
-            if state.doc.proof_state().current_proved_display()
-                && let Some(body) = state.doc.display_body()
-                && let Some(properties) = crate::measure::mass::cached(&state.doc, body)
-            {
-                if let Some(words) = state.doc.kernel_body_accuracy_words(body) {
-                    hint(ui, &words);
-                }
-                ui.label(format!("Volume: {}", properties.volume.text(3, "mm³")));
-                let material =
-                    state.doc.model().body_material(state.doc.active_body, state.doc.model().active_configuration());
-                match soliddraft_materials::mass::of_body(&properties, material) {
-                    Ok(mass) => {
-                        ui.label(format!("Mass: {}", mass.kg.text(6, "kg")));
-                    }
-                    Err(why) => {
-                        ui.label(format!("Mass: {why}"));
-                    }
-                }
-            }
-            if let Some(message) = state.mass.message(&state.doc, id) {
-                hint(ui, &crate::measure::mass::refusal(message));
-            }
+        // The panel's own rows, above, show what comes of it.
+        calculate = state.doc.display_index().is_some() && ui.button("Calculate mass").clicked();
+        if let Some((_, mass)) = info_rows.iter().find(|(label, _)| label == "Mass") {
+            ui.label(format!("Mass: {mass}"));
         }
     });
-    if let Some(error) = error {
-        state.note(error, crate::state::NoteKind::Error);
+    if calculate {
+        state.push(AppAction::MeasureMassProperties);
     }
     if selected != before {
         let material = selected.as_ref().and_then(|id| catalog.material(id)).map(|(_, m)| m.clone());

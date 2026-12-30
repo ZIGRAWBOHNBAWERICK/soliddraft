@@ -48,7 +48,7 @@ fn lean(surface: &Surface, sense: Sense, pull: Vec3) -> Result<Lean, catallax_nu
     let at = |sine: Box<dyn Fn(Vec3) -> Option<f64>>| Ok(Lean::At { sine, straight });
     match surface {
         Surface::Plane(_) => {
-            let normal = outward_plane(surface, sense)?.1;
+            let normal = outward_plane(surface, sense, 0.0)?.1;
             // The sense is in the normal already.
             Ok(normal.map_or(Lean::Display, |n| Lean::Even(n.dot(pull))))
         }

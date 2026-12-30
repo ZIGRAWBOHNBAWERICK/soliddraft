@@ -178,12 +178,15 @@ fn step_name(doc: &AssemblyDocument, id: u32) -> (String, bool) {
     (format!("{}. {}", i + 1, what.join(", ")), true)
 }
 
+/// The panel's own name, for what keeps clear of it.
+pub(crate) const ID: &str = "motion_panel";
+
 /// The panel, while it is open and an assembly is the document worked on.
 pub fn panel(root: &mut Ui, state: &mut AppState) {
     if !state.assembly.timeline.open || !state.assembly.is_active() {
         return;
     }
-    egui::Panel::bottom("motion_panel")
+    egui::Panel::bottom(ID)
         .resizable(true)
         .default_size(214.0)
         .size_range(140.0..=520.0)

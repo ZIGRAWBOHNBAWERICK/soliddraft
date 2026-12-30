@@ -260,7 +260,7 @@ fn an_old_file_is_written_over_only_for_its_own_document_and_as_it_was_written()
     act(&mut app, AssemblyAction::Show);
     let png = case.path("rig.png");
     let old = picture(&mut app, &png);
-    let named = format!("{BEHIND} So does rig.png, which Update writes again.");
+    let named = format!("{BEHIND} The file rig.png does too, and Update writes it again.");
     assert_eq!(text(&app, Shown::Assembly), named);
 
     act(&mut app, AssemblyAction::ShowPart);
@@ -352,13 +352,14 @@ fn a_part_inside_a_subassembly_has_one_answer() {
     tool(&mut app, "save", json!({ "path": block }));
     app.state_mut().state.assembly.session.as_mut().unwrap().assume_quick();
     act(&mut app, AssemblyAction::Show);
-    let inside = "block has changed. The assembly shows it as it was. It is in sub: open that, update it and save it.";
+    let inside =
+        "block has changed. The assembly shows it as it was. To change that, open sub, update it there and save it.";
     assert_eq!(text(&app, Shown::Assembly), inside);
     act(&mut app, AssemblyAction::Update);
     let note = app.state().state.note.as_ref().map(|n| n.text.clone()).unwrap_or_default();
-    assert!(note.starts_with("block has changed. ") && note.contains("It is in sub: "), "{note}");
+    assert!(note.starts_with("block has changed. ") && note.contains("open sub, update it there"), "{note}");
     picture(&mut app, &case.path("rig.png"));
-    assert_eq!(text(&app, Shown::Assembly), format!("{inside} So does rig.png."));
+    assert_eq!(text(&app, Shown::Assembly), format!("{inside} The file rig.png does too."));
 }
 
 /// Files changed outside the app: below a drawing whose assembly is closed, below an open

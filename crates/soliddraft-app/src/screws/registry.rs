@@ -12,7 +12,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             .assembly()
             .on(Tab::Assembly, "Component", Rank::Often)
             .run(|_| AppAction::Assembly(AssemblyAction::Screws(ScrewAction::Open)))
-            .lit(|s| s.assembly.screws.open)
+            .lit(|s| s.assembly.screws.open && s.properties_shown())
             .agents(
                 Agents::Mcp,
                 "One screw per hole, with its washers and nut, held by Concentric and Coincident mates. Size, length \

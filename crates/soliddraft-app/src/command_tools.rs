@@ -2053,6 +2053,11 @@ pub fn feature_params() -> Vec<(&'static str, Value)> {
     vec![("name", string("The feature's tree name, such as Boss-Extrude1"))]
 }
 
+/// The `mass_properties` tool's parameters.
+pub fn mass_params() -> Vec<(&'static str, Value)> {
+    vec![("name", optional(string("The feature's tree name, such as Boss-Extrude1; leave out for the part's body")))]
+}
+
 /// The `measure` tool's parameters.
 pub fn measure_params() -> Vec<(&'static str, Value)> {
     crate::measure::tools::pair_params()
@@ -5140,15 +5145,21 @@ impl CommandTools<'_> {
         Ok(v)
     }
 
-    fn mass_properties(&self, name: &str) -> Result<Value, String> {
+    /// Of the feature called `name`, or of the part's body without one.
+    fn mass_properties(&self, name: Option<&str>) -> Result<Value, String> {
         let doc = &*self.doc;
-        let id = feature_by_name(doc, name)?;
+        let id = match name {
+            Some(name) => feature_by_name(doc, name)?,
+            None => doc.display_index().map(|last| doc.features[last].id).ok_or("the part has no body to measure")?,
+        };
+        let name = doc.feature(id).map_or("", |f| f.name.as_str());
         let mass = doc.measure_mass(id).map_err(|why| format!("`{name}` has no volume or mass to give: {why}"))?;
         let mut result = json!({
             "feature": name,
             "volume_mm3": null,
             "area_mm2": round(mass.area),
             "centre_of_mass": kvec(mass.centroid),
+            "mass_error": crate::measure::mass::error_words(&mass),
         });
         mass.volume.rounded(round).write(&mut result, "volume_mm3");
         if let Some(accuracy) = doc.feature(id).and_then(|f| f.body).and_then(|body| crate::fit::json(doc, body)) {
@@ -5358,7 +5369,7 @@ impl ToolHost for CommandTools<'_> {
             "feature" => {
                 self.feature(input["name"].as_str().unwrap_or_default(), input["import_evidence"] == true)
             }
-            "mass_properties" => self.mass_properties(input["name"].as_str().unwrap_or_default()),
+            "mass_properties" => self.mass_properties(input["name"].as_str()),
             // The app answers these from its open assembly; a part's tools have none.
             "assembly_mass_properties" | "assembly_bom" | "assembly_robot" | "assembly_parts" | "assembly_replace"
             | "assembly_mirror" | "assembly_pattern" | "assembly_delete_pattern" | "assembly_hole_series"

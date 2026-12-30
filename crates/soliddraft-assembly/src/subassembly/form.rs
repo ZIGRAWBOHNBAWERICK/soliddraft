@@ -118,9 +118,9 @@ impl AssemblyDocument {
         let root_path = self
             .path()
             .map(Path::to_path_buf)
-            .ok_or_else(|| invalid("save the assembly first: the new file's references are relative to it"))?;
+            .ok_or_else(|| invalid("Save the assembly first: the new file is placed relative to it"))?;
         let truth = self.assembly().clone();
-        let selected = selection(&truth, request)?;
+        let selected = selection(self, &truth, request)?;
         let destination = soliddraft_document::kind::saved_path(&request.path, DocKind::Assembly);
         if DocKind::of_path(&request.path) != Some(DocKind::Assembly) {
             return Err(invalid("the new file's name must end in .dwasm"));
@@ -463,7 +463,8 @@ fn publish(path: &Path, bytes: &[u8], interrupted: bool) -> Result<(), FormRefus
 }
 
 /// The selected components, in order, each a part placed directly in the root.
-fn selection(truth: &Assembly, request: &FormRequest) -> Result<Vec<ComponentId>, FormRefusal> {
+fn selection(doc: &AssemblyDocument, truth: &Assembly, request: &FormRequest) -> Result<Vec<ComponentId>, FormRefusal> {
+    let names = |path: &OccurrencePath| doc.listed_names([path]).remove(0);
     if request.paths.is_empty() {
         return Err(invalid("select the parts to form into a sub-assembly"));
     }
@@ -472,20 +473,22 @@ fn selection(truth: &Assembly, request: &FormRequest) -> Result<Vec<ComponentId>
         let c = match path.steps() {
             [step] if step.member.is_none() => step.component,
             _ => {
-                return Err(
-                    invalid(format!("{path} is not one of the root's own components")).caused_by(path.to_string())
-                );
+                return Err(invalid(format!(
+                    "{} is inside a sub-assembly. Choose parts placed in this assembly itself.",
+                    names(path)
+                ))
+                .caused_by(path.to_string()));
             }
         };
         if out.contains(&c) {
-            return Err(invalid(format!("{path} is selected twice")).caused_by(path.to_string()));
+            return Err(invalid(format!("{} is selected twice", names(path))).caused_by(path.to_string()));
         }
         let component = truth
             .component(c)
             .ok_or_else(|| invalid(format!("the assembly has no component {c}")).caused_by(path.to_string()))?;
         let source = truth.source(component.source).ok_or_else(|| invalid(format!("component {c} has no source")))?;
         if source.document.kind != DocKind::Part {
-            return Err(unsupported(format!("{path} is a sub-assembly; this version forms parts placed in the root"))
+            return Err(unsupported(format!("{} is a sub-assembly. Choose parts only.", names(path)))
                 .caused_by(path.to_string()));
         }
         out.push(c);
@@ -497,7 +500,8 @@ fn selection(truth: &Assembly, request: &FormRequest) -> Result<Vec<ComponentId>
 }
 
 /// Refuses what the new file could not carry whole: anything but default visibility,
-/// colour and quality, patterns, overrides and configurations on the selected parts.
+/// colour and quality, patterns, overrides and configurations on the selected parts. Each
+/// refusal names the part as the tree does and says what to do about it.
 fn check_carried(
     doc: &AssemblyDocument,
     truth: &Assembly,
@@ -505,42 +509,42 @@ fn check_carried(
     paths: &[OccurrencePath],
 ) -> Result<(), FormRefusal> {
     let refuse = |c: &ComponentId, what: &str| {
-        Err(unsupported(format!("component {c} {what}; this version forms parts in their default state"))
-            .caused_by(c.to_string()))
+        let name = doc.listed_names([&OccurrencePath::from(*c)]).remove(0);
+        Err(unsupported(format!("{name} {what}")).caused_by(c.to_string()))
     };
     for c in chosen {
         let component = truth.component(*c).expect("checked");
         if component.hidden || component.suppressed {
-            return refuse(c, "is hidden or suppressed");
+            return refuse(c, "is hidden or suppressed. Show it first.");
         }
         if truth.patterns.iter().any(|p| p.seeds.contains(c) || p.rule.follows() == Some(*c)) {
-            return refuse(c, "seeds a pattern or is followed by one");
+            return refuse(c, "belongs to a pattern. Delete the pattern first.");
         }
         let lost = |m: &crate::mates::Mate| truth.unresolved_mates.contains(&m.id()) && m.components().contains(c);
         if truth.known_mates().any(lost) {
-            return refuse(c, "has a mate that needs fixing");
+            return refuse(c, "has a mate that needs fixing. Fix or delete the mate first.");
         }
         let under = |p: &OccurrencePath| p.steps().first().is_some_and(|s| s.component == *c);
         if truth.overrides.iter().any(|o| under(&o.path)) {
-            return refuse(c, "has overrides");
+            return refuse(c, "has settings of its own in this assembly. Clear them first.");
         }
         if truth.appearances.iter().any(|a| under(&a.path)) {
-            return refuse(c, "has a colour of the assembly's");
+            return refuse(c, "has a colour given in this assembly. Clear the colour first.");
         }
         if truth.collision.iter().any(|a| under(&a.path)) {
-            return refuse(c, "has a collision shape of its own chosen");
+            return refuse(c, "has a collision shape chosen in this assembly. Clear it first.");
         }
         if truth.cuts.iter().any(|cut| under(&cut.start.path) || cut.parts.iter().any(under)) {
-            return refuse(c, "has a cut or hole series of the assembly's");
+            return refuse(c, "has an assembly cut or hole series. Delete it first.");
         }
         if truth.simulation.paths().any(under) {
-            return refuse(c, "has simulator values of its own");
+            return refuse(c, "has simulation values given in this assembly. Clear them first.");
         }
         if truth.explode.iter().any(|s| s.occurrences.iter().any(under)) {
-            return refuse(c, "is moved by the exploded view");
+            return refuse(c, "is moved by the exploded view. Delete its explode steps first.");
         }
         if !truth.configurations.is_unused() {
-            return refuse(c, "is in an assembly with configurations");
+            return refuse(c, "is in an assembly with configurations. Delete the configurations first.");
         }
     }
     for p in paths {
@@ -550,10 +554,9 @@ fn check_carried(
             .iter()
             .any(|o| o.path.parse::<OccurrencePath>().is_ok_and(|q| q.steps().starts_with(p.steps())))
         {
-            return Err(unsupported(format!(
-                "{p} is shown at a quality of its own; this version forms parts in their default state"
-            ))
-            .caused_by(p.to_string()));
+            let name = doc.listed_names([p]).remove(0);
+            let why = format!("{name} is shown at a quality of its own. Set it back to the assembly's first.");
+            return Err(unsupported(why).caused_by(p.to_string()));
         }
     }
     Ok(())

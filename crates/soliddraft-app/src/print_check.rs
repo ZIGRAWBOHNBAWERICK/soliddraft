@@ -14,6 +14,7 @@ pub struct Dialog {
     format: Format,
     pub requested_mm: f64,
     pub accuracy_mm: f64,
+    #[cfg(target_arch = "wasm32")]
     field_route: bool,
     pending: Option<mpsc::Receiver<Result<Export, String>>>,
     pub result: Option<Result<Export, String>>,
@@ -46,6 +47,7 @@ pub fn start(state: &mut AppState, format: Format, path: PathBuf, ctx: &egui::Co
         format,
         requested_mm,
         accuracy_mm: requested_mm,
+        #[cfg(target_arch = "wasm32")]
         field_route: model.active_field().is_some(),
         pending: None,
         result: None,
@@ -142,7 +144,6 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
                 update = crate::behind::banner::inline(ui, behind.as_ref());
                 return;
             }
-            ui.label(format!("Print route: {}", if dialog.field_route { "distance field" } else { "boundary model" }));
             ui.label(format!("Requested accuracy: {} mm", dialog.requested_mm));
             if dialog.accuracy_mm != dialog.requested_mm {
                 ui.label(format!(
@@ -198,8 +199,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
                             ));
                             ui.label(format!("Minimum detail kept: {} mm", report.minimum_detail_mm));
                             ui.label(format!(
-                                "Closed surface: {}. Self-intersection excluded: {}. Connected: {}.",
-                                report.closed, report.non_self_intersecting, report.connected
+                                "The surface {}, {} and {}.",
+                                if report.closed { "is closed" } else { "is not closed" },
+                                if report.non_self_intersecting { "does not cross itself" } else { "may cross itself" },
+                                if report.connected { "is in one piece" } else { "is in several pieces" }
                             ));
                         }
                         _ => {}

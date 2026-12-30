@@ -340,7 +340,7 @@ struct Making {
 fn prepare_drawing(state: &mut AppState, request: &AssemblyDrawingRequest) -> Result<Making, String> {
     let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
     if s.doc.is_dirty() || s.doc.path().is_none() {
-        return Err("save the assembly first: its drawing refers to the saved file".into());
+        return Err("Save the assembly first: its drawing refers to the saved file".into());
     }
     let templates = &library::library().templates;
     if !templates.iter().any(|t| t.id == request.template) {

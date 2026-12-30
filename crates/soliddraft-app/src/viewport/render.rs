@@ -25,7 +25,7 @@ use glam::{Mat4, Vec3};
 use soliddraft_kernel_api::BodyId;
 use soliddraft_materials::{Appearance, Shading};
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 pub const KIND_SHIFT: u32 = 30;
 /// Body flag of the line-only body that holds the thread marks (see `scene.wgsl`).
@@ -818,7 +818,7 @@ pub struct ViewportRenderer {
     sampler: wgpu::Sampler,
     shadow_view: wgpu::TextureView,
     sun: Option<SunFrame>,
-    /// What the shadow map was last drawn from: mesh version and preview.
+    /// What the shadow map was last drawn from: the upload of the bodies and the preview.
     shadow_key: Option<(u64, usize, bool)>,
     white: wgpu::TextureView,
     transparent: wgpu::TextureView,
@@ -826,8 +826,13 @@ pub struct ViewportRenderer {
     sh: [[f32; 4]; 9],
     targets: Option<Targets>,
     bodies: HashMap<BodyId, GpuBody>,
-    /// `u64::MAX` means nothing uploaded yet, so version 0 (an empty document) still uploads.
+    /// The meshes `bodies` were uploaded from, and their version. A part counts its versions for
+    /// itself and numbers its bodies for itself, so two parts can have both alike: it is the
+    /// meshes that tell them apart.
+    uploaded: HashMap<BodyId, Weak<DisplayMesh>>,
     mesh_version: u64,
+    /// Counts the uploads. What is made from the bodies is made again after each.
+    uploads: u64,
     /// Keyed by the `Arc` address of the ghost mesh; never dereferenced.
     ghost: Option<(usize, u32, GpuBody)>,
     /// Keyed like `ghost`.
@@ -1532,7 +1537,9 @@ impl ViewportRenderer {
             sh: env.irradiance,
             targets: None,
             bodies: HashMap::new(),
-            mesh_version: u64::MAX,
+            uploaded: HashMap::new(),
+            mesh_version: 0,
+            uploads: 0,
             ghost: None,
             context: Vec::new(),
             preview: None,
@@ -1863,12 +1870,14 @@ impl ViewportRenderer {
         self.ensure_targets(device, input.size_px, scale);
 
         let (version, meshes) = &input.meshes;
-        if *version != self.mesh_version
-            || self.bodies.len() != meshes.len()
-            || meshes.iter().any(|(id, _)| !self.bodies.contains_key(id))
-        {
+        let same = |(id, mesh): &(BodyId, Arc<DisplayMesh>)| {
+            self.uploaded.get(id).is_some_and(|old| std::ptr::eq(old.as_ptr(), Arc::as_ptr(mesh)))
+        };
+        if *version != self.mesh_version || self.uploaded.len() != meshes.len() || !meshes.iter().all(same) {
             self.bodies = meshes.iter().map(|(id, m)| (*id, self.upload_body(device, queue, m, 0))).collect();
+            self.uploaded = meshes.iter().map(|(id, mesh)| (*id, Arc::downgrade(mesh))).collect();
             self.mesh_version = *version;
+            self.uploads += 1;
         }
         match &input.ghost {
             Some((g, removes)) => {
@@ -1932,7 +1941,7 @@ impl ViewportRenderer {
         let daylight = look.shadows && show_faces && bounds.is_some();
         let shadows = daylight && section.is_none();
         let follows_model = input.controls.lighting.shadow_follows_model;
-        let shadow_key = (self.mesh_version, preview_key, follows_model);
+        let shadow_key = (self.uploads, preview_key, follows_model);
         let draw_shadow_map = shadows && self.shadow_key != Some(shadow_key);
         if daylight
             && (draw_shadow_map || self.sun.is_none())

@@ -440,7 +440,7 @@ fn the_strip_stays_still_when_a_label_changes() {
                 let card = nodes.find(|n| bounds.contains_rect(n.rect())).expect("it has a card").rect();
                 card.left().round() as i32
             };
-            shown.iter().map(|c| (c.id, left(c.label_in(&app.state().state)))).collect::<Vec<_>>()
+            shown.iter().map(|c| (c.id, left(c.tile_in(&app.state().state)))).collect::<Vec<_>>()
         };
         for width in (1100..=1500).step_by(16) {
             app.set_size(vec2(width as f32, 800.0));

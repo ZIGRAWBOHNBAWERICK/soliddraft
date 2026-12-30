@@ -69,6 +69,13 @@ pub enum PmiSource {
         /// The item's name in the part when the drawing was last brought up to it.
         item: String,
     },
+    /// A leader note Model items placed, following the size of that feature by name.
+    ModelItem {
+        /// The feature's name in the part.
+        feature: String,
+        /// The size's name in the feature's model dimensions.
+        name: String,
+    },
 }
 
 impl PmiSource {
@@ -76,7 +83,7 @@ impl PmiSource {
     pub fn item(&self) -> Option<&str> {
         match self {
             PmiSource::Item { item } | PmiSource::Located { item, .. } | PmiSource::Thread { item, .. } => Some(item),
-            PmiSource::Notes => None,
+            PmiSource::Notes | PmiSource::ModelItem { .. } => None,
         }
     }
 }

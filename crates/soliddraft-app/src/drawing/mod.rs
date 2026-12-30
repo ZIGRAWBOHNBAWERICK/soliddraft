@@ -2180,6 +2180,16 @@ pub(crate) fn import_model_items(state: &mut AppState) -> Result<String, String>
     if !s.model_is(ctx.id) {
         return Err("The open part is not the one this drawing shows".into());
     }
+    if ctx.doc.features.iter().any(|f| matches!(f.kind, crate::document::FeatureKind::ImportStep(_)))
+        && ctx
+            .doc
+            .features
+            .iter()
+            .filter(|f| !f.suppressed)
+            .all(|f| matches!(f.kind, crate::document::FeatureKind::ImportStep(_)))
+    {
+        return Ok("Model items: an opened STEP part has no sizes of its own to bring in".to_owned());
+    }
     let (items, skipped) = model_items(&ctx, &s.doc.drawing, s.sheet).map_err(|e| format!("Model items: {e}"))?;
     if items.is_empty() && skipped.is_empty() {
         return Ok("Model items: every model dimension is already on the sheet".to_owned());
@@ -2545,16 +2555,23 @@ fn model_items(
     let report =
         soliddraft_drawing::model_items::import_part(&mut copy, sheet, &ctx.part()).map_err(|e| e.to_string())?;
     let existing = &drawing.sheets[sheet].annotations;
-    let same = |a: &Annotation, b: &Annotation| match (&a.body, &b.body) {
-        (AnnotationKind::Dimension(x), AnnotationKind::Dimension(y)) => {
-            x.kind == y.kind
-                && a.anchors.len() == b.anchors.len()
-                && a.anchors
-                    .iter()
-                    .zip(&b.anchors)
-                    .all(|(p, q)| p.entity.model == q.entity.model && p.entity.role == q.entity.role)
+    let same = |a: &Annotation, b: &Annotation| {
+        let anchors_same = a.anchors.len() == b.anchors.len()
+            && a.anchors
+                .iter()
+                .zip(&b.anchors)
+                .all(|(p, q)| p.entity.model == q.entity.model && p.entity.role == q.entity.role);
+        match (&a.body, &b.body) {
+            (AnnotationKind::Dimension(x), AnnotationKind::Dimension(y)) => {
+                x.kind == y.kind && anchors_same
+            }
+            (AnnotationKind::HoleCallout { .. }, AnnotationKind::HoleCallout { .. }) => anchors_same,
+            (AnnotationKind::Note { .. }, AnnotationKind::Note { .. }) => match (&a.source, &b.source) {
+                (Some(x), Some(y)) => x == y,
+                _ => anchors_same,
+            },
+            _ => false,
         }
-        _ => false,
     };
     let items = copy.sheets[sheet]
         .annotations

@@ -1314,7 +1314,7 @@ fn row_of<'r>(source: &PmiSource, rows: &'r [PmiRow]) -> Option<&'r PmiRow> {
         PmiSource::Thread { feature, placement, .. } => rows.iter().find(|row| {
             row.feature.is_some_and(|f| f.0 == *feature) && row.placements.contains(&(*placement as usize))
         }),
-        PmiSource::Located { .. } | PmiSource::Notes => None,
+        PmiSource::Located { .. } | PmiSource::Notes | PmiSource::ModelItem { .. } => None,
     }
 }
 
@@ -1535,6 +1535,7 @@ pub(crate) fn refresh(
                             .iter()
                             .any(|l| l.datum == *datum && (l.value * 1000.0).round() as i64 == *micrometres)
                 }),
+                PmiSource::ModelItem { .. } => true,
                 PmiSource::Item { .. } | PmiSource::Thread { .. } => {
                     match annotation_row(annotation, &source, all).filter(|(row, _)| row.applies()) {
                         Some((row, _))
@@ -2104,7 +2105,7 @@ pub fn shown(drawing: &Drawing) -> BTreeMap<String, usize> {
                     soliddraft_kernel_api::pmi::length_text(*micrometres as f64 / 1000.0)
                 )
             }
-            Some(PmiSource::Notes) | None => continue,
+            Some(PmiSource::Notes) | Some(PmiSource::ModelItem { .. }) | None => continue,
         };
         *count.entry(key).or_insert(0) += 1;
     }
@@ -2126,7 +2127,7 @@ pub fn not_from_part(drawing: &Drawing, items: &BTreeSet<String>) -> Vec<String>
                 | AnnotationKind::SurfaceFinish { .. }
                 | AnnotationKind::DatumTarget { .. }
                 | AnnotationKind::PositionFrame { .. } => true,
-                _ => annotation.source.is_some(),
+                _ => !matches!(annotation.source, Some(PmiSource::ModelItem { .. })) && annotation.source.is_some(),
             };
             let backed = match &annotation.source {
                 Some(PmiSource::Notes) => true,

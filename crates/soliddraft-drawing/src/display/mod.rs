@@ -1204,7 +1204,7 @@ fn annotation_items(sheet: &Sheet, a: &Annotation, ctx: &Context<'_>, list: &mut
             }
         }
         AnnotationKind::HoleCallout { text } => {
-            if let Some(c) = anchors.first() {
+            let (pos, halign) = if let Some(c) = anchors.first() {
                 let r = circle_radius(sheet, a).unwrap_or(4.0);
                 let u = sub(place, *c);
                 let u = if u.length() > 1e-9 {
@@ -1220,10 +1220,26 @@ fn annotation_items(sheet: &Sheet, a: &Annotation, ctx: &Context<'_>, list: &mut
                 push(items, polyline(&[on, place, end]), None, role);
                 items.push(arrow(on, u * -1.0, style, role, owner));
                 let halign = if right { Align::Left } else { Align::Right };
-                let pos = add(end, Vec2::new(if right { 1.0 } else { -1.0 }, 0.0));
-                text_at = Some((pos, 0.0, text.clone(), halign, VAlign::Centre));
+                (add(end, Vec2::new(if right { 1.0 } else { -1.0 }, 0.0)), halign)
             } else {
-                text_at = Some((place, 0.0, text.clone(), Align::Left, VAlign::Centre));
+                (place, Align::Left)
+            };
+            let lines: Vec<&str> = text.lines().collect();
+            let lines: Vec<&str> = if lines.is_empty() { vec![""] } else { lines };
+            let step = th * 1.7;
+            for (i, line) in lines.iter().enumerate() {
+                let dy = (lines.len() as f64 - 1.0) * step / 2.0 - i as f64 * step;
+                items.push(Item::Text(TextItem {
+                    pos: Point2::new(pos.u, pos.v + dy),
+                    height: th,
+                    angle: 0.0,
+                    text: (*line).to_owned(),
+                    halign,
+                    valign: VAlign::Centre,
+                    weight: Weight::Regular,
+                    role: text_role,
+                    owner,
+                }));
             }
         }
         AnnotationKind::CentreMark => {

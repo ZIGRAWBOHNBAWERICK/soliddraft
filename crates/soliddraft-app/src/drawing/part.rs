@@ -761,12 +761,11 @@ fn chamfer_dimensions(ctx: &PartContext<'_>, feature: u64, name: &str, p: &Chamf
         }
     }
     for eid in &ctx.topology.edges {
-        if let Ok(Curve3::Circle { center, normal, radius }) = ctx.kernel.edge_curve(ctx.body, eid.id) {
-            if let Some(face) = &face_at
-                && face.distance(center) <= (size + radius).max(1.0) * 4.0
-            {
-                circles.push((center, normal, radius));
-            }
+        if let Ok(Curve3::Circle { center, normal, radius }) = ctx.kernel.edge_curve(ctx.body, eid.id)
+            && let Some(face) = &face_at
+            && face.distance(center) <= (size + radius).max(1.0) * 4.0
+        {
+            circles.push((center, normal, radius));
         }
     }
     let line_ends = |eid: EdgeId| -> Option<[Vec3; 2]> {

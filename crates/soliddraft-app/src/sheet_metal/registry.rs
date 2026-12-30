@@ -208,7 +208,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
              millimetres from the pattern's lower left corner, seen from the base flange's upper side. Changes nothing.",
             Vec::new,
         ),
-        tile("export_flat_dxf", "Flat DXF", Icon::Save, "Export the flat pattern as a full-size DXF")
+        tile("export_flat_dxf", "Export flat pattern as DXF", Icon::Save, "Export the flat pattern as a full-size DXF")
+            .tile("Flat DXF")
             .run(|_| AppAction::ExportFlatDxf { path: None })
             .when(has_flange)
             .hint(needs_flange)

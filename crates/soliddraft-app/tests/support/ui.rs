@@ -366,7 +366,7 @@ pub fn reveal_command(app: &mut App, id: &str) -> Control {
     let label = match id {
         "sketch" if !app.state().state.in_sketch() => "Start sketch".to_owned(),
         "smart_dimension" => "Smart Dimension".to_owned(),
-        _ => command.label_in(&app.state().state),
+        _ => command.tile_in(&app.state().state),
     };
     let palette = palette_region(app);
     let on_strip = app

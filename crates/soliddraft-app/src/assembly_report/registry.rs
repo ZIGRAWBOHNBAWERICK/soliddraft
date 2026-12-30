@@ -28,10 +28,11 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
     vec![
         row(
             "assembly_mass_properties",
-            "Mass props",
+            "Assembly mass properties",
             Icon::Cad("mass"),
             "Calculate the mass properties of the whole assembly",
         )
+        .tile("Mass props")
         .on(Tab::AssemblyInspect, "Check", Rank::Core)
         .run(|_| toggle(Report::Mass))
         .lit(|s| s.assembly.report.open == Some(Report::Mass) && s.properties_shown())

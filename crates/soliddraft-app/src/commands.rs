@@ -2494,10 +2494,11 @@ fn registry() -> Vec<CommandSpec> {
 .undo(Undo::Step),
         cmd(
             "mass_properties",
-            "Mass props",
+            "Mass properties",
             Icon::Cad("mass"),
             "Volume, area, mass and centre of mass of what is selected, or of the part",
         )
+        .tile("Mass props")
         .on(Inspect, "Measure", Core)
         .run(|_| AppAction::MeasureMassProperties)
 .agents(
@@ -2533,7 +2534,8 @@ fn registry() -> Vec<CommandSpec> {
             .lit(crate::precision::shown)
             .when(|s| s.assembly.is_active() || s.doc.display_body().is_some())
             .app_only("Precision window"),
-        cmd("section", "Section", Icon::Cad("section"), "Cut the view open on a plane")
+        cmd("section", "Section view", Icon::Cad("section"), "Cut the view open on a plane")
+            .tile("Section")
             .on(Inspect, "Check", Core)
             .run(|_| AppAction::ToggleSection)
             .when(|s| !s.doc.meshes.is_empty() && s.editor.is_none() && !s.in_sketch())

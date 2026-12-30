@@ -221,7 +221,7 @@ fn sketch_keys_follow_every_preset_and_keep_custom_bindings() {
 
 /// The label a tool carries for assistive technology, on the strip and in a More menu.
 fn tool_label(app: &App, command: &commands::CommandSpec) -> String {
-    if command.id == "smart_dimension" { "Smart Dimension".to_owned() } else { command.label_in(&app.state().state) }
+    if command.id == "smart_dimension" { "Smart Dimension".to_owned() } else { command.tile_in(&app.state().state) }
 }
 
 /// The Sketch tab's tools as the registry lists them, without the two the strip leaves out.

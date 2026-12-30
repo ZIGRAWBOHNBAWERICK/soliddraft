@@ -234,7 +234,7 @@ impl Document {
             file: import.source_name.clone(),
             records: Vec::new(),
             changes: Vec::new(),
-            bytes: import.source.clone(),
+            bytes: import.source.to_vec(),
         };
         let mut edits: Vec<(String, StepPmiEdit)> = Vec::new();
         for item in &self.pmi().items {

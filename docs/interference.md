@@ -120,7 +120,7 @@ and is not measured further; its distance has a lower bound only.
 An imported part may have faces that meet only to within a tolerance, and a feature may build
 one within a stated tolerance. Such a part has no certified mesh. The kernel gives it a mesh
 and the greatest distance it was found to stray from the part's faces and edges
-(`Kernel::measured_mesh`), and that distance stands where the chord bound does. The
+(`Kernel::sampled_mesh`), and that distance stands where the chord bound does. The
 comparison is the same one.
 
 The distance is measured at points, not proven, so every result with such a part in it

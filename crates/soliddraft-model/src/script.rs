@@ -627,9 +627,12 @@ impl WholePart {
         let from = moved.iter().map(|id| (*id, name(id))).collect();
         let to = moved.iter().zip(first..).map(|(id, new)| (FeatureId(new), name(id))).collect();
         let failed = |error: serde_json::Error| CommandError::Invalid(error.to_string());
-        let named = with_feature_names(from, || serde_json::to_value((&self.contents, &script.calls)));
-        let named = named.map_err(failed)?;
-        (self.contents, script.calls) = with_feature_names(to, || serde_json::from_value(named)).map_err(failed)?;
+        // Imported files go through by their hash, so the features keep sharing their bytes.
+        let renamed = crate::source::by_hash(Default::default(), || {
+            let named = with_feature_names(from, || serde_json::to_value((&self.contents, &script.calls)))?;
+            with_feature_names(to, || serde_json::from_value(named))
+        });
+        (self.contents, script.calls) = renamed.0.map_err(failed)?;
         Ok(first + moved.len() as u32)
     }
 }

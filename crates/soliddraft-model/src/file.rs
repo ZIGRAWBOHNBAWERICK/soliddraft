@@ -78,6 +78,7 @@ use crate::document::{Document, PartView};
 use crate::feature::{DatumPlane, Feature, FeatureId};
 use crate::import_record::{Readings, reads_files};
 use crate::materials::{AppearanceAssignment, AppearanceTarget, MaterialAssignment, PartMaterials};
+use crate::source::{Named, SourceBytes, Sources, by_hash, kept_value, named_value, read_kept};
 use crate::view::{self, Visibility};
 
 pub mod saved_view;
@@ -275,6 +276,31 @@ struct Recipe {
     /// The edits that script does not say yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unsaid_edits: Vec<crate::script::UnsaidEdit>,
+    /// The files the features above name by hash, which [`part_text`] writes and
+    /// [`read_recipe`] takes first.
+    #[serde(default, skip_serializing, rename = "sources")]
+    _sources: serde::de::IgnoredAny,
+}
+
+/// `part.json`: the recipe, then each file its features hold, once.
+fn part_text(recipe: &Recipe) -> String {
+    #[derive(Serialize)]
+    struct Written<'a> {
+        #[serde(flatten)]
+        recipe: &'a Recipe,
+        #[serde(skip_serializing_if = "Named::nothing")]
+        sources: Named,
+    }
+    let write = || serde_json::to_string_pretty(&Written { recipe, sources: Named });
+    by_hash(Sources::default(), write).0.expect("a recipe always serialises") + "\n"
+}
+
+/// The recipe of a `part.json`, its features sharing the files of its `sources` table, which
+/// is taken out of `probe`, the same text as a value.
+fn read_recipe(text: &str, probe: &mut Value) -> serde_json::Result<Recipe> {
+    let table = probe.as_object_mut().and_then(|map| map.remove("sources"));
+    let sources = table.map(Sources::deserialize).transpose()?.unwrap_or_default();
+    by_hash(sources, || serde_json::from_str(text)).0
 }
 
 impl Recipe {
@@ -303,7 +329,7 @@ impl Recipe {
             }
         }
         fn read(part: &impl Serialize, new: fn(&str, &str) -> bool) -> bool {
-            serde_json::to_value(part).is_ok_and(|value| named(&value, new))
+            named_value(part).is_ok_and(|value| named(&value, new))
         }
         // An import and a scan hold a whole file and name nothing.
         let holds_file =
@@ -345,11 +371,11 @@ impl Snapshot {
     /// Encodes a recovery copy and returns the manifest describing those exact bytes.
     /// Display data and thumbnails are deliberately absent.
     pub fn encode(&self) -> Result<(Manifest, Vec<u8>), FileError> {
-        let truth = serde_json::to_value(&self.recipe)?;
+        let truth = named_value(&self.recipe)?;
         let mut m = part_manifest(self.id, &self.backend, &truth, self.readings.is_some(), &self.settings, &self.view);
         m.semantic_hash = as_stated(m.semantic_hash, &self.stated_revision);
         m.called.clone_from(&self.called);
-        let mut entries = vec![Entry::new(PART, (serde_json::to_string_pretty(&self.recipe)? + "\n").into_bytes())];
+        let mut entries = vec![Entry::new(PART, part_text(&self.recipe).into_bytes())];
         entries.extend(readings_entry(self.readings.as_ref())?);
         entries.extend(optional_entries(&self.settings, &self.view)?);
         let bytes = manifest::write_package(&m, &entries)?;
@@ -363,7 +389,7 @@ impl Document {
         Snapshot {
             id: self.id,
             recipe: self.recipe(),
-            readings: self.readings.to_value(&self.features),
+            readings: self.readings_value(),
             settings: self.settings.clone(),
             view: self.view.clone(),
             backend: self.kernel.backend(),
@@ -453,22 +479,24 @@ impl Document {
             opposite_of: self.opposite_of.clone(),
             script: self.filed_script(),
             unsaid_edits,
+            _sources: Default::default(),
         }
     }
 
     /// The part's `part.json`: features, parameters and references, no kernel state.
     pub fn part_json(&self) -> String {
-        serde_json::to_string_pretty(&self.recipe()).expect("a recipe always serialises") + "\n"
+        part_text(&self.recipe())
     }
 
-    /// The part's truth as JSON, what its hashes are computed over.
+    /// The part's truth as JSON, what its hashes are computed over. It names each imported
+    /// file by its hash and leaves the bytes out.
     pub fn truth(&self) -> Value {
-        serde_json::to_value(self.recipe()).expect("a recipe always serialises")
+        named_value(&self.recipe()).expect("a recipe always serialises")
     }
 
     /// The truth to hash, whose format may be another than [`Self::truth`] gives.
     pub(crate) fn hashed_truth(&self) -> Value {
-        serde_json::to_value(self.content()).expect("a recipe always serialises")
+        named_value(&self.content()).expect("a recipe always serialises")
     }
 
     /// The part's revision: BLAKE3 over its canonical truth, unsaved edits included.
@@ -493,7 +521,7 @@ impl Document {
     }
 
     fn manifest_for(&self, extras: &Extras<'_>) -> Manifest {
-        let readings = self.readings.to_value(&self.features).is_some();
+        let readings = self.readings_value().is_some();
         let mut m = part_manifest(self.id, &self.kernel.backend(), &self.truth(), readings, &self.settings, &self.view);
         m.semantic_hash = as_stated(m.semantic_hash, &self.stated_revision);
         m.called = self.called_in(extras.saved_as);
@@ -533,7 +561,7 @@ impl Document {
     /// The part file's bytes, with what `extras` adds or leaves out.
     pub fn to_bytes_with(&self, extras: &Extras<'_>) -> Result<Vec<u8>, FileError> {
         let mut entries = vec![Entry::new(PART, self.part_json().into_bytes())];
-        entries.extend(readings_entry(self.readings.to_value(&self.features).as_ref())?);
+        entries.extend(readings_entry(self.readings_value().as_ref())?);
         entries.extend(optional_entries(&self.settings, &self.view)?);
         let mut m = self.manifest_for(extras);
         if self.saves_display_data(extras) {
@@ -750,7 +778,7 @@ impl Document {
         manifest_format: Option<&str>,
         saved_by: Option<&str>,
     ) -> Result<Document, FileError> {
-        let probe: Value = serde_json::from_str(text)?;
+        let mut probe: Value = serde_json::from_str(text)?;
         let found = probe.get("format").and_then(|f| f.as_str()).unwrap_or_default().to_string();
         let known = |m: &u32| (1..=newest).contains(m);
         let Some(version) = format_major(&found, "soliddraft-part").filter(known) else {
@@ -762,7 +790,7 @@ impl Document {
             return Err(FileError::Invalid(format!("manifest format {tag} does not match part.json format {found}")));
         }
         let shared = probe.get("import_evidence").is_some();
-        let mut recipe: Recipe = serde_json::from_str(text)?;
+        let mut recipe = read_recipe(text, &mut probe)?;
         let mut ids: Vec<FeatureId> = recipe.features.iter().map(|f| f.id).collect();
         ids.sort();
         if ids.windows(2).any(|w| w[0] == w[1]) {
@@ -900,7 +928,7 @@ impl Document {
         let consistent = if recipe.configurations.is_empty() {
             resolved == recipe.features
         } else {
-            serde_json::to_value(&resolved)? == serde_json::to_value(&recipe.features)?
+            named_value(&resolved)? == named_value(&recipe.features)?
         };
         if !consistent {
             return Err(FileError::Invalid("driven inputs disagree with their expressions".into()));
@@ -1035,7 +1063,7 @@ pub struct StepHead {
     /// The colour given to the whole part, when one was.
     pub colour: Option<[u8; 3]>,
     /// The STEP file the part is an unchanged import of, when its features are only that.
-    pub step_file: Option<Vec<u8>>,
+    pub step_file: Option<SourceBytes>,
     /// The body of `step_file` each feature imports: `None` for a file's only one.
     pub step_solids: Vec<Option<String>>,
     /// The names of the files the part's imports came from.
@@ -1066,9 +1094,10 @@ impl PartIdentity {
             return Ok(PartIdentity::default());
         }
         let text = package.read_text(PART)?.ok_or_else(|| FileError::Archive("no part.json".into()))?;
-        let recipe: Recipe = serde_json::from_str(&text)?;
+        let mut probe: Value = serde_json::from_str(&text)?;
+        let recipe = read_recipe(&text, &mut probe)?;
         let edited = match &recipe.opposite_of {
-            Some(of) => of.generated != unrecorded_hash(serde_json::from_str(&text)?),
+            Some(of) => of.generated != unrecorded_hash(probe),
             None => false,
         };
         Ok(PartIdentity {
@@ -1144,6 +1173,8 @@ fn leave_counter_out(map: &mut serde_json::Map<String, Value>) {
 fn revision_hash(mut truth: Value) -> ContentHash {
     if let Some(map) = truth.as_object_mut() {
         map.remove("format");
+        // The features name each file by its hash, which covers the bytes.
+        map.remove("sources");
         leave_counter_out(map);
     }
     inline_hash(truth)
@@ -1372,6 +1403,7 @@ fn shape_hash(mut truth: Value) -> ContentHash {
             "opposite_of",
             "script",
             "unsaid_edits",
+            "sources",
         ] {
             map.remove(key);
         }
@@ -1405,14 +1437,20 @@ impl Document {
         if state["backend"] != serde_json::to_value(kernel.backend()).map_err(|e| e.to_string())? {
             return Err("the kept history was written by another version".into());
         }
-        let mut doc = Self::from_part_json_unbuilt(&state["part"].to_string(), kernel).map_err(|e| e.to_string())?;
+        let kept = &state["sources"];
+        // The part holds its files by hash, so it is read as text with the table put back.
+        let mut part = state["part"].clone();
+        if !kept.is_null() {
+            part["sources"] = kept.clone();
+        }
+        let mut doc = Self::from_part_json_unbuilt(&part.to_string(), kernel).map_err(|e| e.to_string())?;
         doc.id = serde_json::from_value(state["id"].clone()).map_err(|e| e.to_string())?;
         doc.settings = serde_json::from_value(state["settings"].clone()).map_err(|e| e.to_string())?;
         if let Some(readings) = state.get("readings").filter(|readings| !readings.is_null()) {
             doc.readings = Readings::from_value(readings.clone(), &doc.features).map_err(|e| e.to_string())?;
         }
-        doc.undo = serde_json::from_value(state["undo"].clone()).map_err(|e| e.to_string())?;
-        doc.redo = serde_json::from_value(state["redo"].clone()).map_err(|e| e.to_string())?;
+        doc.undo = read_kept(kept, state["undo"].clone()).map_err(|e| e.to_string())?;
+        doc.redo = read_kept(kept, state["redo"].clone()).map_err(|e| e.to_string())?;
         doc.rebuild();
         Ok(doc)
     }
@@ -1420,8 +1458,12 @@ impl Document {
     /// Authored state and history for a portable journal baseline or file input.
     /// No display caches, kernel handles or measurements are included.
     pub fn journal_state(&self) -> serde_json::Value {
-        serde_json::json!({"part":self.truth(), "readings":self.readings.to_value(&self.features),
-            "id":self.id, "settings":self.settings,
-            "undo":self.undo, "redo":self.redo, "backend":self.kernel.backend()})
+        // `part` is as [`Self::truth`] gives it, and the files it and the history name are once.
+        kept_value(|| {
+            let part = serde_json::to_value(self.recipe()).expect("a recipe always serialises");
+            serde_json::json!({"part":part, "readings":self.readings_value(),
+                "id":self.id, "settings":self.settings,
+                "undo":self.undo, "redo":self.redo, "backend":self.kernel.backend()})
+        })
     }
 }

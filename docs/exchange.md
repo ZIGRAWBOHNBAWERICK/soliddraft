@@ -28,6 +28,11 @@ Meshes use the export tolerance in the part's `settings.json`, 0.01 mm and 10 de
 
 ## Meshes
 
+A body that is not exact, an imported one or one built here such as a freeform shape, is written
+to STL, 3MF, OBJ and 3D PDF from a mesh of its own faces, made as close to them as the export
+tolerance asks. The report states how far it was found to stray. There is no print check for it,
+since that needs an exact model.
+
 The kernel's display mesh repeats a position on every face that meets there, so each face keeps its own normals. Catallax's meshes share edges exactly, so `mesh::weld` merges vertices whose 32-bit coordinates are bit for bit equal. That restores the shared mesh without a distance tolerance. A triangle left with a repeated vertex has no area and is dropped.
 
 A body with a face that could not be drawn has no STL, 3MF, OBJ or 3D PDF, since its mesh would have a hole there; it can be exported as STEP. The mesh report says whether the welded mesh is closed: every edge joins exactly two triangles that run it in opposite directions. 3MF requires a closed mesh, so a 3MF export of an open mesh is refused. STL and OBJ have no such rule; their reports still say whether the mesh is closed.
@@ -123,7 +128,7 @@ SOLIDDRAFT_CENSUS_STEP=/path/to/00000030.step cargo test -p soliddraft-app --lib
 
 Changed source bytes for a selected STEP import replace the whole file only when every solid has a verified partner; see [Replace an imported file](#replace-an-imported-file). An unmatched solid, or changed IGES source bytes for a selected solid, refuses the replacement. Import the changed file as new bodies instead.
 
-The part file keeps the original source bytes, their SHA-256 and whether the user asked for an exact body. For each imported body it also keeps a short record in `readings.json`, beside the features (`soliddraft-part/17`): the body's name in the file, the version of the reader and whether the body was exact, its volume, its bounds, its largest tolerance, and the name of each face by its number in the file. See [Opening a saved import](#opening-a-saved-import). Nothing else the reader measured is saved. Command replies leave it out and shorten what remains: a reply lists the five faces that moved furthest and at most 20 entries of anything else read from a file, with the number there were beside each shortened list as `<name>_total`. The MCP `feature` tool returns the whole record with `import_evidence: true`. `preview_import`, `pmi_list`, `import_scene` and `import_step_assembly` give every entry with `full_report: true`. Nothing ever overwrites the source file. STEP export reports whether the result is certified or tolerant; tolerant output carries no whole-body certificate.
+The part file keeps the original source bytes, their SHA-256 and whether the user asked for an exact body. A file of many bodies is one feature for each, and `part.json` holds its bytes once, in `sources`, under the SHA-256 that each of those features names. For each imported body it also keeps a short record in `readings.json`, beside the features (`soliddraft-part/17`): the body's name in the file, the version of the reader and whether the body was exact, its volume once it has been weighed (opening a part does not wait for that), its bounds, its largest tolerance, and the name of each face by its number in the file. See [Opening a saved import](#opening-a-saved-import). Nothing else the reader measured is saved. Command replies leave it out and shorten what remains: a reply lists the five faces that moved furthest and at most 20 entries of anything else read from a file, with the number there were beside each shortened list as `<name>_total`. The MCP `feature` tool returns the whole record with `import_evidence: true`. `preview_import`, `pmi_list`, `import_scene` and `import_step_assembly` give every entry with `full_report: true`. Nothing ever overwrites the source file. STEP export reports whether the result is certified or tolerant; tolerant output carries no whole-body certificate.
 
 ### Opening a saved import
 

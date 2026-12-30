@@ -10,6 +10,7 @@ use soliddraft_sketch::{P2, Sketch};
 
 use crate::context::ContextFace;
 use crate::reference::{EdgeRef, FaceRef, Generator, VertexRef};
+use crate::source::SourceBytes;
 
 /// Id of a feature. It never changes and is never reused within a document. It is saved as a
 /// number, or by name inside [`with_feature_names`].
@@ -1282,9 +1283,8 @@ pub struct ImportStepFeature {
     pub source_bound_names: bool,
     /// The sha256 of `source`, in lowercase hex.
     pub sha256: String,
-    /// The file bytes, unchanged.
-    #[serde(with = "hex_bytes")]
-    pub source: Vec<u8>,
+    /// The file bytes, unchanged, shared by every body of the file.
+    pub source: SourceBytes,
     /// Whether the user asked for the body to be made exact. Without it a body is exact where
     /// reading it shows that it is.
     #[serde(default, skip_serializing_if = "is_false")]
@@ -1323,13 +1323,14 @@ pub struct InheritedName {
 
 impl ImportStepFeature {
     /// An import of `source`, hashed.
-    pub fn new(source_name: impl Into<String>, source: Vec<u8>) -> ImportStepFeature {
+    pub fn new(source_name: impl Into<String>, source: impl Into<SourceBytes>) -> ImportStepFeature {
+        let source = source.into();
         ImportStepFeature {
             source_solid: None,
             format: soliddraft_kernel_api::ImportFormat::Step,
             source_name: source_name.into(),
             source_bound_names: true,
-            sha256: sha256_hex(&source),
+            sha256: source.sha256().to_owned(),
             source,
             prove: false,
             face_names: BTreeMap::new(),
@@ -1340,30 +1341,13 @@ impl ImportStepFeature {
 
     /// True when `sha256` is the hash of `source`.
     pub fn hash_matches(&self) -> bool {
-        self.sha256 == sha256_hex(&self.source)
+        self.sha256 == self.source.sha256()
     }
 }
 
 /// The sha256 of `bytes`, in lowercase hex.
 pub fn sha256_hex(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// Source bytes in a part file: lowercase hex, so the text file stays deterministic.
-mod hex_bytes {
-    use serde::{Deserialize, Deserializer, Serializer, de::Error};
-
-    pub fn serialize<S: Serializer>(bytes: &[u8], s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&bytes.iter().map(|b| format!("{b:02x}")).collect::<String>())
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
-        let text = String::deserialize(d)?;
-        if text.len() % 2 != 0 || !text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-            return Err(D::Error::custom("source bytes must be lowercase hex"));
-        }
-        Ok((0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("checked hex")).collect())
-    }
 }
 
 /// An embedded reference scan and its accepted fit, when present.

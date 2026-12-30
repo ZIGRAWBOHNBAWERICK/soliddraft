@@ -1363,8 +1363,8 @@ impl CatallaxKernel {
         Ok(self.state()?.get(body)?.approximate.clone())
     }
 
-    /// The same for a body held as an opened file, which is measured, read and written as a
-    /// mesh where one Catallax built by a construction of its own is not.
+    /// The same for a body held as an opened file, whose features are read as the file's
+    /// where one Catallax built by a construction of its own is not.
     fn opened_approximate(&self, body: BodyId) -> KernelResult<Option<Arc<approximate::Approximate>>> {
         Ok(self.approximate(body)?.filter(|approximate| approximate.opened_solid()))
     }
@@ -2568,6 +2568,10 @@ impl Kernel for CatallaxKernel {
         self.observe("source_solids", || import::read_ahead(self, format, request))
     }
 
+    fn import_evidence(&self, sha256: &str, pose: Option<&ImportPose>) -> Option<Value> {
+        self.admission_evidence(sha256, pose)
+    }
+
     fn source_solid_names(&self, format: ImportFormat, source: &[u8]) -> KernelResult<Vec<String>> {
         self.observe("source_solid_names", || import::source_solid_names(self, format, source))
     }
@@ -3392,9 +3396,9 @@ impl Kernel for CatallaxKernel {
 
     fn print_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<PrintMesh>> {
         self.observe_export("print_mesh", || {
-            // Catallax's print check needs an exact model. A body held as an opened file is
-            // written from `sampled_mesh`.
-            if self.opened_approximate(body)?.is_some() {
+            // Catallax's print check needs an exact model. A body that is not exact is written
+            // from `sampled_mesh`.
+            if self.approximate(body)?.is_some() {
                 return Ok(None);
             }
             self.qualified_print(body, params).map(Some)
@@ -3402,13 +3406,6 @@ impl Kernel for CatallaxKernel {
     }
 
     fn sampled_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<SampledMesh>> {
-        self.observe("tessellate", || match self.opened_approximate(body)? {
-            Some(approximate) => approximate.export_mesh(&options(params)?, params.chord_height).map(Some),
-            None => Ok(None),
-        })
-    }
-
-    fn measured_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<SampledMesh>> {
         self.observe("tessellate", || match self.approximate(body)? {
             Some(approximate) => approximate.export_mesh(&options(params)?, params.chord_height).map(Some),
             None => Ok(None),
@@ -3944,8 +3941,9 @@ impl Kernel for CatallaxKernel {
 
     fn entity_support(&self, body: BodyId, entity: SupportEntity) -> KernelResult<ExactSupport> {
         self.observe("entity_support", || {
-            // What a file states to its last digit is read as such, not as exact.
-            if let (Some(_), SupportEntity::Face(_)) = (self.opened_approximate(body)?, entity) {
+            // What a body within a tolerance states of a face, to its last digit, is read as
+            // such, not as exact.
+            if let (Some(_), SupportEntity::Face(_)) = (self.approximate(body)?, entity) {
                 return Err(KernelError::Unsupported("exact support of a body known within a tolerance".into()));
             }
             assembly_measure::entity_support(self, body, entity)
@@ -3954,8 +3952,8 @@ impl Kernel for CatallaxKernel {
 
     fn entity_support_enclosed(&self, body: BodyId, entity: SupportEntity) -> KernelResult<EnclosedSupport> {
         self.observe("entity_support_enclosed", || {
-            let stated = match (self.opened_approximate(body)?, entity) {
-                (Some(opened), SupportEntity::Face(face)) => opened.face_support(body, face),
+            let stated = match (self.approximate(body)?, entity) {
+                (Some(approximate), SupportEntity::Face(face)) => approximate.face_support(body, face),
                 _ => assembly_measure::enclosed_support(self, body, entity),
             };
             match (stated, entity) {

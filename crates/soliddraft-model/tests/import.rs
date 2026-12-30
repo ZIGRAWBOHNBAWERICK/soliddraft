@@ -23,11 +23,14 @@ struct Importer {
     solids: usize,
     curved: bool,
     unsupported: bool,
+    /// How many times a body was weighed.
+    weighs: std::sync::atomic::AtomicUsize,
 }
 
 impl Importer {
     fn new(solids: usize) -> Arc<Importer> {
-        Arc::new(Importer { inner: CatallaxKernel::new(), solids, curved: false, unsupported: false })
+        let inner = CatallaxKernel::new();
+        Arc::new(Importer { inner, solids, curved: false, unsupported: false, weighs: Default::default() })
     }
 }
 
@@ -72,7 +75,11 @@ impl Kernel for Importer {
         self.inner.tessellate_edges(body, params)
     }
     fn mass_properties(&self, body: BodyId) -> KernelResult<MassProperties> {
+        self.weighs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.inner.mass_properties(body)
+    }
+    fn cached_mass_properties(&self, body: BodyId) -> Option<MassProperties> {
+        self.inner.cached_mass_properties(body)
     }
     fn validate(&self, body: BodyId) -> KernelResult<Validation> {
         self.inner.validate(body)
@@ -189,7 +196,7 @@ fn the_import_hashes_its_bytes_and_keeps_them_unchanged() {
     let i = import();
     assert_eq!(i.sha256, sha256_hex(STEP));
     assert_eq!(i.sha256.len(), 64);
-    assert_eq!(i.source, STEP);
+    assert_eq!(*i.source, *STEP);
     assert!(i.hash_matches());
 }
 
@@ -202,7 +209,7 @@ fn without_a_backend_reader_the_import_fails_in_words_and_keeps_the_source() {
     let message = failure(&doc, id);
     assert_eq!(message, "This file cannot be read here, so open another.");
     let Some(FeatureKind::ImportStep(kept)) = doc.feature(id).map(|f| f.kind.clone()) else { panic!() };
-    assert_eq!(kept.source, STEP);
+    assert_eq!(*kept.source, *STEP);
 }
 
 #[test]
@@ -212,7 +219,7 @@ fn a_hash_that_does_not_match_the_bytes_is_refused() {
     bad.sha256 = sha256_hex(b"other");
     assert!(add(&mut doc, FeatureKind::ImportStep(bad)).is_err());
     let mut empty = import();
-    empty.source.clear();
+    empty.source = Vec::new().into();
     empty.sha256 = sha256_hex(b"");
     assert!(add(&mut doc, FeatureKind::ImportStep(empty)).is_err());
     assert!(doc.features().is_empty());
@@ -269,9 +276,85 @@ fn source_bytes_reopen_identically() {
     let reopened = Document::from_bytes(&bytes, kernel.clone()).unwrap();
     let Some(FeatureKind::ImportStep(back)) = reopened.feature(id).map(|f| f.kind.clone()) else { panic!() };
     assert_eq!(back, i);
-    assert_eq!(back.source, source);
+    assert_eq!(*back.source, *source);
     assert_eq!(reopened.to_bytes().unwrap(), bytes, "saving an opened file reproduces it");
     assert_eq!(status(&reopened, id), FeatureStatus::Ok);
+}
+
+/// A file of many bodies is one feature each. They share one copy of the file in memory, and the
+/// part file and the journal hold it once, so neither grows by the file for every body.
+#[test]
+fn the_bodies_of_one_file_hold_it_once() {
+    use std::io::Write;
+    /// A journal kept in memory.
+    #[derive(Clone, Default)]
+    struct Kept(Arc<std::sync::Mutex<Vec<u8>>>);
+    impl Write for Kept {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let source: &[u8] = include_bytes!("../../../ci/fixtures/import/two-blocks-5um.step");
+    let hex: String = source.iter().map(|b| format!("{b:02x}")).collect();
+    let kernel: Arc<dyn Kernel> = Arc::new(CatallaxKernel::new());
+    let shared = |doc: &Document| {
+        let files: Vec<_> = doc
+            .features()
+            .iter()
+            .filter_map(|f| match &f.kind {
+                FeatureKind::ImportStep(import) => Some(import.source.as_ptr()),
+                _ => None,
+            })
+            .collect();
+        files.len() == 2 && files[0] == files[1]
+    };
+    let once = |text: &str| text.matches(&hex).count() == 1;
+
+    let journal = Kept::default();
+    let session =
+        soliddraft_document::journal::Session::start_external("kept".into(), journal.clone(), |_| {}).unwrap();
+    let mut doc = Document::new("Two blocks", kernel.clone());
+    let file = ImportStepFeature::new("two-blocks.step", source.to_vec());
+    let solids = doc.kernel().source_solids(file.format, &file.source).unwrap();
+    let body = |solid| Command::AddFeature {
+        kind: FeatureKind::ImportStep(ImportStepFeature { source_solid: Some(solid), ..file.clone() }),
+        name: None,
+        position: None,
+        via_assistant: false,
+    };
+    let commands = solids.into_iter().map(body).collect();
+    doc.execute(Command::Batch { label: "Import".into(), commands }).unwrap();
+    assert!(shared(&doc));
+    let recorded = String::from_utf8(journal.0.lock().unwrap().clone()).unwrap();
+    session.close();
+    let command = recorded.lines().find(|line| line.contains("\"batch\"")).expect("the import is recorded");
+    assert!(once(command));
+    let command: serde_json::Value = serde_json::from_str(command).unwrap();
+    let mut replayed = Document::new("Two blocks", kernel.clone());
+    replayed.run_journal_command(command["command"].clone()).unwrap();
+    assert!(shared(&replayed));
+    assert_eq!(replayed.geometry_hash(), doc.geometry_hash());
+
+    let text = doc.part_json();
+    assert!(once(&text));
+    assert!(!doc.truth().to_string().contains(&hex), "what is hashed names the file and leaves it out");
+    let bytes = doc.to_bytes().unwrap();
+    let back = Document::from_bytes(&bytes, kernel.clone()).unwrap();
+    assert!(shared(&back));
+    assert_eq!((back.part_json(), back.semantic_hash()), (text, doc.semantic_hash()));
+    assert_eq!(back.to_bytes().unwrap(), bytes, "saving an opened file reproduces it");
+
+    // With the command undone the file is in the history only, once, and comes back shared.
+    doc.undo().unwrap();
+    let state = doc.journal_state();
+    assert!(once(&state.to_string()));
+    let mut restored = Document::from_journal_state(&state, kernel).unwrap();
+    restored.redo().unwrap();
+    assert!(shared(&restored));
 }
 
 #[test]
@@ -314,6 +397,16 @@ fn a_configured_import_saves_before_and_after_it_is_reopened() {
     let kernel = Importer::new(1);
     let mut doc = Document::new("Part1", kernel.clone());
     let id = add(&mut doc, FeatureKind::ImportStep(import())).unwrap();
+    // Opening does not wait for the weight: the part is there and saves before anyone asks.
+    let measured = |doc: &Document| {
+        let bytes = doc.to_bytes().unwrap();
+        let text = soliddraft_document::manifest::Package::from_bytes(&bytes).unwrap().read_text("readings.json");
+        serde_json::from_str::<serde_json::Value>(&text.unwrap().unwrap()).unwrap()["1"]["import"]["measured"].clone()
+    };
+    assert!(measured(&doc)["volume_mm3"].is_null(), "{}", measured(&doc));
+    assert_eq!(kernel.weighs.load(std::sync::atomic::Ordering::Relaxed), 0);
+    // Once it has been weighed, the saved part records the volume.
+    doc.kernel().mass_properties(doc.body().unwrap()).unwrap();
     configure(&mut doc, "First");
     let revision = doc.semantic_hash();
     let mut doc = Document::from_bytes(&doc.to_bytes().unwrap(), kernel.clone()).unwrap();

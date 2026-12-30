@@ -492,7 +492,7 @@ fn an_import_a_configuration_and_an_in_context_link_save_reopen_and_undo_togethe
     whole(&kept(&d), (8.0, 6.0), -15.0);
 
     // A part of format 16 kept what the reader made of the file in one copy of the feature.
-    let mut earlier = d.truth();
+    let mut earlier: serde_json::Value = serde_json::from_str(&d.part_json()).unwrap();
     earlier["format"] = IN_CONTEXT_FORMAT.into();
     let FeatureKind::ImportStep(file) = &d.feature(import).unwrap().kind else { panic!() };
     earlier["features"][0]["kind"]["record"] = serde_json::json!({

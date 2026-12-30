@@ -1903,6 +1903,9 @@ pub enum Selection {
     Reference(Reference),
 }
 
+/// What is said when a freeform shape is kept beside the body it was made for.
+pub const KEPT_APART: &str = "The shape could not be joined to the part, so it is kept as a body of its own";
+
 /// What the tree, the property panel and the agent tools call the part's body.
 pub const BODY_NAME: &str = "Solid body";
 /// The body row's name when the part's one body is open faces, as an imported surface.
@@ -2608,6 +2611,8 @@ pub struct Document {
     quality: DisplayQuality,
     /// Marks added features as the assistant's; see [`Document::set_assistant_mark`].
     assistant_mark: bool,
+    /// The last command kept a freeform shape in a body of its own.
+    kept_apart: bool,
     /// Names faces and edges but makes no display meshes; see [`Document::scratch`].
     headless: bool,
     /// A copy that only shows what commands make of a feature's definition: it builds
@@ -2694,6 +2699,7 @@ impl Document {
             edit_depth: None,
             shown_revision: 0,
             assistant_mark: false,
+            kept_apart: false,
             headless: false,
             unbuilt: false,
         };
@@ -2765,6 +2771,7 @@ impl Document {
             shown_revision: self.shown_revision,
             quality: self.quality.fork(self.kernel().clone()),
             assistant_mark: self.assistant_mark,
+            kept_apart: self.kept_apart,
             headless: self.headless,
             unbuilt: self.unbuilt,
         }
@@ -3758,9 +3765,8 @@ impl Document {
         match input["op"].as_str().unwrap_or_default() {
             "app_command" => {
                 self.assistant_mark = input["assistant_mark"].as_bool().unwrap_or(false);
-                return self
-                    .apply(serde_json::from_value(input["command"].clone()).map_err(|e| e.to_string())?)
-                    .map(|_| ());
+                let command = model::read_kept(&input["sources"], input["command"].clone());
+                return self.apply(command.map_err(|e| e.to_string())?).map(|_| ());
             }
             "app_undo" => return self.undo().map(|_| ()),
             "app_redo" => return self.redo().map(|_| ()),
@@ -4136,6 +4142,7 @@ impl Document {
             })
         });
         journal.finish((|| {
+            self.kept_apart = false;
             let label = command.label();
             let rounding = matches!(command, Command::AddFillet { .. } | Command::AddChamfer { .. });
             let depth = self.model.undo_depth();
@@ -4144,21 +4151,48 @@ impl Document {
             let drawn = self.edit_depth.or((showing && self.shown_revision == self.revision).then_some(depth));
             let retained = if deferred || drawn.is_some() { None } else { self.retained_display() };
             let commands = self.to_model(command)?;
-            let batch = model::Command::Batch { label, commands };
+            // A freeform shape is built first too, to choose the body it goes in.
+            let apart = self.own_body(&commands);
+            let reshaped = apart.as_ref().and(match commands.as_slice() {
+                [model::Command::EditFeature { id, .. }] => Some(*id),
+                _ => None,
+            });
+            let mut batch = model::Command::Batch { label: label.clone(), commands };
             let edited = form.flatten();
             // A form's feature, and a fillet or chamfer, is built in a fork first. A refused
             // one then leaves the part and its history as they were, redo included.
-            let staged = if !deferred && !self.unbuilt && (rounding || form.is_some()) {
-                let mut fork = self.model.fork();
-                let done = fork.execute(batch.clone()).map_err(|e| refused(&fork, e))?;
-                let mut made = done.created.into_iter().chain(edited.map(model_id));
-                if let Some(why) = made.find_map(|id| refusal(&fork, id)) {
-                    return Err(why);
+            let mut staged = None;
+            if !deferred && !self.unbuilt && (rounding || form.is_some() || apart.is_some()) {
+                let build = |batch: &model::Command| {
+                    let mut fork = self.model.fork();
+                    let done = fork.execute(batch.clone()).map_err(|e| refused(&fork, e))?;
+                    let mut made = done.created.into_iter().chain(edited.map(model_id)).chain(reshaped);
+                    match made.find_map(|id| refusal(&fork, id)) {
+                        Some(why) => Err(why),
+                        None => Ok(fork),
+                    }
+                };
+                match build(&batch) {
+                    Ok(fork) => staged = Some(fork),
+                    // A shape that builds in a body of its own and not in the part's is one
+                    // that cannot be joined to it: it is kept there, and the log says so.
+                    Err(why) => {
+                        let kept = apart.and_then(|commands| {
+                            let batch = model::Command::Batch { label, commands };
+                            build(&batch).ok().map(|fork| (batch, fork))
+                        });
+                        match kept {
+                            Some((own, fork)) => {
+                                (batch, staged) = (own, Some(fork));
+                                self.kept_apart = true;
+                                self.model.log_note(KEPT_APART.to_owned());
+                            }
+                            None if rounding || form.is_some() => return Err(why),
+                            None => {}
+                        }
+                    }
                 }
-                Some(fork)
-            } else {
-                None
-            };
+            }
             let done = self.model.execute_deferred(batch).map_err(|e| refused(&self.model, e))?;
             let deferred = deferred || self.unbuilt && self.model.owes_a_body();
             if !deferred && self.model.geometry_hash() != self.geometry {
@@ -4203,6 +4237,46 @@ impl Document {
             }
             Ok(created)
         })())
+    }
+
+    /// Whether the last command kept a freeform shape in a body of its own because it could
+    /// not be joined to the body it was made for.
+    pub fn kept_apart(&self) -> bool {
+        self.kept_apart
+    }
+
+    /// The commands that do what `commands` do with their freeform shape in a body of its own:
+    /// none unless they add a shape to a body that already has a solid, or reshape one that
+    /// joins such a body and that nothing after it builds on.
+    fn own_body(&self, commands: &[model::Command]) -> Option<Vec<model::Command>> {
+        let features = self.model.features();
+        let solid = |body: u32, from: &[model::Feature]| from.iter().any(|f| f.body == body && makes_solid(&f.kind));
+        // The part's first body is numbered 0, and a feature added to it names no body.
+        let added = match commands {
+            [model::Command::AddFeature { kind, via_assistant, position, .. }] => {
+                Some((0, kind, *via_assistant, *position))
+            }
+            [model::Command::AddFeatureInBody { body, kind, via_assistant, position }] => {
+                Some((*body, kind, *via_assistant, *position))
+            }
+            _ => None,
+        };
+        if let Some((body, kind, via_assistant, position)) = added {
+            let shape = matches!(kind, model::FeatureKind::Form(_)) && solid(body, features);
+            return shape.then(|| {
+                let (body, kind) = (self.model.next_body(), kind.clone());
+                vec![model::Command::AddFeatureInBody { body, kind, via_assistant, position }]
+            });
+        }
+        match commands {
+            [edit @ model::Command::EditFeature { id, kind: model::FeatureKind::Form(_) }] => {
+                let index = self.model.index_of(*id)?;
+                let body = features[index].body;
+                let joins = solid(body, &features[..index]) && !solid(body, &features[index + 1..]);
+                joins.then(|| vec![model::Command::MoveToBody { id: *id, body: self.model.next_body() }, edit.clone()])
+            }
+            _ => None,
+        }
     }
 
     /// The model commands for one panel command.

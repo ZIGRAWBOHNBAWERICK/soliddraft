@@ -2202,18 +2202,13 @@ pub trait Kernel: Send + Sync {
         Ok(None)
     }
 
-    /// The mesh to write for an imported body that is not exact, made as close to its faces
-    /// as `params.chord_height` asks where they allow. `None` for every other body.
+    /// The mesh to write or compare a body that is not exact by, imported or built here,
+    /// made as close to its faces as `params.chord_height` asks where they allow, with how far
+    /// it was found to stray from them. `None` for an exact body, whose
+    /// [`tessellate`](Self::tessellate) keeps to its chord, and for a field.
     fn sampled_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<SampledMesh>> {
         let _ = (body, params);
         Ok(None)
-    }
-
-    /// The mesh to compare a body that is not exact by, imported or made here, with how far
-    /// it was found to stray from the body's faces. `None` for an exact body, whose
-    /// [`tessellate`](Self::tessellate) keeps to its chord, and for a field.
-    fn measured_mesh(&self, body: BodyId, params: &TessellationParams) -> KernelResult<Option<SampledMesh>> {
-        self.sampled_mesh(body, params)
     }
 
     /// Exports a field at an explicit accuracy without changing its saved settings.
@@ -2702,6 +2697,14 @@ pub trait Kernel: Send + Sync {
     /// caller asks for this before the build's allowance starts.
     fn read_import(&self, format: ImportFormat, request: &ImportStepRequest<'_>) -> KernelResult<()> {
         self.source_solids(format, request.source).map(drop)
+    }
+
+    /// Every sample the reader took to admit the file `sha256`, placed by `pose`. It is many
+    /// times the size of the file, so an import's record leaves it out and it is written only
+    /// when someone asks for it. `None` where the reader keeps none.
+    fn import_evidence(&self, sha256: &str, pose: Option<&ImportPose>) -> Option<serde_json::Value> {
+        let _ = (sha256, pose);
+        None
     }
 
     /// Matches every import of one file to a replacement file by complete face definitions, so a

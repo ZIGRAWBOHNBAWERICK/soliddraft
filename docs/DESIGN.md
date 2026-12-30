@@ -351,8 +351,8 @@ after it are one change. A typed number that cannot be done stays in its field w
 reason, and Finish waits until it is put right. The part's other bodies, and the assembly
 around it, stay in the view, dimmed.
 
-A finished shape is a body like any other for cuts, holes, joins, rounds, bevels, patterns and
-mirrors. Open the shape again and pull it, and those steps follow. It cannot be hollowed yet.
+A finished shape is a body like any other for cuts, holes, joins, rounds, bevels, patterns,
+mirrors and hollowing. Open the shape again and pull it, and those steps follow.
 
 Two fingers zoom and carry the view, here and wherever the view is shown. While they are
 down nothing is pulled, drawn or picked, and what the first finger began is taken back.

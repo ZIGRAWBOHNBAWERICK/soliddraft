@@ -1738,15 +1738,11 @@ impl Document {
     /// Runs the canonical part commands accepted by MCP and journal replay.
     pub fn run_journal_command(&mut self, input: serde_json::Value) -> Result<(), String> {
         let parse = |key: &str| input.get(key).cloned().ok_or_else(|| format!("missing {key}"));
+        // A recorded command names the files it holds, which `sources` has once.
+        let command = || crate::source::read_kept(&input["sources"], parse("command")?).map_err(|e| e.to_string());
         match input["op"].as_str().unwrap_or_default() {
-            "execute" => self
-                .execute(serde_json::from_value(parse("command")?).map_err(|e| e.to_string())?)
-                .map(|_| ())
-                .map_err(|e| e.to_string()),
-            "execute_deferred" => self
-                .execute_deferred(serde_json::from_value(parse("command")?).map_err(|e| e.to_string())?)
-                .map(|_| ())
-                .map_err(|e| e.to_string()),
+            "execute" => self.execute(command()?).map(|_| ()).map_err(|e| e.to_string()),
+            "execute_deferred" => self.execute_deferred(command()?).map(|_| ()).map_err(|e| e.to_string()),
             "undo_deferred" => self.undo_deferred().map(|_| ()).map_err(|e| e.to_string()),
             "redo_deferred" => self.redo_deferred().map(|_| ()).map_err(|e| e.to_string()),
             "rebuild" => {
@@ -1817,7 +1813,7 @@ impl Document {
         use soliddraft_document::journal;
         if let Some(id) = &self.journal {
             journal::register(id, "part", || self.journal_state());
-            journal::begin(id, command)
+            journal::begin(id, || crate::source::kept_value(command))
         } else {
             journal::disabled()
         }

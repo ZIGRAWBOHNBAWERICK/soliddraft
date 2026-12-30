@@ -355,6 +355,9 @@ impl SolidDraftApp {
                         return;
                     }
                 }
+                if self.state.doc.kept_apart() {
+                    self.state.note(crate::document::KEPT_APART, NoteKind::Warn);
+                }
                 if !off_face.is_empty() {
                     self.state.note(crate::hole_form::off_face_message(&off_face), NoteKind::Warn);
                 }

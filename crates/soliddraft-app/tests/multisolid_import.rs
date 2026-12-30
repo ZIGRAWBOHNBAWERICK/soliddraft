@@ -67,6 +67,15 @@ fn moved(source: &[u8]) -> Vec<u8> {
     out.into_bytes()
 }
 
+/// Whether the imported bodies all hold one copy of the file between them.
+fn one_copy(doc: &Document) -> bool {
+    let mut files = doc.features.iter().filter_map(|feature| match &feature.kind {
+        FeatureKind::ImportStep(import) => Some(import.source.as_ptr()),
+        _ => None,
+    });
+    files.next().is_some_and(|first| files.all(|file| file == first))
+}
+
 fn flow(format: ImportFormat, source: &[u8]) {
     let case = ribbon::case(&format!("multisolid-{}", format.label()));
     let path = case.path("original.source");
@@ -78,6 +87,7 @@ fn flow(format: ImportFormat, source: &[u8]) {
         assert_eq!(doc.features.len(), 2);
         assert_eq!(doc.meshes.len(), 2);
         assert_eq!(doc.undo_depth(), 1, "the reviewed file is one undo step");
+        assert!(one_copy(doc));
         let before = membership(doc);
         assert_eq!(before.len(), 2);
         assert_ne!(before.values().next().unwrap().3, before.values().last().unwrap().3);
@@ -99,12 +109,14 @@ fn flow(format: ImportFormat, source: &[u8]) {
         app.run_steps(6);
         ribbon::until(app, "redo rebuild", |app| !app.state().state.doc.proof_pending());
         assert_eq!(membership(&app.state().state.doc), before);
+        assert!(one_copy(&app.state().state.doc));
 
         let saved = case.path("imported.dwprt");
         app.state_mut().state.push(AppAction::SaveAs(Some(saved.clone())));
         app.run_steps(4);
         app.state_mut().state.push(AppAction::Open(Some(saved)));
         app.run_steps(8);
+        assert!(one_copy(&app.state().state.doc));
         let reopened = membership(&app.state().state.doc);
         for (selector, (key, _, volume, centre)) in &before {
             let (new_key, _, new_volume, new_centre) = reopened[selector];

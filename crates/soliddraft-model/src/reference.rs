@@ -38,6 +38,7 @@ use soliddraft_kernel_api::{
 use soliddraft_sketch::EntityId;
 
 use crate::feature::FeatureId;
+use crate::source::{Sources, by_hash, named_value};
 
 /// The part of a feature that made a face.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -1642,7 +1643,7 @@ pub(crate) fn origin_label(face: FaceId, view: &View, names: &NameMap) -> Option
 /// keep up to date.
 pub fn face_refs(value: &impl serde::Serialize) -> Vec<FaceRef> {
     let mut out = Vec::new();
-    if let Ok(mut value) = serde_json::to_value(value) {
+    if let Ok(mut value) = named_value(value) {
         each_face_ref(&mut value, &mut |face| {
             out.push(face);
             None
@@ -1657,16 +1658,19 @@ pub(crate) fn change_face_refs<T: Serialize + serde::de::DeserializeOwned>(
     value: &mut T,
     mut change: impl FnMut(&FaceRef) -> Option<FaceRef>,
 ) {
-    let Ok(mut saved) = serde_json::to_value(&*value) else { return };
-    let mut changed = false;
-    each_face_ref(&mut saved, &mut |face| {
-        let new = change(&face);
-        changed |= new.is_some();
-        new
+    // One scope for both ways, so that an imported file comes back as the same shared bytes.
+    by_hash(Sources::default(), || {
+        let Ok(mut saved) = serde_json::to_value(&*value) else { return };
+        let mut changed = false;
+        each_face_ref(&mut saved, &mut |face| {
+            let new = change(&face);
+            changed |= new.is_some();
+            new
+        });
+        if changed && let Ok(new) = serde_json::from_value(saved) {
+            *value = new;
+        }
     });
-    if changed && let Ok(new) = serde_json::from_value(saved) {
-        *value = new;
-    }
 }
 
 /// Gives `visit` every face reference in a value's saved form, and puts back the one it answers.

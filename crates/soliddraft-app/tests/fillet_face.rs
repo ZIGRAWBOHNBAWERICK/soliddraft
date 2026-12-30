@@ -816,6 +816,63 @@ fn a_fillet_both_constructions_refuse_says_so_in_the_panel() {
     app.render().unwrap().save(proof_folder().join("fillet-trim-refusal.png")).unwrap();
 }
 
+/// A 60 x 40 x 10 plate with a 10 mm hole 15 mm from its nearest side: the hole's rim and
+/// that side's edge round together until the two rounds meet at 5 mm.
+fn plate_with_a_hole() -> Document {
+    let mut doc = Document::new("Plate", soliddraft_app::startup::kernel());
+    let sketch = doc
+        .apply(Command::AddSketch { plane: SketchPlane::Reference { plane: PlaneKind::Top, offset: 0.0 } })
+        .unwrap()
+        .unwrap();
+    let mut drawing = soliddraft_sketch::Sketch::new();
+    drawing.rectangle(P2::new(0.0, 0.0), 60.0, 40.0).unwrap();
+    drawing.circle_at(P2::new(10.0, 5.0), 10.0).unwrap();
+    doc.apply(Command::EditSketch { id: sketch, sketch: drawing }).unwrap();
+    doc.apply(Command::AddExtrude {
+        params: ExtrudeParams { sketch: Some(sketch), depth: 10.0, ..Default::default() },
+        via_assistant: false,
+    })
+    .unwrap();
+    doc
+}
+
+/// The plate's top face takes the fillet on all five edges at the size the form opens with.
+/// A radius past the one where the rounds meet names both edges, and the radius on the
+/// button is one that builds.
+#[test]
+fn a_plate_and_its_hole_round_together_and_a_radius_is_offered_only_when_it_builds() {
+    let _gpu = gpu();
+    let mut app = harness(plate_with_a_hole());
+    // The hole's edge turns into a torus: at a depth its circle has grown by d, and the
+    // outline has shrunk by d, where d integrates to r^2 (1 - pi/4) and d^2 to
+    // r^3 (5/3 - pi/2).
+    let expected = |r: f64| {
+        let pi = std::f64::consts::PI;
+        let (first, second) = (r * r * (1.0 - pi / 4.0), r.powi(3) * (5.0 / 3.0 - pi / 2.0));
+        24_000.0 - 250.0 * pi - 200.0 * first + 4.0 * second - pi * (10.0 * first + second)
+    };
+    click_world(&mut app, glam::Vec3::new(-15.0, 0.0, 10.0));
+    button(&mut app, "Fillet");
+    {
+        let editor = app.state().state.editor.as_ref().expect("Fillet opens on a face pick");
+        assert_eq!(editor.edges().len(), 5);
+        assert_eq!(rounding_size(editor), 4.0, "the size the form opens with");
+        assert!(editor.error.is_none() && editor.preview.result.is_some(), "4 mm previews: {:?}", editor.error);
+    }
+    type_field(&mut app, "Radius value", "30");
+    app.run_steps(30);
+    let said = app.query_all_by_label_contains("meet each other").next().is_some();
+    let why = app.state().state.editor.as_ref().unwrap().error.clone();
+    assert!(said, "the panel says which rounds meet: {why:?}");
+    app.render().unwrap().save(proof_folder().join("fillet-plate-and-hole-refusal.png")).unwrap();
+    button(&mut app, "Apply 4.99 mm radius");
+    app.run_steps(30);
+    let state = &app.state().state;
+    assert!(state.editor.is_none(), "the offered radius built: {:?}", state.note.as_ref().map(|n| &n.text));
+    let got = volume(&state.doc);
+    assert!(close(got, expected(4.99)), "{got} not {}", expected(4.99));
+}
+
 // ---------------------------------------------------------------------------
 // (2) and (3) A kernel refusal: the typed reason, and a part that stays usable.
 
@@ -862,7 +919,7 @@ fn fillet_edge_refusal_on_the_slot_names_the_kernel_reason_and_leaves_the_part_u
 }
 
 #[test]
-fn chamfer_face_refusal_on_the_slot_names_the_kernel_reason_and_leaves_the_part_usable() {
+fn a_chamfer_of_the_slots_face_builds_and_one_too_wide_names_its_reason_and_leaves_the_part_usable() {
     let _gpu = gpu();
     let mut app = harness(slot_document());
     let before = shape(&app.state().state.doc);
@@ -876,9 +933,30 @@ fn chamfer_face_refusal_on_the_slot_names_the_kernel_reason_and_leaves_the_part_
     };
 
     button(&mut app, "Chamfer");
-    let expected_reason = {
+    {
+        // The size the form opens with leaves a slot narrower by it on every side: from the end
+        // radius 5 it cuts 2 r L + pi r^2 at each depth, L being the straight length.
         let state = &app.state().state;
         let editor = state.editor.as_ref().expect("Chamfer opens on the slot's face pick");
+        let size = rounding_size(editor);
+        assert!(editor.error.is_none() && editor.preview.result.is_some(), "{size} mm previews: {:?}", editor.error);
+        let (kernel, body) = (state.doc.kernel(), state.doc.display_body().unwrap());
+        let made = kernel.chamfer(&OpTag::new("slot"), body, &expected, size).unwrap();
+        let got = kernel.mass_properties(made.body).unwrap().volume.without_mark();
+        kernel.release(made.body).unwrap();
+        let pi = std::f64::consts::PI;
+        let (outer, inner) = (5.0, 5.0 - size);
+        let straight = (before.0 / 10.0 - pi * 25.0) / 10.0;
+        let cut = |r: f64| straight * r * r + pi * r.powi(3) / 3.0;
+        let expected = before.0 - before.0 / 10.0 * size + cut(outer) - cut(inner);
+        assert!(close(got, expected), "{got} not {expected}");
+    }
+    // The slot is 10 mm wide.
+    type_field(&mut app, "Distance value", "6");
+    app.run_steps(4);
+    let expected_reason = {
+        let state = &app.state().state;
+        let editor = state.editor.as_ref().expect("the form stays open");
         let mut shown = panel_edges(&state.doc, editor.edges());
         shown.sort();
         assert_eq!(shown, expected, "the face pick expands into the face's boundary edges");
@@ -1120,31 +1198,6 @@ fn ridealong_edit_suite_displays_fitted_face_deviation() {
     button(&mut app, "Details");
     app.get_by_label(&format!("Fitted, deviation ≤ {bound:e} mm"));
     app.render().unwrap().save(proof_folder().join("ridealong-fitted-face.png")).unwrap();
-}
-
-#[test]
-fn ridealong_edit_suite_displays_repaired_face_source_deviation() {
-    use soliddraft_app::state::AppAction;
-    let _gpu = gpu();
-    let mut doc = Document::new("Repaired face", soliddraft_app::startup::kernel());
-    let source = include_bytes!("../../../ci/fixtures/import/block-seam-20um.step");
-    let proposal = doc.kernel().propose_import(source, &Default::default()).unwrap().proposals.remove(0);
-    let imported = soliddraft_model::ImportStepFeature::new("seam.step", source.to_vec()).accepted(
-        &proposal.question,
-        "0.03",
-        "Fixture reviewer",
-    );
-    doc.apply(Command::AddFeature(FeatureKind::ImportStep(imported))).unwrap();
-    let face = doc.faces.iter().find(|face| doc.import_face_tolerance(face.id).is_some()).unwrap().id;
-    let mut app = harness(doc);
-    app.state_mut().state.push(AppAction::Select(Some(Selection::Face(face))));
-    app.run_steps(4);
-    button(&mut app, "Details");
-    app.get_by_label("Import deviation");
-    app.get_by_label("≤ 0.02 mm from source");
-    app.get_by_label("Approved import limit");
-    app.get_by_label("0.03 mm");
-    app.render().unwrap().save(proof_folder().join("ridealong-imported-face.png")).unwrap();
 }
 
 #[test]

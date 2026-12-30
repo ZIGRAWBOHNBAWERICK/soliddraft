@@ -239,13 +239,8 @@ mod tests {
 
     #[test]
     fn mass_properties_are_written_with_a_plain_volume() {
-        let exact = crate::MassProperties {
-            volume: 8.0.into(),
-            area: 24.0,
-            centroid: Default::default(),
-            inertia: None,
-            inertia_enclosure: None,
-        };
+        let exact =
+            crate::MassProperties { volume: 8.0.into(), area: 24.0, centroid: Default::default(), inertia: None };
         let rough = crate::MassProperties { volume: exact.volume.doubted(true), ..exact };
         for (mass, estimate) in [(exact, None), (rough, Some(serde_json::json!({ "volume_error": null })))] {
             let written = serde_json::to_value(mass).unwrap();

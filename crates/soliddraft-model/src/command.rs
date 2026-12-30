@@ -982,7 +982,6 @@ impl Document {
             FeatureKind::ImportStep(i) if !i.hash_matches() => {
                 Err(CommandError::Invalid("the imported file does not match its sha256".into()))
             }
-            FeatureKind::ImportStep(i) => i.kernel_decisions().map(drop).map_err(CommandError::Invalid),
             _ => Ok(()),
         }
     }

@@ -1,13 +1,13 @@
-//! The imported-body feature: source bytes and decisions in the model, save and reopen,
+//! The imported-body feature: source bytes in the model, save and reopen,
 //! and how the backend's answer becomes the part's body or a refusal.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use soliddraft_kernel_api::{
-    Approval, BackendInfo, BodyId, BooleanOp, Decision, Draft, EdgeId, EdgePolyline, Extrude, FaceId, HistoryRecord,
-    Hole, ImportStepRequest, ImportStepResult, ImportedBody, Kernel, KernelResult, MassProperties, Mesh, OpResult,
-    OpTag, PatternLayout, Plane, Point2, Profile, RepairChange, RepairDerivative, RepairRecord, RepairSource, Revolve,
-    TessellationParams, Topology, Validation, question_id,
+    BackendInfo, BodyId, BooleanOp, Draft, EdgeId, EdgePolyline, Extrude, FaceId, HistoryRecord, Hole,
+    ImportStepRequest, ImportStepResult, ImportedBody, Kernel, KernelResult, MassProperties, Mesh, OpResult, OpTag,
+    PatternLayout, Plane, Point2, Profile, RepairDerivative, RepairRecord, RepairSource, Revolve, TessellationParams,
+    Topology, Validation,
 };
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_model::{
@@ -17,28 +17,17 @@ use soliddraft_model::{
 
 const STEP: &[u8] = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n";
 
-/// A backend that answers `import_step` with a given set of solids and open solids, and
-/// writes down the decisions it was given. Everything else is Catallax's.
+/// A backend that answers `import_step` with a given number of solids. Everything else is Catallax's.
 struct Importer {
     inner: CatallaxKernel,
     solids: usize,
     curved: bool,
     unsupported: bool,
-    left_open: Vec<String>,
-    seen: Mutex<Vec<Vec<Decision>>>,
 }
 
 impl Importer {
-    fn new(solids: usize, left_open: &[&str]) -> Arc<Importer> {
-        let left_open = left_open.iter().map(|s| s.to_string()).collect();
-        Arc::new(Importer {
-            inner: CatallaxKernel::new(),
-            solids,
-            curved: false,
-            unsupported: false,
-            left_open,
-            seen: Mutex::default(),
-        })
+    fn new(solids: usize) -> Arc<Importer> {
+        Arc::new(Importer { inner: CatallaxKernel::new(), solids, curved: false, unsupported: false })
     }
 }
 
@@ -102,52 +91,36 @@ impl Kernel for Importer {
         if self.unsupported {
             return Err(soliddraft_kernel_api::KernelError::cannot("This file cannot be read here", "open another"));
         }
-        self.seen.lock().unwrap().push(request.decisions.to_vec());
         let mut bodies = Vec::new();
-        if self.left_open.is_empty() {
-            for i in 0..self.solids {
-                let centre = Point2 { u: 0.0, v: 0.0 };
-                let profile = if self.curved {
-                    Profile::circle(Plane::XY, centre, 5.0)
-                } else {
-                    Profile::rectangle(Plane::XY, centre, 10.0, 10.0)
-                };
-                let sheet =
-                    self.inner.create_body_from_profile(&OpTag::new(format!("{}.{i}.p", tag.as_str())), &profile)?;
-                let solid = self.inner.extrude(
-                    &OpTag::new(format!("{}.{i}.e", tag.as_str())),
-                    sheet.body,
-                    &Extrude { distance: 5.0, direction: None },
-                );
-                let _ = self.inner.release(sheet.body);
-                bodies.push(ImportedBody {
-                    name: format!("solid{i}"),
-                    result: solid?,
-                    tolerance_mm: None,
-                    earlier_faces: Vec::new(),
-                });
-            }
+        for i in 0..self.solids {
+            let centre = Point2 { u: 0.0, v: 0.0 };
+            let profile = if self.curved {
+                Profile::circle(Plane::XY, centre, 5.0)
+            } else {
+                Profile::rectangle(Plane::XY, centre, 10.0, 10.0)
+            };
+            let sheet =
+                self.inner.create_body_from_profile(&OpTag::new(format!("{}.{i}.p", tag.as_str())), &profile)?;
+            let solid = self.inner.extrude(
+                &OpTag::new(format!("{}.{i}.e", tag.as_str())),
+                sheet.body,
+                &Extrude { distance: 5.0, direction: None },
+            );
+            let _ = self.inner.release(sheet.body);
+            bodies.push(ImportedBody {
+                name: format!("solid{i}"),
+                result: solid?,
+                tolerance_mm: None,
+                proof_left: false,
+                earlier_faces: Vec::new(),
+            });
         }
-        let change = RepairChange {
-            id: "g0".into(),
-            entities: vec!["#12".into(), "#40".into()],
-            kind: "seam_close".into(),
-            bounds_before: [["0".into(), "0".into(), "0".into()], ["10".into(), "10".into(), "5".into()]],
-            bounds_after: [["0".into(), "0".into(), "0".into()], ["10".into(), "10".into(), "5".into()]],
-            max_movement_mm: "0.004".into(),
-            tolerance_mm: "0.01".into(),
-            reason: "boundary gap below automatic cap".into(),
-            approval: Approval::Automatic,
-            approver: None,
-        };
         Ok(ImportStepResult {
             bodies,
-            left_open: self.left_open.clone(),
             record: RepairRecord {
-                format: soliddraft_kernel_api::REPAIR_FORMAT.into(),
+                format: "test/1".into(),
                 source: RepairSource { name: request.name.into(), sha256: request.sha256.into() },
                 derivative: Some(RepairDerivative { sha256: "00".repeat(32) }),
-                changes: vec![change],
                 face_tolerances: Vec::new(),
                 tolerant: None,
             },
@@ -222,7 +195,7 @@ fn the_import_hashes_its_bytes_and_keeps_them_unchanged() {
 
 #[test]
 fn without_a_backend_reader_the_import_fails_in_words_and_keeps_the_source() {
-    let mut kernel = Importer::new(1, &[]);
+    let mut kernel = Importer::new(1);
     Arc::get_mut(&mut kernel).unwrap().unsupported = true;
     let mut doc = Document::new("Part1", kernel);
     let id = add(&mut doc, FeatureKind::ImportStep(import())).unwrap();
@@ -246,42 +219,8 @@ fn a_hash_that_does_not_match_the_bytes_is_refused() {
 }
 
 #[test]
-fn decisions_must_name_gaps_of_this_file_and_be_readable() {
-    let mut doc = Document::new("Part1", Arc::new(CatallaxKernel::new()));
-    let i = import();
-    let q = question_id(&i.sha256, 2);
-    let other = question_id(&sha256_hex(b"other file"), 2);
-    assert!(add(&mut doc, FeatureKind::ImportStep(i.declined(&other))).is_err());
-    assert!(add(&mut doc, FeatureKind::ImportStep(i.accepted(&q, "0.02", ""))).is_err());
-    assert!(add(&mut doc, FeatureKind::ImportStep(i.accepted(&q, "ten", "ana"))).is_err());
-    let mut garbled = i.clone();
-    garbled.decisions.insert(q.clone(), "maybe".into());
-    assert!(add(&mut doc, FeatureKind::ImportStep(garbled)).is_err());
-    assert!(add(&mut doc, FeatureKind::ImportStep(i.accepted(&q, "0.02", "ana"))).is_ok());
-}
-
-#[test]
-fn saved_decisions_reach_the_backend_as_the_wire_shape() {
-    let kernel = Importer::new(1, &[]);
-    let mut doc = Document::new("Part1", kernel.clone());
-    let i = import();
-    let (q0, q1) = (question_id(&i.sha256, 0), question_id(&i.sha256, 1));
-    let i = i.accepted(&q0, "0.02", "ana").declined(&q1);
-    let id = add(&mut doc, FeatureKind::ImportStep(i)).unwrap();
-    assert_eq!(status(&doc, id), FeatureStatus::Ok);
-    let seen = kernel.seen.lock().unwrap();
-    assert_eq!(
-        seen[0],
-        vec![
-            Decision::Accept { id: "g0".into(), tolerance_mm: "0.02".into(), approver: "ana".into() },
-            Decision::Decline { id: "g1".into() },
-        ]
-    );
-}
-
-#[test]
 fn one_built_solid_is_the_part_body() {
-    let mut doc = Document::new("Part1", Importer::new(1, &[]));
+    let mut doc = Document::new("Part1", Importer::new(1));
     let id = add(&mut doc, FeatureKind::ImportStep(import())).unwrap();
     assert_eq!(status(&doc, id), FeatureStatus::Ok);
     assert!(doc.body().is_some());
@@ -289,7 +228,7 @@ fn one_built_solid_is_the_part_body() {
 
 #[test]
 fn separate_solids_are_never_merged_into_one_body() {
-    let mut doc = Document::new("Part1", Importer::new(2, &[]));
+    let mut doc = Document::new("Part1", Importer::new(2));
     let id = add(&mut doc, FeatureKind::ImportStep(import())).unwrap();
     let message = failure(&doc, id);
     assert_eq!(message, "Choose one source solid for each imported body.");
@@ -297,23 +236,8 @@ fn separate_solids_are_never_merged_into_one_body() {
 }
 
 #[test]
-fn a_solid_left_open_is_not_imported() {
-    let mut doc = Document::new("Part1", Importer::new(1, &["slot_block"]));
-    let id = add(&mut doc, FeatureKind::ImportStep(import())).unwrap();
-    let message = failure(&doc, id);
-    assert!(message.contains("slot_block not imported until the gap is resolved"), "{message}");
-    assert!(message.contains("leaves the solid open and unbuilt"), "{message}");
-    assert!(message.contains("original file was never changed"), "{message}");
-    assert!(doc.body().is_none());
-    // The claim is true: the source bytes and their hash are exactly what was imported.
-    let Some(FeatureKind::ImportStep(kept)) = doc.feature(id).map(|f| f.kind.clone()) else { panic!() };
-    assert_eq!(kept.source, STEP);
-    assert!(kept.hash_matches());
-}
-
-#[test]
 fn an_import_after_another_body_is_refused_and_keeps_that_body() {
-    let mut doc = Document::new("Part1", Importer::new(1, &[]));
+    let mut doc = Document::new("Part1", Importer::new(1));
     let boss = FeatureKind::Extrude(ExtrudeFeature {
         profile: ProfileSource::Shape {
             datum: DatumPlane::Top,
@@ -333,19 +257,11 @@ fn an_import_after_another_body_is_refused_and_keeps_that_body() {
 }
 
 #[test]
-fn source_bytes_and_decisions_reopen_identically() {
-    let kernel = Importer::new(1, &[]);
+fn source_bytes_reopen_identically() {
+    let kernel = Importer::new(1);
     let mut doc = Document::new("Part1", kernel.clone());
-    let i = import();
-    let q = question_id(&i.sha256, 3);
     let source: Vec<u8> = (0..=255u8).chain(STEP.iter().copied()).collect();
-    let mut i = ImportStepFeature::new("odd name \"x\".step", source.clone()).accepted(
-        &question_id(&sha256_hex(&source), 0),
-        "0.02",
-        "ana",
-    );
-    i = i.declined(&question_id(&sha256_hex(&source), 3));
-    let _ = q;
+    let i = ImportStepFeature::new("odd name \"x\".step", source.clone());
     let id = add(&mut doc, FeatureKind::ImportStep(i.clone())).unwrap();
     let bytes = doc.to_bytes().unwrap();
     assert_eq!(bytes, doc.to_bytes().unwrap(), "saving is deterministic");
@@ -356,14 +272,11 @@ fn source_bytes_and_decisions_reopen_identically() {
     assert_eq!(back.source, source);
     assert_eq!(reopened.to_bytes().unwrap(), bytes, "saving an opened file reproduces it");
     assert_eq!(status(&reopened, id), FeatureStatus::Ok);
-    // Reopening sends the saved answers to the backend; it does not ask again.
-    let seen = kernel.seen.lock().unwrap();
-    assert_eq!(seen.last().unwrap().len(), 2);
 }
 
 #[test]
 fn a_file_whose_source_bytes_were_altered_is_refused_on_open() {
-    let kernel = Importer::new(1, &[]);
+    let kernel = Importer::new(1);
     let mut doc = Document::new("Part1", kernel.clone());
     add(&mut doc, FeatureKind::ImportStep(import())).unwrap();
     let json = doc.part_json();
@@ -377,7 +290,7 @@ fn a_file_whose_source_bytes_were_altered_is_refused_on_open() {
 }
 
 fn curved_importer() -> Arc<Importer> {
-    let mut k = Importer::new(1, &[]);
+    let mut k = Importer::new(1);
     Arc::get_mut(&mut k).unwrap().curved = true;
     k
 }
@@ -398,7 +311,7 @@ fn a_configured_import_saves_before_and_after_it_is_reopened() {
         doc.execute(Command::AddConfiguration { name: name.into() }).unwrap();
         doc.execute(Command::ActivateConfiguration { name: name.into() }).unwrap();
     };
-    let kernel = Importer::new(1, &[]);
+    let kernel = Importer::new(1);
     let mut doc = Document::new("Part1", kernel.clone());
     let id = add(&mut doc, FeatureKind::ImportStep(import())).unwrap();
     configure(&mut doc, "First");

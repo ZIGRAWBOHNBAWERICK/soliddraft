@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
 use soliddraft_app::document::{Document, FeatureStatus};
-use soliddraft_app::import::{Preview, Review, commit};
+use soliddraft_app::import::{Preview, commit};
 use soliddraft_app::state::AppState;
 use soliddraft_assistant::{Caller, ToolHost};
 use soliddraft_exchange::{Format, Report};
@@ -24,7 +24,7 @@ fn source(format: ImportFormat) -> Document {
 fn import(format: ImportFormat, name: &str, bytes: &[u8]) -> Document {
     let mut doc = Document::new("Imported field", soliddraft_app::startup::kernel());
     let preview = Preview::from_source(&doc, name, bytes.to_vec(), format).unwrap();
-    commit(&mut doc, &preview, &Review::default()).unwrap();
+    commit(&mut doc, &preview).unwrap();
     doc
 }
 

@@ -35,7 +35,7 @@ impl Part {
         let mut part =
             Self { doc: Document::new(name, soliddraft_app::startup::kernel()), book: ProposalBook::default() };
         let preview = part.call("preview_import", json!({ "path": path, "format": format })).unwrap();
-        part.ok(tool, json!({ "path": path, "preview_token": preview["token"], "decline": [] }));
+        part.ok(tool, json!({ "path": path, "preview_token": preview["token"] }));
         std::fs::remove_file(path).unwrap();
         part
     }

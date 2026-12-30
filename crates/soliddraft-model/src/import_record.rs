@@ -30,8 +30,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use soliddraft_kernel_api::scan::ScanDeviation;
 use soliddraft_kernel_api::{
-    Amount, Approval, BodyId, BodyKind, EarlierFace, EarlierNumbering, FaceInfo, FaceRole, ImportFormat, ImportRoute,
-    Kernel, MassEstimate, RepairRecord, SurfaceKind, TessellationParams, Topology,
+    Amount, BodyId, BodyKind, EarlierFace, EarlierNumbering, FaceInfo, FaceRole, ImportFormat, Kernel, MassEstimate,
+    RepairRecord, SurfaceKind, Topology,
 };
 
 use crate::feature::{Feature, FeatureId, FeatureKind, ImportStepFeature, InheritedName};
@@ -46,23 +46,20 @@ pub struct Reading {
     /// from the kernel their file names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reader: Option<String>,
-    /// Which of the readers made it.
-    pub route: ImportRoute,
     /// How large it came out. Absent in parts saved before it was kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub measured: Option<Measured>,
 }
 
 impl Reading {
-    /// Whether the same reader made both. Two readers of one version read a file each in
-    /// their own way, so the version alone does not say so.
+    /// Whether the same reader made both.
     fn same_reader(&self, other: &Reading) -> bool {
-        self.reader.is_some() && self.reader == other.reader && self.route == other.route
+        self.reader.is_some() && self.reader == other.reader
     }
 
-    /// Whether the body was known exactly.
-    pub(crate) fn exact(&self) -> bool {
-        self.measured.is_some_and(|measured| measured.tolerance_mm.is_none())
+    /// Whether the body was known exactly, where the part says.
+    pub(crate) fn exact(&self) -> Option<bool> {
+        self.measured.map(|measured| measured.tolerance_mm.is_none())
     }
 
     /// The size measured of this body, when `now` is the same one read again.
@@ -142,8 +139,6 @@ struct EarlierNames {
     /// The reader whose faces were numbered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     reader: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    route: Option<ImportRoute>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -168,6 +163,8 @@ pub(crate) struct Imported {
     pub earlier: Vec<EarlierFace>,
     /// The body's largest tolerance. `None` for an exact body.
     pub tolerance_mm: Option<f64>,
+    /// Whether the body is not exact and asking may make it so.
+    pub proof_left: bool,
 }
 
 /// What to tell the user of an import that another reader made when the part was saved.
@@ -180,10 +177,10 @@ pub struct ImportNote {
     pub changed: bool,
 }
 
-/// A reading, with the repair answers it was made with.
+/// A reading, and whether the body was asked to be exact.
 #[derive(Clone, Debug, PartialEq)]
 struct Answered {
-    answers: BTreeMap<String, String>,
+    prove: bool,
     reading: Reading,
 }
 
@@ -200,10 +197,10 @@ struct Record {
 }
 
 impl Record {
-    /// The reading made with `answers` that describes the body best. A body whose volume
+    /// The reading made with `prove` that describes the body best. A body whose volume
     /// cannot be measured now does not replace one whose volume is known.
-    fn reading(&self, answers: &BTreeMap<String, String>) -> Option<&Reading> {
-        let with = |answered: &'_ Option<Answered>| answered.as_ref().is_some_and(|a| a.answers == *answers);
+    fn reading(&self, prove: bool) -> Option<&Reading> {
+        let with = |answered: &'_ Option<Answered>| answered.as_ref().is_some_and(|a| a.prove == prove);
         let now = self.now.as_ref().filter(|_| with(&self.now)).map(|a| &a.reading);
         let opened = self.opened.as_ref().filter(|_| with(&self.opened)).map(|a| &a.reading);
         match (now, opened) {
@@ -231,7 +228,7 @@ struct FileFaces<'a> {
     kept: Option<&'a BTreeMap<String, InheritedName>>,
     /// The first ordinal for the others.
     from: u32,
-    /// Tells this definition from any other the feature has had, repair answers aside.
+    /// Tells this definition from any other the feature has had, whether it was asked to be exact aside.
     definition: String,
 }
 
@@ -279,10 +276,10 @@ impl Readings {
         self.0.get(&(id, FileFaces::of(kind)?.definition)).map(Arc::as_ref)
     }
 
-    /// The last reading of import `id` with the answers it has now.
+    /// The last reading of import `id` as it is asked for now.
     pub(crate) fn reading(&self, id: FeatureId, kind: &FeatureKind) -> Option<&Reading> {
         let FeatureKind::ImportStep(import) = kind else { return None };
-        self.record(id, kind)?.reading(&import.decisions)
+        self.record(id, kind)?.reading(import.prove)
     }
 
     /// How the saved part numbered the faces, when a reader has to say what order that is.
@@ -304,7 +301,7 @@ impl Readings {
         let FeatureKind::ImportStep(import) = kind else { return None };
         let record = self.record(id, kind)?;
         let (opened, now) = (record.opened.as_ref()?, record.now.as_ref()?);
-        (opened.answers == import.decisions && now.answers == import.decisions)
+        (opened.prove == import.prove && now.prove == import.prove)
             .then(|| note(&import.source_name, &opened.reading, &now.reading))
             .flatten()
     }
@@ -348,7 +345,7 @@ impl Readings {
             let replaced = || self.0.iter().any(|((id, _), record)| *id == feature.id && record.faces.reread);
             record.faces.reread |=
                 record.opened.as_ref().is_some_and(|opened| !opened.reading.same_reader(&reading)) || replaced();
-            record.now = Some(Answered { answers: import.decisions.clone(), reading });
+            record.now = Some(Answered { prove: import.prove, reading });
         }
         let reread = record.faces.reread;
         let topology = (reread || record.faces.earlier.is_some()).then(topology).flatten();
@@ -363,7 +360,6 @@ impl Readings {
         if let Some(earlier) = &record.faces.earlier {
             let Some(topology) = topology else { return };
             let tolerance = imported.and_then(|imported| imported.tolerance_mm).unwrap_or(0.0);
-            let route = imported.and_then(|imported| Some(imported.reading.as_ref()?.route));
             let order: Vec<EarlierFace> = match earlier.order {
                 EarlierOrder::Numbered => names
                     .iter()
@@ -373,9 +369,7 @@ impl Readings {
                 _ => imported.map(|imported| imported.earlier.clone()).unwrap_or_default(),
             };
             // The reader that numbered the faces shows the same ones again.
-            let certain = earlier.order == EarlierOrder::Numbered
-                && earlier.reader.as_deref() == Some(reader)
-                && earlier.route == route;
+            let certain = earlier.order == EarlierOrder::Numbered && earlier.reader.as_deref() == Some(reader);
             let within = 2.0 * (tolerance + MEASURED_WITHIN);
             let kept = keep_names(&file, &order, &refs(), &topology, (!certain).then_some(within));
             record.faces = FaceNames { reread, ..kept };
@@ -433,17 +427,14 @@ impl Readings {
             let mut definitions =
                 definitions.filter(|saved| saved["id"].as_u64() == Some(u64::from(f.id.0))).map(|saved| &saved["kind"]);
             let mut record = Record::default();
-            let mut earlier = EarlierNames { order: EarlierOrder::Numbered, reader: None, route: None };
+            let mut earlier = EarlierNames { order: EarlierOrder::Numbered, reader: None };
             match &f.kind {
                 FeatureKind::ImportStep(import) => {
                     if let Some(saved) = definitions.map(|kind| &kind["record"]).find(|saved| saved.is_object()) {
                         let (reading, order) = earlier_record(saved, evidence, import)?;
                         earlier.order = order;
-                        earlier.route = reading.as_ref().map(|reading| reading.route);
-                        record.opened = answered(
-                            &f.kind,
-                            reading.map(|reading| Reading { reader: reader.map(str::to_owned), ..reading }),
-                        );
+                        record.opened =
+                            answered(&f.kind, Some(Reading { reader: reader.map(str::to_owned), ..reading }));
                     }
                 }
                 _ => {
@@ -463,7 +454,7 @@ impl Readings {
 
 fn answered(kind: &FeatureKind, reading: Option<Reading>) -> Option<Answered> {
     let FeatureKind::ImportStep(import) = kind else { return None };
-    Some(Answered { answers: import.decisions.clone(), reading: reading? })
+    Some(Answered { prove: import.prove, reading: reading? })
 }
 
 /// How closely an imported body is measured, in millimetres.
@@ -476,7 +467,7 @@ impl Measured {
         let (min, max) = (topology.bbox.min, topology.bbox.max);
         let bounds_mm = [[min.x, min.y, min.z], [max.x, max.y, max.z]];
         bounds_mm.iter().flatten().all(|v| v.is_finite()).then(|| Measured {
-            volume_mm3: volume(kernel, body, &topology).filter(|volume| volume.is_finite()),
+            volume_mm3: volume(kernel, body, &topology),
             bounds_mm,
             tolerance_mm,
             measured_within_mm: topology.display_chord_height.unwrap_or(0.0).max(MEASURED_WITHIN),
@@ -492,16 +483,22 @@ impl Measured {
         self.tolerance_mm.filter(holds).unwrap_or(0.0) + self.measured_within_mm
     }
 
+    /// This volume of the body in words, marked as an estimate where the body is not exact.
+    fn volume(&self, mm3: f64) -> String {
+        let estimate = self.tolerance_mm.map(|_| MassEstimate::default());
+        format!("{} mm³{}", shown(mm3), Amount::new(mm3, estimate).mark())
+    }
+
     /// How `now` differs from this by more than `within`, the sum of what the two are known
     /// to. An extent may move by that sum, and a volume by the sum over the whole area.
     fn differences(&self, now: &Measured, within: f64) -> Vec<String> {
         let mut out = Vec::new();
         match (self.volume_mm3, now.volume_mm3) {
             (Some(was), Some(is)) if (is - was).abs() > within * now.area_mm2 => {
-                out.push(format!("its volume was {} and is now {}", measured_volume(was), measured_volume(is)));
+                out.push(format!("its volume was {} and is now {}", self.volume(was), now.volume(is)));
             }
             (Some(was), None) => {
-                out.push(format!("its volume was {} and could not be measured now", measured_volume(was)));
+                out.push(format!("its volume was {} and could not be measured now", self.volume(was)));
             }
             _ => {}
         }
@@ -526,45 +523,15 @@ impl Measured {
     }
 }
 
-/// The volume a body encloses, zero for a sheet, or `None` when it cannot be drawn.
+/// The volume a body encloses, zero for a sheet, or `None` when it has no weight.
 fn volume(kernel: &dyn Kernel, body: BodyId, topology: &Topology) -> Option<f64> {
     if topology.kind == BodyKind::Sheet {
         return Some(0.0);
     }
-    let params = TessellationParams {
-        chord_height: MEASURED_WITHIN,
-        curve_angle_deg: 0.0,
-        surface_angle_deg: 0.0,
-        max_edge_length: 0.0,
-        max_aspect_ratio: 0.0,
-    };
-    let mesh = kernel.preview(body, &params).ok()?;
-    // Measured from a corner of the body, so a part far from the origin loses no digits.
-    let from = topology.bbox.min;
-    let corner = |index: u32| {
-        let [x, y, z] = mesh.positions[index as usize].map(f64::from);
-        [x - from.x, y - from.y, z - from.z]
-    };
-    let sixfold: f64 = mesh
-        .indices
-        .as_chunks::<3>()
-        .0
-        .iter()
-        .map(|triangle| {
-            let [a, b, c] = triangle.map(corner);
-            a[0] * (b[1] * c[2] - b[2] * c[1]) + a[1] * (b[2] * c[0] - b[0] * c[2]) + a[2] * (b[0] * c[1] - b[1] * c[0])
-        })
-        .sum();
-    Some(sixfold / 6.0)
+    kernel.mass_properties(body).ok().map(|mass| mass.volume.without_mark())
 }
 
 /// A length or volume to six significant digits.
-/// A volume measured on a mesh, which is an estimate.
-fn measured_volume(mm3: f64) -> String {
-    let volume = Amount::from(mm3).marked(MassEstimate::default());
-    format!("{} mm³{}", shown(mm3), volume.mark())
-}
-
 fn shown(value: f64) -> String {
     if value == 0.0 {
         return "0".into();
@@ -579,11 +546,7 @@ fn note(file: &str, opened: &Reading, now: &Reading) -> Option<ImportNote> {
     if opened.same_reader(now) {
         return None;
     }
-    let read = if opened.reader == now.reader {
-        format!("{file} could not be read the way it was when the part was saved, so it was read another way.")
-    } else {
-        format!("{file} was saved by another version of SolidDraft, so it was read again.")
-    };
+    let read = format!("{file} was saved by another version of SolidDraft, so it was read again.");
     let Some(was) = &opened.measured else {
         return Some(ImportNote {
             message: format!("{read} The part was saved without the body's size, so the two could not be compared."),
@@ -735,17 +698,11 @@ pub(crate) fn own_generator(import: &ImportStepFeature) -> Generator {
 struct EarlierRecord {
     source: Option<SourceWire>,
     derivative: Option<IgnoredAny>,
-    changes: Vec<ChangeWire>,
 }
 
 #[derive(Deserialize)]
 struct SourceWire {
     sha256: String,
-}
-
-#[derive(Deserialize)]
-struct ChangeWire {
-    approval: Approval,
 }
 
 /// What an earlier part says of how each body of its file was made.
@@ -763,14 +720,14 @@ struct BodyWire {
     numerical_record: Option<IgnoredAny>,
 }
 
-/// What the record `saved` of an earlier part says of the body `import` reads: its reading,
-/// when there was a body, and how its faces were numbered. `shared` is the evidence that
+/// What the record `saved` of an earlier part says of the body `import` reads: its reading and
+/// how its faces were numbered. `shared` is the evidence that
 /// parts of format 14 keep once for all the bodies of a file.
 fn earlier_record(
     saved: &Value,
     shared: &Value,
     import: &ImportStepFeature,
-) -> Result<(Option<Reading>, EarlierOrder), String> {
+) -> Result<(Reading, EarlierOrder), String> {
     let unreadable = |e: serde_json::Error| format!("an imported body's record could not be read: {e}");
     let record = EarlierRecord::deserialize(saved).map_err(unreadable)?;
     if record.source.is_some_and(|source| source.sha256 != import.sha256) {
@@ -784,14 +741,7 @@ fn earlier_record(
         own => Some(own),
     };
     let evidence = evidence.map(EvidenceWire::deserialize).transpose().map_err(unreadable)?;
-    // A repair that was declined, or never answered, left the file without a body.
-    let made = record.changes.iter().all(|change| change.approval != Approval::Declined);
-    let reading = made.then(|| Reading {
-        body: import.source_solid.clone().unwrap_or_default(),
-        reader: None,
-        route: if evidence.is_some() { ImportRoute::Tolerant } else { ImportRoute::Exact },
-        measured: None,
-    });
+    let reading = Reading { body: import.source_solid.clone().unwrap_or_default(), reader: None, measured: None };
     let order = match evidence {
         None => EarlierOrder::Numbered,
         // An exact checkpoint numbered the faces itself, in the file's order.
@@ -823,7 +773,7 @@ mod tests {
 
     fn read(reader: &str, measured: Measured) -> Reading {
         let (reader, measured) = (Some(reader.into()), Some(measured));
-        Reading { body: "#1".into(), reader, route: ImportRoute::Tolerant, measured }
+        Reading { body: "#1".into(), reader, measured }
     }
 
     /// A 10 mm cube has 600 mm² of surface. Two readings known to 0.01 + 0.01 mm each may
@@ -853,17 +803,7 @@ mod tests {
         assert!(!unknown.changed && unknown.message.contains("could not be compared"), "{unknown:?}");
     }
 
-    /// One version has two readers. When the other one answers, the body is compared.
-    #[test]
-    fn the_other_reader_of_the_same_version_is_compared_too() {
-        let was = read("one", measured(1000.0, 10.0, 0.01));
-        let other = Reading { route: ImportRoute::Exact, ..read("one", measured(700.0, 10.0, 0.0)) };
-        let told = note("a.step", &was, &other).unwrap();
-        assert!(told.changed && told.message.contains("read another way"), "{told:?}");
-        assert!(told.message.contains("is now 700 mm³") && !told.message.contains("another version"), "{told:?}");
-    }
-
-    /// A body that cannot be drawn still has its extent, and its good size is not lost.
+    /// A body that cannot be weighed still has its extent, and its good size is not lost.
     #[test]
     fn a_volume_that_cannot_be_measured_is_said_and_keeps_the_saved_one() {
         let was = read("one", measured(1000.0, 10.0, 0.01));
@@ -871,13 +811,12 @@ mod tests {
         let told = note("a.step", &was, &blind(12.0)).unwrap();
         assert!(told.changed && told.message.contains("1000 mm³ (estimate) and could not be measured now"), "{told:?}");
         assert!(told.message.contains("along X") && !told.message.contains("saved without"), "{told:?}");
-        let answers = BTreeMap::new();
-        let held = |reading| Some(Answered { answers: answers.clone(), reading });
+        let held = |reading| Some(Answered { prove: false, reading });
         let mut record = Record { opened: held(was.clone()), now: held(blind(10.0)), ..Record::default() };
-        assert_eq!(record.reading(&answers), Some(&was));
+        assert_eq!(record.reading(false), Some(&was));
         record.now = held(read("two", measured(1001.0, 10.0, 0.01)));
-        assert_eq!(record.reading(&answers).unwrap().reader.as_deref(), Some("two"));
-        assert_eq!(record.reading(&BTreeMap::from([("q".into(), "decline".into())])), None);
+        assert_eq!(record.reading(false).unwrap().reader.as_deref(), Some("two"));
+        assert_eq!(record.reading(true), None);
     }
 
     /// Parallel faces with these numbers in the file, at heights 0, 10, 20 and so on.
@@ -953,7 +892,6 @@ mod tests {
             format: "t/1".into(),
             source: soliddraft_kernel_api::RepairSource { name: "a.step".into(), sha256: String::new() },
             derivative: None,
-            changes: Vec::new(),
             face_tolerances: Vec::new(),
             tolerant: None,
         };
@@ -965,7 +903,8 @@ mod tests {
             let name = |face: &FaceInfo| NamedFace::new(face.origins[0].clone(), Generator::Other, 0);
             let mut names: Vec<NamedFace> = topology.faces.iter().map(name).collect();
             let reading = Some(read(reader, measured(1000.0, 10.0, 0.01)));
-            let imported = Imported { record: record(), reading, earlier: Vec::new(), tolerance_mm: None };
+            let imported =
+                Imported { record: record(), reading, earlier: Vec::new(), tolerance_mm: None, proof_left: false };
             readings.settle(&feature(), Some(&imported), &mut names, reader, || Some(Arc::new(topology)), Vec::new);
             names.iter().map(|name| name.stated).collect::<Vec<_>>()
         };
@@ -1048,7 +987,7 @@ mod tests {
             import.source_solid = solid.map(str::to_owned);
             import.sha256 = "abc".into();
             let shared = serde_json::json!({"abc": record["shared"]});
-            earlier_record(record, &shared, &import).map(|(reading, order)| (reading.map(|r| r.route), order))
+            earlier_record(record, &shared, &import).map(|(_, order)| order)
         };
         let bodies = serde_json::json!([
             {"source_solid": "#1", "tier": "repaired_solid", "numerical_record": null},
@@ -1057,21 +996,17 @@ mod tests {
         ]);
         let source = serde_json::json!({"name": "a.step", "sha256": "abc"});
         let tolerant = serde_json::json!({"format": "t/1", "source": source, "tolerant": {"bodies": bodies}});
-        let (exact, healed) = (Some(ImportRoute::Exact), Some(ImportRoute::Tolerant));
-        assert_eq!(read(&tolerant, Some("#1")).unwrap(), (healed, EarlierOrder::Text));
-        assert_eq!(read(&tolerant, Some("#2")).unwrap(), (healed, EarlierOrder::Numbered));
-        assert_eq!(read(&tolerant, Some("#3")).unwrap(), (healed, EarlierOrder::Numbered));
+        assert_eq!(read(&tolerant, Some("#1")).unwrap(), EarlierOrder::Text);
+        assert_eq!(read(&tolerant, Some("#2")).unwrap(), EarlierOrder::Numbered);
+        assert_eq!(read(&tolerant, Some("#3")).unwrap(), EarlierOrder::Numbered);
         let shared = serde_json::json!({"format": "t/1", "source": source, "tolerant": {"in": "import_evidence"},
             "shared": {"bodies": bodies}});
-        assert_eq!(read(&shared, Some("#1")).unwrap(), (healed, EarlierOrder::Text));
+        assert_eq!(read(&shared, Some("#1")).unwrap(), EarlierOrder::Text);
         let mut checkpoint = tolerant.clone();
         checkpoint["derivative"] = serde_json::json!({"sha256": "d"});
-        assert_eq!(read(&checkpoint, Some("#1")).unwrap(), (healed, EarlierOrder::Listed));
-        let mut plain = serde_json::json!({"format": "r/2", "source": source, "changes": []});
-        assert_eq!(read(&plain, None).unwrap(), (exact, EarlierOrder::Numbered));
-        // A repair left open made no body, so there is none to bring back another way.
-        plain["changes"] = serde_json::json!([{"approval": "declined"}]);
-        assert_eq!(read(&plain, None).unwrap(), (None, EarlierOrder::Numbered));
+        assert_eq!(read(&checkpoint, Some("#1")).unwrap(), EarlierOrder::Listed);
+        let plain = serde_json::json!({"format": "r/2", "source": source, "changes": []});
+        assert_eq!(read(&plain, None).unwrap(), EarlierOrder::Numbered);
         let mut other = tolerant;
         other["source"]["sha256"] = "def".into();
         assert!(read(&other, Some("#1")).is_err());

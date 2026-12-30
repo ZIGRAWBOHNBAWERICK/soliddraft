@@ -13,7 +13,7 @@ gh workflow run lane.yml --ref <branch> \
   -f gpu=true -f web=true
 ```
 
-Every input is optional. `packages` runs Clippy on those packages, all targets, warnings denied. `tests` holds `cargo test` arguments, one run per line. `gpu` adds software Vulkan for rendered tests. `web` builds the web app in a second job and keeps it as the `web-application` artifact. The job log ends with the failing tests, as does the run summary. It reads the Rust caches that `hosted.yml` saves on `main` and saves none. Each job stops after 60 minutes, and a newer run on the same branch cancels the older one.
+Every input is optional. `packages` runs Clippy on those packages, all targets, warnings denied. `tests` holds `cargo test` arguments, one run per line. `gpu` adds software Vulkan for rendered tests among them. `split` builds the tests of the packages it names once and runs them in eight parts, each its own job, with software Vulkan: use it for a whole crate that takes more than an hour. `web` builds the web app in a job of its own and keeps it as the `web-application` artifact. The job log ends with the failing tests, as does the run summary. It reads the Rust caches that `hosted.yml` saves on `main` and saves none. Each job stops after 60 minutes, and a newer run on the same branch cancels the older one.
 
 ## Merge test
 

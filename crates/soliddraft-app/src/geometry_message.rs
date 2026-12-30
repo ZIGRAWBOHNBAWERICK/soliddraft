@@ -1,6 +1,7 @@
 //! Geometry refusals in the interface. Diagnostics retain the original reason.
 
 use soliddraft_kernel_api::cannot;
+use soliddraft_model::builds_at;
 
 /// What the user reads for a kernel or backend `message`: plain words, never a code or an
 /// id, and never proof wording such as "certified" or "proved", which kernel text can carry.
@@ -243,21 +244,27 @@ fn translate(message: &str) -> String {
         && !faces.trim().is_empty()
     {
         let faces = faces.trim();
-        return match radius_limit(message) {
-            Some(limit) => format!("A fillet this size does not fit between {faces}. Try a radius under {limit} mm."),
+        return match builds_at(message) {
+            Some(radius) => format!("A fillet this size does not fit between {faces}. Try a radius of {radius} mm."),
             None => format!("A fillet this size does not fit between {faces}. Try a smaller radius."),
         };
     }
-    if let Some((message, _)) = message.split_once(soliddraft_model::BLENDS_MEET) {
+    if let Some((message, at)) = message.split_once(soliddraft_model::BLENDS_MEET) {
+        let which = |kind: &str| match at.trim().strip_prefix("at ") {
+            Some(faces) => format!("The {kind} at {faces} meet each other."),
+            None => format!("These {kind} meet each other."),
+        };
         if message.contains("chamfer") {
-            return match radius_limit(message) {
-                Some(limit) => format!("These chamfers meet each other. Try setbacks under {limit} mm."),
-                None => "These chamfers meet each other. Try smaller setbacks.".into(),
+            let which = which("chamfers");
+            return match builds_at(message) {
+                Some(size) => format!("{which} Try setbacks of {size} mm."),
+                None => format!("{which} Try smaller setbacks."),
             };
         }
-        return match radius_limit(message) {
-            Some(limit) => format!("These fillets meet each other. Try a radius under {limit} mm."),
-            None => "These fillets meet each other. Reduce the radius or round fewer edges.".into(),
+        let which = which("fillets");
+        return match builds_at(message) {
+            Some(radius) => format!("{which} Try a radius of {radius} mm."),
+            None => format!("{which} Reduce the radius or round fewer edges."),
         };
     }
     let (message, reaches) = match message.split_once(soliddraft_model::RUNS_INTO) {
@@ -266,36 +273,25 @@ fn translate(message: &str) -> String {
     };
     if let Some(reaches) = reaches.filter(|faces| !faces.is_empty()) {
         if message.contains("chamfer") {
-            return match radius_limit(message) {
-                Some(limit) => format!("This chamfer runs into {reaches}. Try setbacks under {limit} mm."),
+            return match builds_at(message) {
+                Some(size) => format!("This chamfer runs into {reaches}. Try setbacks of {size} mm."),
                 None => format!("This chamfer runs into {reaches}. Try smaller setbacks."),
             };
         }
-        return match radius_limit(message) {
-            Some(limit) => format!("This fillet runs into {reaches}. Try a radius under {limit} mm."),
+        return match builds_at(message) {
+            Some(radius) => format!("This fillet runs into {reaches}. Try a radius of {radius} mm."),
             None => format!("This fillet runs into {reaches}. Reduce the radius or round fewer edges."),
         };
     }
     if message.contains("fillet.radius-too-large") {
-        return match radius_limit(message) {
-            Some(limit) => format!("The radius is too large for this edge. Try a radius under {limit} mm."),
+        return match builds_at(message) {
+            Some(radius) => format!("The radius is too large for this edge. Try a radius of {radius} mm."),
             None => "The radius is too large for this edge. Try a smaller radius.".into(),
         };
     }
     if has_code(message, "chamfer") {
-        fn limit(text: &str) -> Option<&str> {
-            let number = if let Some(rest) = text.strip_prefix("exactly ") {
-                rest.split_once(" mm")?.0
-            } else {
-                text.strip_prefix("in [")?.split_once(',')?.0
-            };
-            number.parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.0).map(|_| number)
-        }
-        if let Some((_, rest)) = message.rsplit_once("distances stay below ")
-            && let Some((a, b)) = rest.split_once(" and ")
-            && let (Some(a), Some(b)) = (limit(a), limit(b))
-        {
-            return format!("This chamfer is too wide at the corner. Try setbacks under {a} mm and {b} mm.");
+        if message.contains("distances stay below ") {
+            return "This chamfer is too wide at the corner. Try smaller setbacks.".into();
         }
         if message.contains("limit 0 mm") || message.contains("limit at 0 mm") {
             return "No chamfer at these proportions fits this corner. Change the ratio of the setbacks.".into();
@@ -318,6 +314,20 @@ fn translate(message: &str) -> String {
         return fillet(general);
     }
     known(message).unwrap_or_else(|| message.to_owned())
+}
+
+/// What stops the move of a flat face, and how far it can go, as the kernel worked it out.
+fn stopped_move(message: &str) -> Option<String> {
+    let (_, why) = message.split_once("direct.move-face")?;
+    let (_, why) = why.split_once("the face cannot move")?;
+    let why = why.split('"').next().unwrap_or(why).trim_end();
+    let mut sentences = why.split("; ").map(|part| {
+        let mut letters = part.chars();
+        letters.next().map_or_else(String::new, |first| format!("{}{}.", first.to_uppercase(), letters.as_str()))
+    });
+    let first = sentences.next()?;
+    let rest: Vec<String> = sentences.collect();
+    Some([format!("The face cannot move{first}"), rest.join(" ")].join(" ").trim_end().to_owned())
 }
 
 /// Why a face edit on an imported solid did not heal, in the user's terms.
@@ -375,29 +385,9 @@ const GENERIC_FILLET: &str =
 /// What a refusal says before the general fillet construction's own reason.
 const NUMERICAL_REFUSED: &str = "numerical continuation refused ";
 
-/// The smallest radius limit a fillet refusal states, as the kernel wrote it.
-fn radius_limit(message: &str) -> Option<&str> {
-    message
-        .split("; radius limit ")
-        .skip(1)
-        .filter_map(|rest| rest.split_once(" mm").map(|(n, _)| n))
-        .filter(|n| n.parse::<f64>().is_ok_and(|n| n.is_finite() && n > 0.0))
-        .min_by(|a, b| a.parse::<f64>().unwrap().total_cmp(&b.parse::<f64>().unwrap()))
-}
-
-/// An edit to offer when the fillet refusal gives a size limit.
+/// The radius to offer when a fillet is refused: one that was built on the same edges.
 pub(crate) fn suggested_fillet_radius(message: &str, requested: f64) -> Option<f64> {
-    let (reason, _) = message.split_once(soliddraft_model::FITS_BETWEEN).unwrap_or((message, ""));
-    let (reason, _) = reason.split_once(soliddraft_model::RUNS_INTO).unwrap_or((reason, ""));
-    let limit = radius_limit(reason)?.parse::<f64>().ok()?;
-    if limit >= requested {
-        return None;
-    }
-    // Stay below face contact. At such small sizes that a hundredth would leave
-    // no radius, try half the limit.
-    let below = ((limit - 0.01) * 100.0).round() / 100.0;
-    let radius = if below > 0.0 { below } else { limit / 2.0 };
-    (radius > 0.0 && radius < limit).then_some(radius)
+    builds_at(message).filter(|radius| *radius < requested)
 }
 
 /// The words for a reason the kernel gives, or `None` where these words do not know it.
@@ -405,6 +395,9 @@ fn known(message: &str) -> Option<String> {
     let says = |codes: &[&str]| codes.iter().any(|code| message.contains(code));
     // Some codes come from a fillet and from other operations alike.
     let fillet = message.contains("fillet");
+    if let Some(why) = stopped_move(message) {
+        return Some(why);
+    }
     let own = if says(&[
         "field.print-unresolved",
         "field.print-budget",
@@ -557,6 +550,13 @@ fn has_code(message: &str, family: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{for_user, suggested_fillet_radius};
+
+    #[test]
+    fn a_face_that_cannot_move_that_far_says_what_stops_it_and_how_far_it_can_go() {
+        let message = r#"direct_face failed: Numerical(Refusal { code: "direct.move-face", detail: "the face cannot move in by 9 mm: nothing is left of the part; it can move in by 7.95 mm", bound: None })"#;
+        let said = "The face cannot move in by 9 mm: nothing is left of the part. It can move in by 7.95 mm.";
+        assert_eq!(for_user(message), said);
+    }
 
     /// A graded field's range refusal keeps its numbers and loses the kernel's proof words.
     #[test]
@@ -748,17 +748,31 @@ mod tests {
 
     #[test]
     fn blends_of_picked_edges_that_meet_say_so_with_the_size() {
-        let refusal = format!("chamfer.unsupported-overflow: a; radius limit 6 mm{}", soliddraft_model::BLENDS_MEET);
-        assert_eq!(for_user(&refusal), "These chamfers meet each other. Try setbacks under 6 mm.");
+        let refusal = |built: &str| {
+            format!("chamfer.unsupported-overflow: a{built}; radius limit 6 mm{}", soliddraft_model::BLENDS_MEET)
+        };
+        let shown = for_user(&refusal("; builds at 5.99 mm"));
+        assert_eq!(shown, "These chamfers meet each other. Try setbacks of 5.99 mm.");
+        // A limit alone is no setback to suggest.
+        assert_eq!(for_user(&refusal("")), "These chamfers meet each other. Try smaller setbacks.");
         let refusal = format!("fillet.unsupported-overflow: a{}", soliddraft_model::BLENDS_MEET);
         assert_eq!(for_user(&refusal), "These fillets meet each other. Reduce the radius or round fewer edges.");
+        let refusal = format!(
+            "fillet.unsupported-overflow: a; builds at 4.99 mm; radius limit 5 mm{} at Boss-Extrude1 · Side of line 1 \
+             and Hole1 · Wall",
+            soliddraft_model::BLENDS_MEET
+        );
+        assert_eq!(
+            for_user(&refusal),
+            "The fillets at Boss-Extrude1 · Side of line 1 and Hole1 · Wall meet each other. Try a radius of 4.99 mm."
+        );
     }
 
     #[test]
-    fn radius_refusal_keeps_the_proved_limit_and_strict_advice() {
+    fn a_radius_refusal_names_only_a_radius_that_was_built() {
         assert_eq!(
-            for_user("fillet.radius-too-large: contact limit; radius limit 1 mm"),
-            "The radius is too large for this edge. Try a radius under 1 mm."
+            for_user("fillet.radius-too-large: contact limit; builds at 0.99 mm; radius limit 1 mm"),
+            "The radius is too large for this edge. Try a radius of 0.99 mm."
         );
         for limit in ["NaN", "inf", "-1", "0", "no limit"] {
             let shown = for_user(&format!("fillet.radius-too-large: contact limit; radius limit {limit} mm"));
@@ -783,10 +797,10 @@ mod tests {
     #[test]
     fn a_fillet_that_reaches_other_faces_names_them_and_the_radius_that_fits() {
         let refusal = "fillet failed in the kernel: fillet.radius-too-large: step op_9: the ball reaches a face; \
-                       radius limit 3.999 mm";
+                       builds at 3.98 mm; radius limit 3.999 mm";
         assert_eq!(
             for_user(&format!("{refusal}{}Boss-Extrude1 · Side of line 2", soliddraft_model::RUNS_INTO)),
-            "This fillet runs into Boss-Extrude1 · Side of line 2. Try a radius under 3.999 mm."
+            "This fillet runs into Boss-Extrude1 · Side of line 2. Try a radius of 3.98 mm."
         );
         assert_eq!(
             for_user(&format!(
@@ -804,26 +818,26 @@ mod tests {
                 soliddraft_model::FITS_BETWEEN
             )),
             "A fillet this size does not fit between Boss-Extrude1 · Side of arc 1 and Cut-Extrude1 · Side of line \
-             1. Try a radius under 3.999 mm."
+             1. Try a radius of 3.98 mm."
         );
-        // Of two stated limits, the smaller one fits both constructions.
+        // A limit alone is no radius to suggest.
         assert_eq!(
             for_user(
                 "fillet.radius-too-large: exact path refused fillet.radius-too-large: a; radius limit 5 mm; numerical \
                  continuation refused fillet.radius-too-large: b; radius limit 4.5 mm"
             ),
-            "The radius is too large for this edge. Try a radius under 4.5 mm."
+            "The radius is too large for this edge. Try a smaller radius."
         );
     }
 
     #[test]
-    fn a_radius_correction_needs_a_positive_limit_below_the_request() {
-        let reason = |limit| format!("fillet.radius-too-large: a face; radius limit {limit} mm");
-        assert_eq!(suggested_fillet_radius(&reason("4"), 5.0), Some(3.99));
-        assert_eq!(suggested_fillet_radius(&reason("0.005"), 5.0), Some(0.0025));
-        for limit in ["5", "NaN", "0", "-1"] {
-            assert_eq!(suggested_fillet_radius(&reason(limit), 5.0), None, "{limit}");
+    fn a_radius_correction_needs_a_smaller_radius_that_was_built() {
+        let reason = |radius| format!("fillet.radius-too-large: a face; builds at {radius} mm; radius limit 6 mm");
+        assert_eq!(suggested_fillet_radius(&reason("3.99"), 5.0), Some(3.99));
+        for radius in ["5", "NaN", "0", "-1"] {
+            assert_eq!(suggested_fillet_radius(&reason(radius), 5.0), None, "{radius}");
         }
+        assert_eq!(suggested_fillet_radius("fillet.radius-too-large: a face; radius limit 4 mm", 5.0), None);
         assert_eq!(suggested_fillet_radius("numbers.operation-budget: work allowance exhausted", 5.0), None);
     }
 

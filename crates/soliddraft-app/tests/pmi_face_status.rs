@@ -281,7 +281,7 @@ fn a_stated_design_size_is_the_nominal_in_the_pane_the_callout_step_and_qif() {
     // Read into a new part, the file asks for the same sizes and leaves the others to the body.
     let mut again = state("Received bracket");
     let preview = call(&mut again, "preview_import", json!({ "path": step }));
-    call(&mut again, "import_step", json!({"path": step, "decline": [], "preview_token": preview["token"]}));
+    call(&mut again, "import_step", json!({"path": step, "preview_token": preview["token"]}));
     for name in ["Bore diameter", "Boss height", "Slot", "Boss diameter"] {
         assert_eq!(listed(&mut again, name), listed(&mut s, name), "{name}");
     }

@@ -1,0 +1,111 @@
+{
+  "format": "soliddraft-scenario/1",
+  "name": "import-gap",
+  "max_work": 20000000,
+  "steps": [
+    {
+      "tool": "preview_import",
+      "arguments": {
+        "path": "ci/fixtures/import/block-seam-20um.step"
+      },
+      "checks": [
+        {
+          "pointer": "/result/source_sha256",
+          "equals": "a4932ddb236fc377eea49e1ff2c880dfbb36f1548480c07abaadcd0f9a547622"
+        },
+        {
+          "pointer": "/result/bodies",
+          "equals": 1
+        },
+        {
+          "pointer": "/summary/features",
+          "equals": []
+        }
+      ]
+    },
+    {
+      "tool": "import_step",
+      "arguments": {
+        "path": "ci/fixtures/import/block-seam-20um.step"
+      },
+      "checks": [
+        {
+          "pointer": "/summary/features/0/status",
+          "equals": "ok"
+        },
+        {
+          "pointer": "/summary/features/0/sha256",
+          "equals": "a4932ddb236fc377eea49e1ff2c880dfbb36f1548480c07abaadcd0f9a547622"
+        },
+        {
+          "pointer": "/summary/body/faces",
+          "equals": 6
+        },
+        {
+          "pointer": "/summary/body/edges",
+          "equals": 12
+        },
+        {
+          "pointer": "/measurement/volume_mm3",
+          "approx": 10010,
+          "tolerance": 10.1
+        }
+      ],
+      "arguments_from": {
+        "preview_token": {
+          "step": 1,
+          "pointer": "/result/token"
+        }
+      }
+    },
+    {
+      "tool": "save",
+      "arguments": {
+        "path": "{bundle}/gap.dwprt"
+      },
+      "checks": []
+    },
+    {
+      "tool": "undo",
+      "arguments": {},
+      "checks": [
+        {
+          "pointer": "/summary/features",
+          "equals": []
+        }
+      ]
+    },
+    {
+      "tool": "open",
+      "arguments": {
+        "path": "{bundle}/gap.dwprt"
+      },
+      "fresh_process": true,
+      "checks": [
+        {
+          "pointer": "/summary/features/0",
+          "same_as_step": 2
+        },
+        {
+          "pointer": "/summary/body/faces",
+          "equals": 6
+        },
+        {
+          "pointer": "/summary/body/edges",
+          "equals": 12
+        },
+        {
+          "pointer": "/measurement/volume_mm3",
+          "approx": 10010,
+          "tolerance": 10.1
+        }
+      ],
+      "same_geometry_as_step": 2,
+      "exports": [
+        {
+          "format": "stl"
+        }
+      ]
+    }
+  ]
+}

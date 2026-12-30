@@ -790,6 +790,13 @@ pub fn all() -> &'static [CommandSpec] {
     &REGISTRY
 }
 
+/// The import feature that is selected.
+fn selected_import(state: &AppState) -> Option<crate::document::FeatureId> {
+    let crate::document::Selection::Feature(id) = state.doc.selection? else { return None };
+    let feature = state.doc.feature(id)?;
+    matches!(feature.kind, crate::document::FeatureKind::ImportStep(_)).then_some(id)
+}
+
 /// Why a file import is off in the browser build, which opens files by upload only.
 fn import_on_desktop(_: &AppState) -> Option<String> {
     cfg!(target_arch = "wasm32").then(|| "Importing files works in the desktop app for now".to_owned())
@@ -2732,19 +2739,19 @@ fn registry() -> Vec<CommandSpec> {
                 app::open_params,
             )
 .undo(Undo::Replaces),
-        cmd("preview_import", "Preview import", Icon::Import, "Read a STEP or IGES file's proposed repairs")
+        cmd("preview_import", "Preview import", Icon::Import, "Read a STEP, IGES or mesh file before importing it")
             .agents(Agents::Mcp, "Reads the source without changing the part.", crate::import::preview_params),
-        cmd("import_step", "Import STEP", Icon::Import, "Import one STEP body after reviewing its repairs")
+        cmd("import_step", "Import STEP", Icon::Import, "Import the bodies of a STEP file")
             .run(|_| AppAction::ImportStep(None))
             .when(|s| !s.doc.proof_pending())
-            .agents(Agents::Mcp, "Automatic repairs take no answer. Declined gap ids, and each approved repair with its limit and approver, are saved with the source.", crate::import::params)
+            .agents(Agents::Mcp, "Review with preview_import first. A body whose faces do not meet exactly opens as it is and says how far apart they are. The unchanged source is saved with the part.", crate::import::params)
             .undo(Undo::Step),
-        cmd("import_iges", "Import IGES", Icon::Import, "Import one IGES body after reviewing its repairs")
+        cmd("import_iges", "Import IGES", Icon::Import, "Import the bodies of an IGES file")
             .run(|_| AppAction::ImportIges(None))
             .outside_sketch()
             .when(|s| !s.doc.proof_pending() && !cfg!(target_arch = "wasm32"))
             .hint(import_on_desktop)
-            .agents(Agents::Mcp, "Review with preview_import using format iges first. Repairs and the unchanged source are saved with the part.", crate::import::params)
+            .agents(Agents::Mcp, "Review with preview_import using format iges first. The unchanged source is saved with the part.", crate::import::params)
             .undo(Undo::Step),
         cmd("import_mesh", "Import mesh solid", Icon::Import, "Import a closed STL or OBJ mesh as a solid in millimetres")
             .run(|_| AppAction::ImportMesh(None))
@@ -2772,11 +2779,18 @@ fn registry() -> Vec<CommandSpec> {
             .app_only("It shows the scan reference and deviation maps in the viewport")
             .when(|s| crate::scan::part_active(s) && crate::scan::selected(&s.doc).is_some()),
         cmd("replace_import", "Replace imported file", Icon::Import, "Replace the file behind an imported feature after reviewing it")
-            .run(|s| AppAction::ReplaceImport { feature: s.doc.selection.and_then(|s| match s { crate::document::Selection::Feature(id) => Some(id), _ => None }).unwrap_or_default(), path: None })
+            .run(|s| AppAction::ReplaceImport { feature: selected_import(s).unwrap_or_default(), path: None })
             .outside_sketch()
-            .when(|s| !s.doc.proof_pending() && !cfg!(target_arch = "wasm32") && s.doc.selection.is_some_and(|sel| matches!(sel, crate::document::Selection::Feature(id) if s.doc.feature(id).is_some_and(|f| matches!(f.kind, crate::document::FeatureKind::ImportStep(_))))))
-            .shown(|s| s.doc.selection.is_some_and(|sel| matches!(sel, crate::document::Selection::Feature(id) if s.doc.feature(id).is_some_and(|f| matches!(f.kind, crate::document::FeatureKind::ImportStep(_))))))
+            .when(|s| !s.doc.proof_pending() && !cfg!(target_arch = "wasm32") && selected_import(s).is_some())
+            .shown(|s| selected_import(s).is_some())
             .agents(Agents::Mcp, "Review with preview_import and feature first. Keeps the feature identity; changed source references require repair. Undo restores the old source and references.", crate::import::params)
+            .undo(Undo::Step),
+        cmd("make_exact", "Make exact", Icon::Import, "Work out an imported body exactly, where its file allows it")
+            .run(|s| AppAction::MakeExact(selected_import(s).unwrap_or_default()))
+            .outside_sketch()
+            .when(|s| !s.doc.proof_pending() && selected_import(s).is_some_and(|id| crate::import::exact_command(&s.doc, id).is_ok()))
+            .shown(|s| selected_import(s).is_some_and(|id| crate::import::exact_command(&s.doc, id).is_ok()))
+            .agents(Agents::Mcp, "An imported body opens as its file has it, and can be weighed, drawn, edited and exported like that. This asks for more work to know it exactly. A body that cannot be exact is refused, says so and stays as it was.", crate::import::exact_params)
             .undo(Undo::Step),
         cmd(
             "import_step_assembly",

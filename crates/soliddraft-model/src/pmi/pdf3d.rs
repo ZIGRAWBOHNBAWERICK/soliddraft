@@ -170,6 +170,7 @@ impl Document {
         let body = self.built_body()?;
         let tolerance = self.settings.export;
         tolerance.check()?;
+        soliddraft_exchange::drawn_whole(self.kernel().as_ref(), body).map_err(|error| error.to_string())?;
         let sampled = self.kernel().sampled_mesh(body, &tolerance.params()).map_err(|error| error.to_string())?;
         let approximate = sampled.is_some();
         let (mesh, chord_height_mm) = match sampled {

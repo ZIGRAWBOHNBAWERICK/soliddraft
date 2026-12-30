@@ -23,7 +23,6 @@ DIRECT = re.compile(
 READ = re.compile(r"\bparse::<f(?:32|64)>\s*\(")
 WRITTEN = {
     "dimension_edit.rs": "the reader's own answer",
-    "geometry_message.rs": "a refusal's words",
     "import/mod.rs": "an exact decimal, kept as text",
     "main.rs": "a command line",
     "measure/answer.rs": "a number just shown",

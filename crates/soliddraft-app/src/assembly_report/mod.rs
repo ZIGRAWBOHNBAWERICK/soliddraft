@@ -8,7 +8,6 @@ pub(crate) mod registry;
 pub(crate) mod tools;
 
 use crate::behind::{self, Again, Over, Shown};
-use crate::measure::MASS_WORK_LIMIT;
 use crate::state::{AppState, NoteKind};
 use soliddraft_assembly::{Bom, BomView, KernelSource, MassReport};
 use soliddraft_document::ContentHash;
@@ -123,14 +122,9 @@ pub fn mass_report(state: &mut AppState) -> Result<MassReport, String> {
     Ok(report)
 }
 
-/// One body's mass properties, under the allowance a part's own measurement gets.
+/// One body's mass properties.
 pub(crate) fn measure_body(kernel: &dyn Kernel, body: BodyId) -> Result<MassProperties, String> {
-    let (result, work) =
-        soliddraft_kernel_catallax::with_request_allowance(MASS_WORK_LIMIT, || kernel.mass_properties(body));
-    if work.exhausted {
-        return Err("Mass properties exceeded their work limit.".into());
-    }
-    result.map_err(|e| e.to_string())
+    kernel.mass_properties(body).map_err(|e| e.to_string())
 }
 
 /// The open assembly's bill of materials in `view`: the rows the panel, the CSV and the

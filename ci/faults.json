@@ -6,9 +6,9 @@
       "breaks": "A volume is 0.2 % too large",
       "changes": [
         {
-          "file": "crates/soliddraft-kernel-catallax/src/lib.rs",
-          "find": "volume: convert::midpoint(&mass.volume).into(),",
-          "put": "volume: (convert::midpoint(&mass.volume) * if FAULT { 1.002 } else { 1.0 }).into(),"
+          "file": "crates/soliddraft-kernel-catallax/src/weight.rs",
+          "find": "volume: Amount::new(told(volume, volume), estimate),",
+          "put": "volume: Amount::new(told(volume, volume) * if FAULT { 1.002 } else { 1.0 }, estimate),"
         }
       ]
     },
@@ -17,9 +17,9 @@
       "breaks": "A surface area is wrong",
       "changes": [
         {
-          "file": "crates/soliddraft-kernel-catallax/src/lib.rs",
-          "find": "area: convert::midpoint(&mass.area),",
-          "put": "area: convert::midpoint(&mass.area) * if FAULT { 1.01 } else { 1.0 },"
+          "file": "crates/soliddraft-kernel-catallax/src/weight.rs",
+          "find": "area: told(area, area),",
+          "put": "area: told(area, area) * if FAULT { 1.01 } else { 1.0 },"
         }
       ]
     },

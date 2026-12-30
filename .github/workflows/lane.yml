@@ -12,6 +12,10 @@ on:
         description: cargo test arguments, one run per line
         type: string
         default: ''
+      split:
+        description: 'Build the tests of these packages once and run them in eight parts: "package package ..."'
+        type: string
+        default: ''
       web:
         description: Build the web app and keep it as the web-application artifact
         type: boolean
@@ -38,7 +42,7 @@ concurrency:
 jobs:
   check:
     name: Clippy and tests
-    if: inputs.packages != '' || inputs.tests != '' || !inputs.web
+    if: inputs.packages != '' || inputs.tests != '' || !(inputs.web || inputs.split != '')
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -188,3 +192,83 @@ jobs:
           name: web-application
           path: target/web-dist
           if-no-files-found: error
+
+  # As in hosted.yml: built once, then run in parts, so no part comes near the time limit.
+  split-build:
+    name: Build the tests to split
+    if: inputs.split != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_TEST_OPT_LEVEL: 2
+      CARGO_PROFILE_DEV_STRIP: symbols
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/runner-disk
+      - run: echo "CARGO_TARGET_DIR=$GITHUB_WORKSPACE/target" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/rust-toolchain
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: native-test-opt2
+          save-if: false
+      - uses: ./.github/actions/compile-cache
+      - uses: ./.github/actions/pinned-tool
+        with:
+          tool: cargo-nextest
+      - name: Build the test archive once
+        env:
+          SPLIT: ${{ inputs.split }}
+        run: |
+          read -ra names <<< "$SPLIT"
+          packages=()
+          for name in "${names[@]}"; do
+            [[ "$name" =~ ^[A-Za-z0-9_][A-Za-z0-9_-]*$ ]] || { echo "Not a package name: $name"; exit 1; }
+            packages+=(-p "$name")
+          done
+          cargo nextest archive --locked --all-features "${packages[@]}" --archive-file "$RUNNER_TEMP/tests.tar.zst"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: split-tests
+          path: ${{ runner.temp }}/tests.tar.zst
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  split-run:
+    name: Tests, part ${{ matrix.part }}/8
+    needs: split-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
+    env:
+      SOLIDDRAFT_REQUIRE_GPU: 1
+      LP_NUM_THREADS: 1
+      WGPU_BACKEND: vulkan
+      VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
+      VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.json
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/rust-toolchain
+      - uses: ./.github/actions/pinned-tool
+        with:
+          tool: cargo-nextest
+      - uses: actions/download-artifact@v8
+        with:
+          name: split-tests
+          path: ${{ runner.temp }}
+      - name: Install the software Vulkan adapter
+        run: |
+          printf 'http://archive.ubuntu.com/ubuntu\n' | sudo tee /etc/apt/apt-mirrors.txt
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 update
+          sudo apt-get -o Acquire::Retries=2 -o Acquire::http::Timeout=30 install -y --no-install-recommends mesa-vulkan-drivers
+          mkdir -p "$RUNNER_TEMP/soliddraft-runtime"
+          chmod 700 "$RUNNER_TEMP/soliddraft-runtime"
+          echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/soliddraft-runtime" >> "$GITHUB_ENV"
+      - run: ci/run test-shard "$RUNNER_TEMP/tests.tar.zst" ${{ matrix.part }}/8

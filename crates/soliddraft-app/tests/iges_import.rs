@@ -8,7 +8,7 @@ use egui_kittest::kittest::Queryable;
 use soliddraft_app::{
     commands,
     document::{Document, FeatureKind, FeatureStatus, PlaneKind, SketchPlane},
-    import::{Preview, Review, commit},
+    import::{Preview, commit},
     state::AppAction,
 };
 use soliddraft_kernel_api::ImportFormat;
@@ -24,7 +24,7 @@ const REFUSAL: &str =
 fn a_rounded_turn_opens_as_the_turn() {
     let mut doc = Document::new("Sphere", soliddraft_app::startup::kernel());
     let preview = Preview::from_source(&doc, "sphere.igs", SPHERE.to_vec(), ImportFormat::Iges).unwrap();
-    commit(&mut doc, &preview, &Review::default()).unwrap();
+    commit(&mut doc, &preview).unwrap();
     let volume = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
     assert!((volume - 32.0 / 3.0 * std::f64::consts::PI).abs() < 1e-6, "{volume}");
 }
@@ -53,7 +53,7 @@ fn corpus_iges_review_cancel_accept_reopen_and_refusal_in_edit_suite() {
 
             app.state_mut().state.push(AppAction::ImportIges(Some(source.clone())));
             app.run_steps(4);
-            app.get_by_label("No repairs proposed.");
+            app.get_by_label("Adds 1 body to this part. The original file stays unchanged.");
             assert!(app.state().state.doc.features.is_empty());
             app.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
             app.run_steps(3);

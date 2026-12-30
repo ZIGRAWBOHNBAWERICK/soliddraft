@@ -11,14 +11,48 @@ use std::collections::HashMap;
 
 use soliddraft_kernel_api::drawing::Curve3;
 use soliddraft_kernel_api::{
-    Aabb, BodyId, EdgeId, EdgeInfo, FaceId, FaceInfo, FilletStyle, SurfaceKind, Topology, Vec3,
+    Aabb, BodyId, EdgeId, EdgeInfo, FaceId, FaceInfo, FilletStyle, OpTag, SurfaceKind, Topology, Vec3,
 };
 
-use crate::document::{BLENDS_MEET, Document, RUNS_INTO};
+use crate::document::{BLENDS_MEET, Document, FITS_BETWEEN, RUNS_INTO};
 use crate::feature::BlendFeature;
 
 /// The kernel's refusals of a blend for want of room.
 const NO_ROOM: [&str; 2] = ["fillet.unsupported-overflow", "chamfer.unsupported-overflow"];
+
+/// The kernel's refusal of a radius that misses one face of an edge altogether.
+const TOO_LARGE: &str = "fillet.radius-too-large";
+
+/// What the kernel and this model write before the size a refused blend has to stay under.
+const LIMIT: &str = "; radius limit ";
+
+/// What the message of a refused fillet or chamfer has before a smaller size that was built on
+/// the same edges, ahead of the limit: "...; builds at 3.99 mm; radius limit 4 mm".
+const BUILDS_AT: &str = "; builds at ";
+
+/// The sizes in `message` that follow `marker`.
+fn sizes(message: &str, marker: &str) -> impl Iterator<Item = f64> {
+    message.split(marker).skip(1).filter_map(|rest| {
+        let (size, _) = rest.split_once(" mm")?;
+        size.parse().ok().filter(|size: &f64| size.is_finite() && *size > 0.0)
+    })
+}
+
+/// The smaller size that was built on the edges of a refused fillet or chamfer, if one was: the
+/// radius or setback to suggest. One under the limit it states can still be refused for another
+/// reason.
+pub fn builds_at(message: &str) -> Option<f64> {
+    sizes(message, BUILDS_AT).next()
+}
+
+/// How many sizes just under a limit are tried. Each refused one may state a smaller limit.
+const SIZES: usize = 3;
+
+/// A size just short of the contact that sets `limit`.
+fn short_of(limit: f64) -> f64 {
+    let size = ((limit - 0.01) * 100.0).round() / 100.0;
+    if size > 0.0 { size } else { limit / 2.0 }
+}
 
 /// How many points of a boundary are tried before closing in on the nearest.
 const TRIES: usize = 64;
@@ -47,13 +81,79 @@ struct Reached {
     /// The faces beyond the boundaries reached there; none where another picked edge's blend
     /// is what it meets.
     faces: Vec<FaceId>,
+    /// The faces beyond the two picked edges whose blends meet there.
+    pair: Vec<FaceId>,
 }
 
 impl Document {
+    /// Why the fillet or chamfer `b` of `edges` on `body` was refused with `message`: what it
+    /// runs into, and a smaller size that builds there, where one was found.
+    pub(crate) fn blend_refusal(
+        &self,
+        message: String,
+        tag: &OpTag,
+        body: BodyId,
+        edges: &[EdgeId],
+        b: &BlendFeature,
+        chamfer: bool,
+    ) -> String {
+        let mut message = self.with_what_blocks(message, body, edges, b, chamfer);
+        // Two setbacks have no one number to stay under.
+        if chamfer && b.other_distance.is_some_and(|other| other != b.size) {
+            return message;
+        }
+        // A limit is where one contact ends. Below it the blend can be refused for another reason,
+        // which may state a limit of its own, so a size is named only once it was built.
+        let stated =
+            |message: &str, size: f64| sizes(message, LIMIT).min_by(f64::total_cmp).filter(|limit| *limit <= size);
+        let trial = OpTag::new(format!("{tag}.smaller"));
+        let mut tried = BlendFeature { other_distance: None, ..b.clone() };
+        let mut limit = stated(&message, b.size);
+        let mut built = None;
+        for _ in 0..SIZES {
+            let Some(under) = limit else { break };
+            tried.size = short_of(under);
+            match self.builds(&trial, &tried, chamfer, edges, body) {
+                Ok(()) => built = Some(tried.size),
+                Err(why) => limit = stated(&self.with_what_blocks(why, body, edges, &tried, chamfer), tried.size),
+            }
+            if built.is_some() {
+                break;
+            }
+        }
+        // Well clear of every contact, where none of those was built.
+        if built.is_none() && tried.size < b.size {
+            tried.size = (tried.size * 50.0).floor() / 100.0;
+            if tried.size > 0.0 && self.builds(&trial, &tried, chamfer, edges, body).is_ok() {
+                built = Some(tried.size);
+            }
+        }
+        if let Some(size) = built
+            && let Some(at) = message.find(LIMIT)
+        {
+            message.insert_str(at, &format!("{BUILDS_AT}{size} mm"));
+        }
+        message
+    }
+
+    /// Whether the fillet or chamfer `b` is made on `edges` of `body`, or why not.
+    fn builds(
+        &self,
+        tag: &OpTag,
+        b: &BlendFeature,
+        chamfer: bool,
+        edges: &[EdgeId],
+        body: BodyId,
+    ) -> Result<(), String> {
+        let made = self.blended(tag, b, chamfer, edges, body);
+        let made = made.map_err(|e| self.fillet_reaches(&e, body).unwrap_or_else(|| e.to_string()))?;
+        self.kernel().release(made.body).map_err(|e| e.to_string())
+    }
+
     /// `message`, the refusal of the fillet or chamfer `b` of `edges` on `body`, with what
     /// the blend runs into and, where one size says it, the size to stay under. Left as it is
     /// when the kernel refused for another reason or the part's edges show no cause.
-    pub(crate) fn with_what_blocks(
+    fn with_what_blocks(
         &self,
         message: String,
         body: BodyId,
@@ -61,17 +161,33 @@ impl Document {
         b: &BlendFeature,
         chamfer: bool,
     ) -> String {
-        if !NO_ROOM.iter().any(|code| message.contains(code)) {
+        let too_large = message.contains(TOO_LARGE);
+        if !too_large && !NO_ROOM.iter().any(|code| message.contains(code)) {
             return message;
         }
         let Ok(topology) = self.view_of(body) else { return message };
         let Some(reached) = self.first_reached(&topology, body, edges, b, chamfer) else { return message };
-        let mut names: Vec<String> = Vec::new();
-        for label in reached.faces.iter().filter_map(|face| self.face_label(*face)) {
-            if !names.contains(&label.text) {
-                names.push(label.text);
+        // Which face the ball misses says more than what a smaller one reaches, unless the
+        // blends meet before that.
+        let mut message = message;
+        if too_large {
+            let stated = sizes(&message, LIMIT).fold(f64::INFINITY, f64::min);
+            if reached.pair.is_empty() || reached.share * b.size > stated + 1e-3 {
+                return message;
             }
+            let ends = [RUNS_INTO, FITS_BETWEEN].into_iter().filter_map(|marker| message.find(marker)).min();
+            message.truncate(ends.unwrap_or(message.len()));
         }
+        let named = |faces: &[FaceId]| {
+            let mut names: Vec<String> = Vec::new();
+            for label in faces.iter().filter_map(|face| self.face_label(*face)) {
+                if !names.contains(&label.text) {
+                    names.push(label.text);
+                }
+            }
+            names
+        };
+        let names = named(&reached.faces);
         if names.is_empty() && !reached.faces.is_empty() {
             return message;
         }
@@ -81,11 +197,13 @@ impl Document {
             FilletStyle::Circular => Some(b.size),
             _ => None,
         };
-        let limit = size.map_or_else(String::new, |size| {
-            format!("; radius limit {} mm", (reached.share * size * 1000.0).round() / 1000.0)
-        });
+        let limit = size
+            .map_or_else(String::new, |size| format!("{LIMIT}{} mm", (reached.share * size * 1000.0).round() / 1000.0));
         match names.is_empty() {
-            true => format!("{message}{limit}{BLENDS_MEET}"),
+            true => match named(&reached.pair) {
+                at if at.is_empty() => format!("{message}{limit}{BLENDS_MEET}"),
+                at => format!("{message}{limit}{BLENDS_MEET} at {}", at.join(" and ")),
+            },
             false => format!("{message}{limit}{RUNS_INTO}{}", names.join(" and ")),
         }
     }
@@ -137,11 +255,17 @@ impl Document {
                     if share <= 1e-6 || share > 1.0 + 1e-9 {
                         continue;
                     }
-                    let faces = if toward.is_some() { Vec::new() } else { vec![beyond] };
+                    let (faces, pair) = match toward {
+                        Some(_) => {
+                            let own = e.faces.iter().copied().filter(|&f| f != face.id);
+                            (Vec::new(), own.chain([beyond]).collect())
+                        }
+                        None => (vec![beyond], Vec::new()),
+                    };
                     match &mut first {
                         Some(r) if (share - r.share).abs() <= 1e-6 => r.faces.extend(faces),
                         Some(r) if share > r.share => {}
-                        _ => first = Some(Reached { share, faces }),
+                        _ => first = Some(Reached { share, faces, pair }),
                     }
                 }
             }

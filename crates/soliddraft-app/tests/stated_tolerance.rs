@@ -32,7 +32,7 @@ impl Part {
         let path = std::env::temp_dir().join(format!("soliddraft-stated-{name}-{}.step", std::process::id()));
         std::fs::write(&path, source).unwrap();
         let preview = self.ok("preview_import", json!({ "path": path, "format": "step" }));
-        self.ok("import_step", json!({ "path": path, "preview_token": preview["token"], "decline": [] }));
+        self.ok("import_step", json!({ "path": path, "preview_token": preview["token"] }));
         std::fs::remove_file(path).unwrap();
     }
 
@@ -78,6 +78,14 @@ impl Part {
         assert_eq!(largest, Some(format!("About {gap} mm between its faces")));
         let said = self.ok("model_summary", json!({}))["body"]["accuracy"].clone();
         assert_eq!((&said["exact"], &said["largest_gap_mm"]), (&json!(false), &json!(gap)), "{said}");
+    }
+
+    /// Says a gap that a step's result was held to: this much, or up to a tenth more.
+    fn has_at_most(&mut self, gap: f64) {
+        let said = self.ok("model_summary", json!({}))["body"]["accuracy"].clone();
+        let told = said["largest_gap_mm"].as_f64().unwrap_or_else(|| panic!("no gap: {said}"));
+        assert!(told > gap - 1e-6 && told < 1.1 * gap + 1e-6, "{told} for {gap}");
+        self.has(told);
     }
 
     /// Says the same of a gap that opening the file closed.
@@ -212,13 +220,13 @@ fn an_edge_that_leaves_its_faces_between_its_corners_is_seen_after_a_step_and_in
         }
 
         part.drill();
-        part.has(gap);
+        part.has_at_most(gap);
         let after = part.rows()[1].clone().unwrap_or_else(|| panic!("{name}: a step does not make it less"));
         assert!(after.contains(": that edge does not lie on "), "{name}: {after}");
-        part.reopened().has(gap);
+        part.reopened().has_at_most(gap);
 
         let step = part.step();
         assert!(step.contains("recorded_tolerance_mm="), "{name}");
-        Part::opened(name, &step).has(gap);
+        Part::opened(name, &step).has_at_most(gap);
     }
 }

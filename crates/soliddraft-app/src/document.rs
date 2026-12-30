@@ -6914,7 +6914,6 @@ impl Document {
                         details.push(("File".to_owned(), i.source_name.clone()));
                         details.push(("SHA-256".to_owned(), i.sha256.clone()));
                         details.push(("Size".to_owned(), format!("{} bytes", i.source.len())));
-                        details.push(("Answers".to_owned(), i.decisions.len().to_string()));
                         if let Some(record) = self.model().import_record(model_id(id)) {
                             details.extend(crate::import::record_rows(record));
                         }

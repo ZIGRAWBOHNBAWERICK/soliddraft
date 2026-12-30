@@ -144,7 +144,7 @@ await typeRadius('50');
 
 const why = await until(() => page.eval(() => window.wasmBindings.shown_feature_refusal()), Boolean,
   'The Fillet form did not explain the refusal');
-check(why.includes('Try a radius under') && !why.includes('fillet.radius-too-large'), why);
+check(why.includes('Try a radius of') && !why.includes('fillet.radius-too-large'), why);
 check((await part()).count === 1, 'The refusal changed the feature tree');
 const offers = Object.entries(await controls()).filter(([label]) => /^Apply [\d.]+ mm radius$/.test(label));
 check(offers.length === 1, `Expected one correction, got ${JSON.stringify(offers)}`);

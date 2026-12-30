@@ -123,9 +123,6 @@ fn keep(document: DocumentId, body: BodyId, properties: MassProperties) {
     });
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-use super::MASS_WORK_LIMIT;
-
 #[derive(Clone, Copy, PartialEq)]
 struct Request {
     /// The open document, not the part's saved id: two opens of one file have different
@@ -282,15 +279,9 @@ impl State {
             }
             let submitted = self.worker.as_ref().unwrap().submit(Box::new(move || {
                 let started = std::time::Instant::now();
-                let (result, work) = soliddraft_kernel_catallax::with_request_allowance(MASS_WORK_LIMIT, || {
-                    model.kernel().mass_properties(request.body)
-                });
-                log::debug!("mass properties: {} work units in {} ms", work.used, started.elapsed().as_millis());
-                let result = if work.exhausted {
-                    Err(format!("mass_properties: numbers.operation-budget: {} work units exhausted", work.limit))
-                } else {
-                    result.map(|_| None).map_err(|e| e.to_string())
-                };
+                let result = model.kernel().mass_properties(request.body);
+                log::debug!("mass properties in {} ms", started.elapsed().as_millis());
+                let result = result.map(|_| None).map_err(|e| e.to_string());
                 let _ = sender.send(result);
                 ctx.request_repaint();
             }));
@@ -398,10 +389,11 @@ impl State {
     }
 }
 
-pub(crate) fn show_inertia_enclosure(ui: &mut egui::Ui, enclosure: [[[f64; 2]; 3]; 3]) {
+/// The moments of inertia about the centre of mass, at unit density.
+pub(crate) fn show_inertia(ui: &mut egui::Ui, inertia: [[f64; 3]; 3]) {
     crate::look::fold("Inertia about centroid (mm⁵ at unit density)").show(ui, |ui| {
-        for (axis, row) in ["X", "Y", "Z"].into_iter().zip(enclosure) {
-            ui.monospace(format!("{axis}: {}", row.map(|[lo, hi]| format!("[{lo}, {hi}]")).join("  ")));
+        for (axis, row) in ["X", "Y", "Z"].into_iter().zip(inertia) {
+            ui.monospace(format!("{axis}: {}", row.map(|moment| format!("{moment:.6e}")).join("  ")));
         }
     });
 }
@@ -478,7 +470,6 @@ mod tests {
             area: 1.0,
             centroid: soliddraft_kernel_api::Vec3::new(0.0, 0.0, 0.0),
             inertia: None,
-            inertia_enclosure: None,
         }
     }
 

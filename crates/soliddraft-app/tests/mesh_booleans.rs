@@ -10,8 +10,8 @@
 //! its file, as a user's exported mesh carries it.
 
 use soliddraft_app::document::Document;
-use soliddraft_app::import::{Preview, Review, commit};
-use soliddraft_kernel_api::{BodyKind, BooleanOp, ImportFormat, ImportOptions, ImportStepRequest, Kernel, OpTag};
+use soliddraft_app::import::{Preview, commit};
+use soliddraft_kernel_api::{BodyKind, BooleanOp, ImportFormat, ImportStepRequest, Kernel, OpTag};
 
 /// What a user reads when the result has no material.
 const NOTHING: &str = "This combine would leave no solid body.";
@@ -203,7 +203,7 @@ fn measured(kernel: &dyn Kernel, body: soliddraft_kernel_api::BodyId) -> (f64, u
 
 fn import(doc: &mut Document, name: &str, mesh: &Mesh) {
     let preview = Preview::from_source(doc, name, mesh.stl(), ImportFormat::Mesh).unwrap();
-    commit(doc, &preview, &Review::default()).unwrap();
+    commit(doc, &preview).unwrap();
 }
 
 /// A part holding mesh `a` as body 0 and mesh `b` as body 1, and their volumes.
@@ -426,10 +426,8 @@ fn imported(kernel: &dyn Kernel, mesh: &Mesh, name: &str) -> soliddraft_kernel_a
         name,
         source: &source,
         sha256: &sha256,
-        options: &ImportOptions::default(),
-        decisions: &[],
-        route: None,
-        was_exact: false,
+        was_exact: None,
+        prove: false,
         numbering: None,
         pose: None,
     };

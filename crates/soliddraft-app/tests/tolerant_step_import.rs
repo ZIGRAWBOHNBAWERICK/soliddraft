@@ -9,7 +9,7 @@ use soliddraft_app::{
     command_tools::{CommandTools, ProposalBook, Surface},
     document::{Command, Document, ExtrudeParams, ProfileKind, Selection},
     import::{
-        Preview, Review, commit,
+        Preview, commit,
         report::{self, Tier},
     },
     state::AppAction,
@@ -79,7 +79,7 @@ fn a_part_rounded_to_its_last_digit_opens_exact_draws_and_reopens() {
     let plate = include_bytes!("data/rounded-plate.step");
     let mut doc = Document::new("Plate", soliddraft_app::startup::kernel());
     let preview = Preview::from_bytes(&doc, "rounded-plate.step", plate.to_vec()).unwrap();
-    commit(&mut doc, &preview, &Review::default()).unwrap();
+    commit(&mut doc, &preview).unwrap();
     let drawn = |doc: &Document| {
         let body = doc.display_body().expect("the plate has a body");
         assert_eq!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Exact);
@@ -98,7 +98,7 @@ fn a_part_rounded_to_its_last_digit_opens_exact_draws_and_reopens() {
 fn bored_block(source: &str) -> Document {
     let mut doc = Document::new("Bored", soliddraft_app::startup::kernel());
     let preview = Preview::from_bytes(&doc, "bored-block.step", source.as_bytes().to_vec()).unwrap();
-    commit(&mut doc, &preview, &Review::default()).unwrap();
+    commit(&mut doc, &preview).unwrap();
     assert_eq!(doc.kernel().body_accuracy(doc.display_body().unwrap()).unwrap(), BodyAccuracy::Tolerant);
     doc
 }
@@ -210,7 +210,7 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
     let healed = include_str!("../../../ci/fixtures/import/healed-and-tolerant.step").to_owned();
     for (name, source, tier, body_count) in [
         ("certified", certified, Tier::Exact, 1),
-        ("certified-repaired", tolerant, Tier::Repaired, 1),
+        ("open-seam", tolerant, Tier::Tolerant, 1),
         ("native-tolerant", native, Tier::Tolerant, 1),
         ("healed-checked", healed, Tier::Tolerant, 2),
     ] {
@@ -367,7 +367,7 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
 fn open(name: &str, source: &str) -> Document {
     let mut doc = Document::new(name, soliddraft_app::startup::kernel());
     let preview = Preview::from_bytes(&doc, "part.step", source.as_bytes().to_vec()).unwrap();
-    commit(&mut doc, &preview, &Review::default()).unwrap();
+    commit(&mut doc, &preview).unwrap();
     doc
 }
 
@@ -581,7 +581,7 @@ fn a_straight_spline_edge_of_an_import_has_a_direction() {
     let (kernel, body) = (doc.kernel(), doc.display_body().unwrap());
     let edges = kernel.topology(body).unwrap().edges;
     let along = |x: f64| edges.iter().find(|e| e.midpoint.distance(Vec3::new(x, 0.0, 0.0)) < 1e-3).unwrap();
-    assert_ne!(along(-10.0).curve, soliddraft_kernel_api::CurveKind::Line);
+    assert_eq!(along(-10.0).curve, soliddraft_kernel_api::CurveKind::Line);
     let pair = [along(-10.0).id, along(10.0).id].map(PairEndpoint::Edge);
     let read = |quantity| kernel.measure_pair(body, pair[0], pair[1], quantity).unwrap();
     assert!(read(PairQuantity::DirectionAngle).value < 1e-9);

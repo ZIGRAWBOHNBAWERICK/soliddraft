@@ -1,4 +1,4 @@
-//! STEP and IGES repair records and the kernel's imported recipe checkpoint.
+//! What is read from STEP, IGES and mesh files, and the recipe checkpoint of an exact import.
 
 use std::{
     collections::BTreeMap,
@@ -12,14 +12,10 @@ use soliddraft_kernel_api::*;
 
 use crate::{CatallaxKernel, MeshCache, Solid, Stored, convert, display_key};
 
+mod replace;
 mod tolerant;
 
 pub(super) const TOO_COMPLEX: &str = "This file is too complex to open yet.";
-
-/// The work a file's exact route may spend before the read answers instead: what Catallax
-/// gives an opening of its own. On 412 public files 25 times as much made three more bodies
-/// exact.
-const EXACT_WORK: u64 = catallax_topology::numerical::DEFAULT_WORK;
 
 /// The work the exact build of a body and its proven mesh may spend before the body is kept as
 /// it was read: what Catallax gives any exact build.
@@ -31,16 +27,9 @@ const BUILD_WORK: u64 = catallax_app::DEFAULT_BUILD_WORK;
 const READ_WORK: u64 =
     if cfg!(target_arch = "wasm32") { crate::APP_REQUEST_WORK } else { crate::request::EDIT_STOPGAP_WORK };
 
-/// The work the exact route may spend on a body the part was saved with. It was exact, so its
-/// features may need it to be, and an earlier version may have spent this much to find out.
-const SAVED_EXACT_WORK: u64 = crate::request::EDIT_STOPGAP_WORK;
-
-fn options(input: &ImportOptions) -> KernelResult<catallax_import::ImportOptions> {
-    Ok(catallax_import::ImportOptions {
-        search_radius_mm: Rational::parse(&input.search_radius_mm)
-            .map_err(|e| KernelError::InvalidInput(e.to_string()))?,
-    })
-}
+/// The work a body may take to become exact where the user asked for it, or where its part was
+/// saved with it exact: the features on it may need it to be.
+const ASKED_EXACT_WORK: u64 = crate::request::EDIT_STOPGAP_WORK;
 
 fn wire<T: serde::de::DeserializeOwned>(input: impl serde::Serialize) -> KernelResult<T> {
     serde_json::from_value(serde_json::to_value(input).map_err(|e| KernelError::InvalidInput(e.to_string()))?)
@@ -51,36 +40,25 @@ fn step_refusal(error: catallax_import::ImportRefusal) -> KernelError {
     use catallax_import::ImportRefusal::*;
     let message = match error {
         Malformed { .. } => "This file could not be read as a STEP solid.".into(),
-        Unsupported { .. } => "This STEP file contains a surface or curve that cannot be imported. Try exporting it again as a solid.".into(),
+        Unsupported { .. } => {
+            "This STEP file contains a surface or curve that cannot be imported. Try exporting it again as a solid."
+                .into()
+        }
         UnknownUnit { .. } => "This STEP file's length units could not be read.".into(),
         HashMismatch { .. } => "The saved import does not match the original file.".into(),
         NotSolid { .. } => "This STEP file does not contain a supported closed solid.".into(),
-        InvalidDecision { detail, .. } if detail.contains("below the measured") => {
-            "The allowed movement must be at least the measured gap.".into()
-        }
-        InvalidDecision { detail, .. } if detail.contains("not supported") => {
-            return KernelError::cannot("This gap cannot be closed by hand", "export the file again as one closed solid");
-        }
-        InvalidDecision { .. } => "The saved repair decision does not match this STEP file.".into(),
-        ValidationFailed { detail, .. } if detail.contains("tenth") => {
-            "This repair would move more than a tenth of the nearest feature, so it cannot be applied. Decline it or correct the file.".into()
-        }
-        ValidationFailed { detail, .. } if detail.contains("exceeds") => {
-            "This repair moves the part further than the allowed movement. Raise the limit or decline the repair.".into()
-        }
-        ValidationFailed { detail, .. } if detail.contains("convex planar cover") || detail.contains("not be bounded") => {
-            return KernelError::Unsupported(
-                "This STEP file needs a repair that SolidDraft cannot make, so export it again from the program that made it.".into(),
-            );
-        }
-        ValidationFailed { .. } | IncidenceGap { .. } => {
-            "This STEP file could not be imported without a repair SolidDraft cannot make.".into()
+        InvalidDecision { .. } | ValidationFailed { .. } => {
+            "This STEP file needs a repair that SolidDraft cannot make. Export it again from the program that made it."
+                .into()
         }
         SelfIntersecting { faces, .. } => {
             format!("This STEP solid crosses itself at faces {} and {}.", faces[0], faces[1])
         }
         SelfIntersectionNotVerified { faces, .. } => {
-            format!("SolidDraft could not tell whether this STEP solid crosses itself at faces {} and {}.", faces[0], faces[1])
+            format!(
+                "SolidDraft could not tell whether this STEP solid crosses itself at faces {} and {}.",
+                faces[0], faces[1]
+            )
         }
         ResourceLimit => TOO_COMPLEX.into(),
     };
@@ -115,12 +93,16 @@ fn source_format(format: ImportFormat) -> catallax_import::SourceFormat {
 
 pub(super) fn source_solids(kernel: &CatallaxKernel, format: ImportFormat, source: &[u8]) -> KernelResult<Vec<String>> {
     if format == ImportFormat::Mesh {
-        return Err(KernelError::InvalidInput("Mesh solids do not have source entity selectors.".into()));
+        // A mesh is one solid, which no entity names.
+        checked_mesh(source)?;
+        return Ok(Vec::new());
     }
     // A STEP file's surface models are source bodies too: each builds as a surface body,
     // keyed by its entity like a solid, so a file of several is imported body by body.
     if format == ImportFormat::Step {
-        return Ok(kernel.opened_step(source)?.source().bodies().iter().map(|body| body.name().to_owned()).collect());
+        let opened = kernel.opened_step(source)?;
+        let bodies = opened.source().bodies();
+        return Ok(tolerant::required_shapes(&opened)?.iter().map(|index| bodies[*index].name().to_owned()).collect());
     }
     source_format(format).solid_entities(source).map_err(|error| refusal(format, error))
 }
@@ -152,6 +134,8 @@ pub(super) fn source_solid_names(
     let mut bodies = ParsedStep::read(source, &mut decider)
         .and_then(|parsed| parsed.model_declarations(&mut decider))
         .map_err(step_refusal)?;
+    // A set of loose curves or points is no body.
+    bodies.retain(|body| body.kind != ModelDeclarationKind::Geometry);
     bodies.sort_unstable_by_key(|body| (body.kind != ModelDeclarationKind::Solid, body.entity));
     Ok(bodies.iter().map(|body| format!("#{}", body.entity)).collect())
 }
@@ -195,76 +179,10 @@ fn refusal(format: ImportFormat, error: catallax_import::ImportRefusal) -> Kerne
         }
         other => match step_refusal(other) {
             KernelError::InvalidInput(message) => message.replace("STEP", "IGES"),
-            _ => "SolidDraft cannot make this IGES repair. Decline the repair or correct the source file.".into(),
+            other => other.to_string(),
         },
     };
     KernelError::InvalidInput(message)
-}
-
-pub(super) fn propose(
-    kernel: &CatallaxKernel,
-    format: ImportFormat,
-    source: &[u8],
-    input: &ImportOptions,
-) -> KernelResult<ProposalSet> {
-    if format == ImportFormat::Mesh {
-        checked_mesh(source)?;
-        return Ok(ProposalSet { source_sha256: catallax_import::sha256_hex(source), proposals: Vec::new() });
-    }
-    let options = options(input)?;
-    let read = || catallax_import::propose_source(source_format(format), source, &options);
-    // Only the exact route asks for repairs. A STEP file it cannot finish in its share opens
-    // without one, as the import itself will.
-    let proposals = if format == ImportFormat::Step {
-        crate::request::within_share(EXACT_WORK, read).0.unwrap_or(Err(catallax_import::ImportRefusal::ResourceLimit))
-    } else {
-        read()
-    };
-    let proposals = match proposals {
-        Ok(proposals) => proposals,
-        Err(_) if format == ImportFormat::Step => {
-            let opened = kernel.opened_step(source)?;
-            tolerant::require_bodies(&opened)?;
-            return Ok(ProposalSet { source_sha256: catallax_import::sha256_hex(source), proposals: Vec::new() });
-        }
-        Err(error) => return Err(refusal(format, error)),
-    };
-    if proposals.format != PROPOSALS_FORMAT {
-        return Err(match format {
-            ImportFormat::Mesh => unreachable!(),
-            ImportFormat::Step => KernelError::cannot(
-                "The repairs of this STEP file cannot be read by this version",
-                "export the file again as one closed solid",
-            ),
-            ImportFormat::Iges => KernelError::InvalidInput(
-                "This IGES file needs a repair that cannot be reviewed, so export it as a STEP solid.".into(),
-            ),
-        });
-    }
-    let proposals: ProposalSet = wire(proposals)?;
-    // An unanswered repair on a refused sibling must not block admitted bodies.
-    // Explicit answers still use the source-certified whole-file transaction.
-    if format == ImportFormat::Step
-        && proposals.proposals.iter().any(|proposal| proposal.disposition == Disposition::Ask)
-        && let Ok(opened) = kernel.opened_step(source)
-        && tolerant::has_refused_siblings(&opened)
-    {
-        return Ok(ProposalSet { source_sha256: proposals.source_sha256, proposals: Vec::new() });
-    }
-    Ok(proposals)
-}
-
-fn require_repair_format(source: ImportFormat, format: &str) -> KernelResult<()> {
-    match format {
-        REPAIR_FORMAT => Ok(()),
-        _ if source == ImportFormat::Iges => Err(KernelError::InvalidInput(
-            "This IGES file needs a repair that cannot be repeated, so export it as a STEP solid.".into(),
-        )),
-        _ => Err(KernelError::cannot(
-            "The repairs saved with this import cannot be read by this version",
-            "import the file again",
-        )),
-    }
 }
 
 /// The faces of a mesh by name, each with its plane's boundary: the corners of its loops, the
@@ -323,131 +241,23 @@ fn replace_mesh(request: &FileReplacementRequest<'_>) -> KernelResult<FileReplac
     })
 }
 
-/// Matches every import of one STEP file to its replacement through Catallax's verified
-/// file transaction. The imports go in as one recipe of selected-solid import steps; the
-/// part's own references stay in the application, which rewrites them from the face
-/// correspondence returned here.
-pub(super) fn replace_file(request: &FileReplacementRequest<'_>) -> KernelResult<FileReplacement> {
-    match request.format {
-        ImportFormat::Step => {}
-        ImportFormat::Mesh => return replace_mesh(request),
-        ImportFormat::Iges => {
-            return Err(KernelError::cannot(
-                "An IGES file cannot be replaced in place",
-                "import the new file and delete the old import",
-            ));
-        }
-    }
-    use catallax_features::import_replace::{FileReplacementOutcome, StepFileReplacement, replace_step_file};
-    use catallax_import::correspondence::{EntityKind, UnresolvedReason};
-    // Catallax checks each file against its digest, charged to the allowance.
+/// Matches every import of one file to its replacement. The part's own references stay in the
+/// application, which rewrites them from the faces matched here.
+pub(super) fn replace_file(
+    kernel: &CatallaxKernel,
+    request: &FileReplacementRequest<'_>,
+) -> KernelResult<FileReplacement> {
     if request.source_solids.is_empty() {
         return Err(KernelError::InvalidInput("No import reads this file.".into()));
     }
-    let step = |index: usize, solid: &Option<String>| {
-        let mut step = json!({"id":format!("import_{index}"), "op":"import_step",
-            "file":{"name":"source.step","sha256":request.old_sha256},
-            "pose":{"rotation":["1","0","0","0"],"translation":["0","0","0"]}});
-        if let Some(solid) = solid {
-            step["source_solid"] = json!(solid);
-        }
-        step
-    };
-    let steps: Vec<_> = request.source_solids.iter().enumerate().map(|(index, solid)| step(index, solid)).collect();
-    let result = format!("import_{}", steps.len() - 1);
-    let recipe = catallax_recipe::Recipe::parse(
-        &json!({"format":catallax_recipe::FORMAT_V5, "name":"SolidDraft import file", "steps":steps, "result":result})
-            .to_string(),
-    )
-    .map_err(|e| KernelError::InvalidInput(e.to_string()))?;
-    let files = BTreeMap::from([
-        (request.old_sha256.to_owned(), request.old_source),
-        (request.new_sha256.to_owned(), request.new_source),
-    ]);
-    let edit = StepFileReplacement {
-        old_sha256: request.old_sha256.into(),
-        file: catallax_recipe::FileRef { name: request.new_name.into(), sha256: request.new_sha256.into() },
-        decisions: BTreeMap::new(),
-    };
-    let outcome = replace_step_file(&recipe, &edit, &files, &mut Decider::default()).map_err(|refusal| {
-        let message = match refusal.code {
-            "import.invalid-decision" => "The new file needs repairs, which replacing a file cannot make, so import it instead.",
-            "numbers.operation-budget" | "application.work-limit" | "import.resource-limit" =>
-                "The new file could not be matched for replacement within the available work limit. Nothing was changed.",
-            _ => "The new file's geometry could not be matched for replacement. Nothing was changed.",
-        };
-        KernelError::InvalidInput(message.into())
-    })?;
-    let analysis = match outcome {
-        FileReplacementOutcome::Ready(verified) => verified.analysis,
-        FileReplacementOutcome::NeedsResolution(analysis) => {
-            let mut reasons: Vec<String> = analysis
-                .imports
-                .iter()
-                .filter(|import| import.old_source_solid.is_some() && import.new_source_solid.is_none())
-                .map(|import| {
-                    format!(
-                        "The new file has no solid with the same faces as solid {}.",
-                        import.old_source_solid.as_deref().unwrap_or_default()
-                    )
-                })
-                .collect();
-            if reasons.is_empty() {
-                reasons.push("The new file's faces could not be matched to the old file's.".into());
-            }
-            return Ok(FileReplacement::Unresolved { reasons });
-        }
-    };
-    let reason = |reason: UnresolvedReason| {
-        match reason {
-            UnresolvedReason::ChangedOrRemoved => "changed or removed",
-            UnresolvedReason::AmbiguousGeometry => "the same face occurs more than once",
-            UnresolvedReason::UnverifiedMultiplicity => "it may occur more than once",
-            UnresolvedReason::UnverifiedGeometry => "its geometry could not be matched",
-        }
-        .to_owned()
-    };
-    let imports = analysis
-        .imports
-        .iter()
-        .zip(request.source_solids)
-        .map(|(import, old_solid)| {
-            let in_solid = |solid: &str| old_solid.as_deref().is_none_or(|old| old == solid);
-            let correspondence = &import.correspondence;
-            ReplacedImport {
-                source_solid: import.new_source_solid.clone(),
-                faces: correspondence
-                    .verified
-                    .iter()
-                    .filter(|pair| pair.old.kind == EntityKind::Face && in_solid(&pair.old.solid))
-                    .map(|pair| (pair.old.key.clone(), pair.new.key.clone()))
-                    .collect(),
-                unresolved_faces: correspondence
-                    .unresolved
-                    .iter()
-                    .filter(|entity| entity.old.kind == EntityKind::Face && in_solid(&entity.old.solid))
-                    .map(|entity| (entity.old.key.clone(), reason(entity.reason)))
-                    .collect(),
-            }
-        })
-        .collect();
-    Ok(FileReplacement::Verified { old_recipe_sha256: analysis.old_recipe_sha256, imports })
-}
-
-/// The body a saved part had, from the reader that made it or, failing that, from the
-/// other one. A reader that gives no body has not opened it, however it says so: it may
-/// refuse the file, or leave a gap open that was closed when the part was saved.
-fn saved_body(
-    own: impl FnOnce() -> KernelResult<ImportStepResult>,
-    other: impl FnOnce() -> KernelResult<ImportStepResult>,
-) -> KernelResult<ImportStepResult> {
-    let made = |answer: &KernelResult<ImportStepResult>| answer.as_ref().is_ok_and(|read| !read.bodies.is_empty());
-    let first = own();
-    if made(&first) {
-        return first;
+    match request.format {
+        ImportFormat::Step => replace::replace_step(kernel, request),
+        ImportFormat::Mesh => replace_mesh(request),
+        ImportFormat::Iges => Err(KernelError::cannot(
+            "An IGES file cannot be replaced in place",
+            "import the new file and delete the old import",
+        )),
     }
-    let second = other();
-    if made(&second) { second } else { first }
 }
 
 #[cfg(test)]
@@ -472,17 +282,12 @@ impl CatallaxKernel {
             let mut turned = false;
             let source = if stored.approximate.is_none() && stored.steps.len() == 1 {
                 let (_, step) = stored.steps.first_key_value().expect("one import step");
-                if step["op"] != "import_step" || step["decisions"].as_object().is_some_and(|o| !o.is_empty()) {
+                if step["op"] != "import_step" {
                     return Err(fixed_faces());
                 }
                 turned = step["pose"] != json!({"rotation":["1","0","0","0"],"translation":["0","0","0"]});
                 let sha = step["file"]["sha256"].as_str().expect("an import records its source hash");
-                // The faces carry the numbers of the file the user imported, so a checkpoint
-                // made from it is edited through that file.
-                let (sha, selected) = match state.checkpoints.get(sha) {
-                    Some((sha, body)) => (sha.as_str(), Some(body.as_str())),
-                    None => (sha, step["source_solid"].as_str()),
-                };
+                let selected = step["source_solid"].as_str();
                 let bytes = state
                     .files
                     .get(sha)
@@ -535,7 +340,7 @@ impl CatallaxKernel {
                 let index = selected
                     .as_ref()
                     .map_or_else(
-                        || (bodies.len() == 1).then_some(0),
+                        || tolerant::only_shape(opened),
                         |name| bodies.iter().position(|body| body.name() == name),
                     )
                     .ok_or_else(|| KernelError::InvalidInput("Choose one solid from the STEP file".into()))?;
@@ -656,121 +461,90 @@ impl CatallaxKernel {
         if catallax_import::sha256_hex(request.source) != request.sha256 {
             return Err(KernelError::InvalidInput("the imported file does not match its sha256".into()));
         }
-        if format == ImportFormat::Mesh {
-            return self.import_mesh_body(tag, request);
-        }
-        let exact = || self.import_exact_body(format, tag, request);
-        let tolerant = || self.import_tolerant_body(tag, &ImportStepRequest { decisions: &[], ..*request });
-        // A declined repair leaves its solid open, which only the exact reader knows how to do.
-        let declined = request.decisions.iter().any(|decision| matches!(decision, Decision::Decline { .. }));
-        match request.route.filter(|_| format == ImportFormat::Step && !declined) {
-            None => exact(),
-            Some(ImportRoute::Exact) => saved_body(exact, tolerant),
-            Some(ImportRoute::Tolerant) => saved_body(tolerant, exact),
+        match format {
+            ImportFormat::Step => self.import_step_body(tag, request),
+            ImportFormat::Iges => self.import_iges_body(tag, request),
+            ImportFormat::Mesh => self.import_mesh_body(tag, request),
         }
     }
 
-    /// The exact reader. A new STEP import it cannot finish within its share, or refuses,
-    /// goes to the tolerant one.
-    fn import_exact_body(
-        &self,
-        format: ImportFormat,
-        tag: &OpTag,
-        request: &ImportStepRequest<'_>,
-    ) -> KernelResult<ImportStepResult> {
-        let decisions: Vec<catallax_import::Decision> = wire(request.decisions)?;
+    /// The body: exact where its faces and edges meet exactly, and otherwise opened within a
+    /// tolerance, as a body of a STEP file is.
+    fn import_iges_body(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {
+        if request.was_exact == Some(false)
+            && !request.prove
+            && let Ok(loose) = self.import_loose_iges(tag, request)
+        {
+            return Ok(loose);
+        }
+        self.import_exact_iges(tag, request).or_else(|refused| {
+            self.import_loose_iges(tag, request).map_err(|loose| {
+                log::warn!("{}: not opened within a tolerance: {loose}", request.name);
+                refused
+            })
+        })
+    }
+
+    fn import_loose_iges(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {
+        let unread = |error| refusal(ImportFormat::Iges, error);
+        let solids = source_format(ImportFormat::Iges).solid_entities(request.source).map_err(unread)?;
+        let place = match request.source_solid {
+            Some(key) => solids.iter().position(|solid| solid == key),
+            None => (solids.len() == 1).then_some(0),
+        };
+        let step = catallax_import::iges_solids_as_step(request.source).map_err(unread)?;
+        let opened = self.opened_step(&step)?;
+        // The text numbers the solids in the order of the file.
+        let mut bodies: Vec<&str> = opened.source().bodies().iter().map(|body| body.name()).collect();
+        bodies.sort_by_key(|name| name.trim_start_matches('#').parse::<u64>().unwrap_or(u64::MAX));
+        let solid = place.filter(|_| bodies.len() == solids.len()).map(|place| (bodies[place], &solids[place]));
+        let (body, solid) =
+            solid.ok_or_else(|| KernelError::InvalidInput("Choose one source solid for each imported body.".into()))?;
+        let sha256 = catallax_import::sha256_hex(&step);
+        let read = ImportStepRequest { source: &step, sha256: &sha256, source_solid: Some(body), ..*request };
+        let mut imported = self.import_step_body(tag, &read)?;
+        // A face whose edges bound nothing of it cannot be opened, and its solid is refused with it.
+        for made in &imported.bodies {
+            if let Some(missing) = self.undrawn_faces(made.result.body)?.first() {
+                let why = missing.why.clone();
+                self.state()?.bodies.remove(&made.result.body);
+                return Err(KernelError::InvalidInput(why));
+            }
+        }
+        // The part holds the IGES file, and names what it took from it.
+        imported.record.source.sha256 = request.sha256.into();
+        imported.bodies.iter_mut().for_each(|body| body.name.clone_from(solid));
+        Ok(imported)
+    }
+
+    fn import_exact_iges(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {
+        use catallax_import::SourceFormat::Iges;
         let mut model = catallax_topology::Model::new();
-        let options = options(request.options)?;
-        let apply = |model: &mut catallax_topology::Model| {
-            catallax_import::apply_source(
-                model,
-                source_format(format),
-                request.source,
-                request.name,
-                &options,
-                &decisions,
-                None,
-            )
+        let imported = match request.source_solid {
+            Some(solid) => catallax_import::apply_solid(&mut model, Iges, request.source, solid, request.name, None),
+            None => catallax_import::apply_source(&mut model, Iges, request.source, request.name, None),
         };
-        // For a new import with no repair answer, the approximate read can answer instead.
-        let shared = format == ImportFormat::Step && request.route.is_none() && decisions.is_empty();
-        let imported = if shared {
-            match crate::request::within_share(EXACT_WORK, || apply(&mut model)).0 {
-                Some(imported) => imported,
-                None => return self.import_tolerant_body(tag, request),
-            }
-        } else if format == ImportFormat::Step {
-            crate::request::within_share(SAVED_EXACT_WORK, || apply(&mut model))
-                .0
-                .ok_or_else(|| KernelError::InvalidInput(TOO_COMPLEX.into()))?
-        } else {
-            apply(&mut model)
+        let imported = imported.map_err(|error| refusal(ImportFormat::Iges, error))?;
+        let [(name, _)] = &imported.bodies[..] else {
+            return Err(KernelError::InvalidInput("Choose one source solid for each imported body.".into()));
         };
-        let imported = match imported {
-            Ok(imported) => imported,
-            Err(error) if shared => {
-                if matches!(&error, catallax_import::ImportRefusal::InvalidDecision { .. })
-                    && !self.opened_step(request.source).is_ok_and(|opened| tolerant::has_refused_siblings(&opened))
-                {
-                    return Err(refusal(format, error));
-                }
-                return self.import_tolerant_body(tag, request);
-            }
-            Err(error) => return Err(refusal(format, error)),
-        };
-        require_repair_format(format, &imported.record.format)?;
-        let selected = match request.source_solid {
-            Some(entity) => imported.bodies.iter().find(|(key, _)| key == entity),
-            None if imported.bodies.len() + imported.left_open.len() == 1 => imported.bodies.first(),
-            None => return Err(KernelError::InvalidInput("Choose one source solid for each imported body.".into())),
-        };
-        let record = wire(imported.record)?;
-        if !imported.left_open.is_empty() {
-            return Ok(ImportStepResult { bodies: Vec::new(), left_open: imported.left_open, record });
-        }
-        let name = &selected
-            .ok_or_else(|| {
-                KernelError::InvalidInput(
-                    "The selected solid is missing from the original file. Import the file again as new bodies.".into(),
-                )
-            })?
-            .0;
-        let kind = match format {
-            ImportFormat::Step => OpKind::ImportStep,
-            ImportFormat::Iges => OpKind::ImportIges,
-            ImportFormat::Mesh => unreachable!(),
-        };
-        let build = || self.build_imported_body(kind, tag, request, record, name, None);
-        if !shared {
-            return build();
-        }
-        // The build is the exact route's last step, so it has a share as the others have, and the
-        // approximate read answers for it as for them. Exact is more than opening asks for.
-        match crate::request::within_share(BUILD_WORK, build).0 {
-            Some(Ok(built)) => Ok(built),
-            _ => self.import_as_read(tag, request),
-        }
+        self.build_imported_body(OpKind::ImportIges, tag, request, wire(&imported.record)?, name)
     }
 
     fn import_mesh_body(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {
-        if !request.decisions.is_empty() {
-            return Err(KernelError::InvalidInput("Mesh solids do not take repair decisions.".into()));
-        }
         let record = RepairRecord {
             format: "soliddraft-mesh-import/1".into(),
             source: RepairSource { name: request.name.into(), sha256: request.sha256.into() },
             derivative: None,
-            changes: Vec::new(),
             face_tolerances: Vec::new(),
             tolerant: None,
         };
-        let built = self.build_imported_body(OpKind::ImportMesh, tag, request, record, request.name, None);
+        let built = self.build_imported_body(OpKind::ImportMesh, tag, request, record, request.name);
         // The build reads and checks the mesh itself. Only a refused one is read again, to say why.
         built.or_else(|refused| checked_mesh(request.source).and(Err(refused)))
     }
 
-    /// Builds the body on its exact checkpoint. `faces` maps the face keys of `request`'s
-    /// file to those of the file the user imported, when they are not the same file.
+    /// Builds the body on its exact checkpoint.
     fn build_imported_body(
         &self,
         kind: OpKind,
@@ -778,33 +552,18 @@ impl CatallaxKernel {
         request: &ImportStepRequest<'_>,
         record: RepairRecord,
         name: &str,
-        faces: Option<&BTreeMap<String, String>>,
     ) -> KernelResult<ImportStepResult> {
         let mut state = self.state()?;
         let seq = state.id();
         let result = format!("op_{seq}");
         let capture = state.capture;
         drop(state);
-        let mut saved = BTreeMap::new();
-        for decision in request.decisions {
-            let (id, answer) = match decision {
-                Decision::Decline { id } => (id, "decline".to_owned()),
-                Decision::Accept { id, tolerance_mm, approver } => (id, format!("accept:{tolerance_mm}:{approver}")),
-            };
-            let index = id
-                .strip_prefix('g')
-                .and_then(|s| s.parse().ok())
-                .ok_or("invalid gap id")
-                .map_err(|e| KernelError::InvalidInput(e.into()))?;
-            saved.insert(question_id(request.sha256, index), answer);
-        }
         let mut step = json!({"id":result, "op":kind.name(), "file":{"name":request.name,"sha256":request.sha256},
-            "pose":pose(request), "decisions":saved});
+            "pose":pose(request)});
         if let Some(entity) = request.source_solid {
             step["source_solid"] = json!(entity);
         }
         if kind == OpKind::ImportMesh {
-            step.as_object_mut().expect("step object").remove("decisions");
             step["scale"] = json!("1");
         }
         // The format that later features convert to, so their builds resume this checkpoint
@@ -845,10 +604,7 @@ impl CatallaxKernel {
         let mut state = self.state()?;
         state.files.entry(request.sha256.to_owned()).or_insert_with(|| request.source.into());
         let tags = BTreeMap::from([(result.clone(), tag.clone())]);
-        let mut ids = convert::Ids::new(&app, &[], &tags, &mut state.next, &[]);
-        if let Some(faces) = faces {
-            ids.rename_imported(faces);
-        }
+        let ids = convert::Ids::new(&app, &[], &tags, &mut state.next, &[]);
         let history = ids.record(seq, tag, kind, &result, &[]);
         let body = BodyId::from_raw(state.id());
         // The certified mesh of a flat body is what every display of it shows.
@@ -885,7 +641,6 @@ impl CatallaxKernel {
                     measured: OnceLock::new(),
                     mass: OnceLock::new(),
                     standing: OnceLock::new(),
-                    mass_proof: Some(crate::WEIGHT_WORK),
                 }))),
                 approximate: None,
             },
@@ -895,9 +650,9 @@ impl CatallaxKernel {
                 name: name.to_owned(),
                 result: OpResult { body, record: history },
                 tolerance_mm: record.largest_movement_mm(),
+                proof_left: false,
                 earlier_faces: Vec::new(),
             }],
-            left_open: Vec::new(),
             record,
         })
     }
@@ -921,81 +676,4 @@ fn checked_mesh(source: &[u8]) -> KernelResult<()> {
         return Err(KernelError::InvalidInput(ONE_MESH_SOLID.into()));
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A weight measured with little left is not kept for a caller with more: whatever was
-    /// answered first, the next whole request gets what a first one would.
-    #[test]
-    fn a_weight_that_ended_early_is_not_the_answer_for_the_next_request() {
-        let disc = || {
-            let kernel = CatallaxKernel::new();
-            let profile = Profile::circle(Plane::XY, [0.0, 0.0].into(), 10.0);
-            let profile = kernel.create_body_from_profile(&OpTag::new("p"), &profile).unwrap().body;
-            let extrude = Extrude { distance: 6.0, direction: None };
-            let body = kernel.extrude(&OpTag::new("e"), profile, &extrude).unwrap().body;
-            // No work for a proof, so the weight is measured.
-            let mut state = kernel.state().unwrap();
-            let solid = state.bodies.get_mut(&body).unwrap().solid.as_mut().unwrap();
-            Arc::get_mut(solid).unwrap().mass_proof = Some(1);
-            drop(state);
-            (kernel, body)
-        };
-        let (kernel, body) = disc();
-        let whole = kernel.mass_properties(body).unwrap();
-        let stated = |mass: &MassProperties| mass.estimate().and_then(|estimate| estimate.volume_error).unwrap();
-        assert_eq!(kernel.cached_mass_properties(body), Some(whole));
-        let mut coarser = 0;
-        for allowance in [100, 10_000, 100_000, 1_000_000, 10_000_000] {
-            let (kernel, body) = disc();
-            let (early, _) = crate::with_request_allowance(allowance, || kernel.mass_properties(body));
-            coarser += usize::from(early.is_ok_and(|early| stated(&early) > stated(&whole)));
-            assert_eq!(kernel.mass_properties(body).unwrap(), whole, "after {allowance}");
-        }
-        assert!(coarser > 0, "no request ended early, so this proves nothing");
-    }
-
-    /// A reader that leaves a gap open refuses nothing and makes no body. The other reader
-    /// is asked then too, and what the first one said stands when neither makes the body.
-    #[test]
-    fn a_saved_body_is_asked_of_the_other_reader_when_the_first_leaves_it_open() {
-        let read = |bodies: &[&str], left_open: &[&str]| {
-            let record = HistoryRecord {
-                seq: 1,
-                tag: OpTag::new("F1.import"),
-                op: OpKind::ImportStep,
-                faces: Default::default(),
-                edges: Default::default(),
-                vertices: Default::default(),
-                face_roles: Vec::new(),
-            };
-            let body = |name: &&str| ImportedBody {
-                name: (*name).to_owned(),
-                result: OpResult { body: BodyId::from_raw(1), record: record.clone() },
-                tolerance_mm: None,
-                earlier_faces: Vec::new(),
-            };
-            Ok(ImportStepResult {
-                bodies: bodies.iter().map(body).collect(),
-                left_open: left_open.iter().map(|name| (*name).to_owned()).collect(),
-                record: RepairRecord {
-                    format: REPAIR_FORMAT.into(),
-                    source: RepairSource { name: "a.step".into(), sha256: String::new() },
-                    derivative: None,
-                    changes: Vec::new(),
-                    face_tolerances: Vec::new(),
-                    tolerant: None,
-                },
-            })
-        };
-        let refused = || Err(KernelError::InvalidInput("refused".into()));
-        let opened = saved_body(|| read(&[], &["#1"]), || read(&["#1"], &[])).unwrap();
-        assert_eq!((opened.bodies.len(), opened.left_open.len()), (1, 0));
-        assert_eq!(saved_body(refused, || read(&["#1"], &[])).unwrap().bodies.len(), 1);
-        assert_eq!(saved_body(|| read(&[], &["#1"]), refused).unwrap().left_open, ["#1"]);
-        assert!(saved_body(refused, || read(&[], &["#1"])).is_err());
-    }
 }

@@ -30,11 +30,6 @@
     "why": "A word the message gate looks for in kernel text; never shown."
   },
   {
-    "file": "crates/soliddraft-app/src/kernel_worker.rs",
-    "text": "mass_properties: numbers.operation-budget: {} work units exhausted",
-    "why": "The code geometry_message turns into words; the panel never shows it."
-  },
-  {
     "file": "crates/soliddraft-app/src/measure/mass.rs",
     "text": "doc {:?} rev {} exact {}",
     "why": "Key of a kept answer; never drawn."
@@ -43,11 +38,6 @@
     "file": "crates/soliddraft-app/src/measure/mass.rs",
     "text": "doc {:?} rev {} feature {} body {:?}",
     "why": "Key of a kept answer; never drawn."
-  },
-  {
-    "file": "crates/soliddraft-app/src/measure/mass.rs",
-    "text": "mass_properties: numbers.operation-budget: {} work units exhausted",
-    "why": "The code geometry_message turns into words; the panel never shows it."
   },
   {
     "file": "crates/soliddraft-app/src/script/functions.rs",

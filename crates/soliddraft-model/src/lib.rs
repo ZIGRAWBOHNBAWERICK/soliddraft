@@ -74,6 +74,7 @@ pub fn one_body(done: &str, instead: &str) -> String {
     soliddraft_kernel_api::cannot(format!("Only one body can be {done} at a time and this part has several"), instead)
 }
 
+pub use blend_reach::builds_at;
 pub use command::{Command, CommandError, Executed};
 pub use context::{AssemblyDatum, ContextFace};
 pub use document::{

@@ -500,7 +500,7 @@ fn a_part_placed_twice_is_imported_as_two_bodies_in_their_places() {
     std::fs::write(&source, composed(vec![part("Pin", "P", pin_step(), None), assembly("Pair", "A", pair)])).unwrap();
     let mut state = AppState::new(Document::new("Pair", kernel()));
     let preview = call(&mut state, "preview_import", json!({ "path": source, "format": "step" }));
-    call(&mut state, "import_step", json!({ "path": source, "preview_token": preview["token"], "decline": [] }));
+    call(&mut state, "import_step", json!({ "path": source, "preview_token": preview["token"] }));
     let apart = |doc: &PartDocument| {
         let middle = |body| doc.kernel().mass_properties(body).unwrap().centroid;
         let mut middles: Vec<_> = doc.live_bodies().into_iter().map(|(_, body)| middle(body)).collect();

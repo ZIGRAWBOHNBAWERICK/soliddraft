@@ -42,6 +42,7 @@ mod slopes;
 mod step;
 mod step_assembly;
 mod sweep;
+mod weight;
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
@@ -61,12 +62,10 @@ use serde_json::{Value, json};
 use soliddraft_kernel_api::*;
 
 use request::RequestPolicy;
-pub use request::{
-    APP_REQUEST_WORK, APP_WORK_TARGET, EDIT_STOPGAP_WORK, MASS_WORK, RequestWork, with_request_allowance,
-};
+pub use request::{APP_REQUEST_WORK, APP_WORK_TARGET, EDIT_STOPGAP_WORK, RequestWork, with_request_allowance};
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "3d8a779e600f32ae3a42dc66ce544639d3ec6759";
+pub const CATALLAX_REVISION: &str = "c1ff99d88777a3869fd5d4e17db4d6740db0555f";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -103,18 +102,13 @@ struct State {
     /// Imported STEP sources by SHA-256. Catallax reads them again for every build
     /// that continues an imported body, even when the import itself is reused.
     files: BTreeMap<String, Arc<[u8]>>,
-    /// The file and body each exact checkpoint of a tolerant import was made from, by the
-    /// checkpoint's SHA-256.
-    checkpoints: BTreeMap<String, (String, String)>,
-    /// Default STEP admission shared by the file's body imports and repair preview, by the file's
+    /// Default STEP admission shared by the file's body imports, by the file's
     /// SHA-256 and the pose it is read in, with the largest share of work it is known to be the
     /// answer for.
     tolerant_imports: BTreeMap<String, (Arc<catallax_import::tolerant::opened::OpenedStep>, u64)>,
     /// Each admitted file's import evidence, shared by the records of its bodies. It
     /// runs to megabytes, so a copy per body is what made assemblies take gigabytes.
     tolerant_evidence: BTreeMap<String, (Arc<catallax_import::tolerant::opened::OpenedStep>, SharedJson)>,
-    /// What each such file says of all its bodies, kept as its evidence is.
-    tolerant_facts: BTreeMap<String, (Arc<catallax_import::tolerant::opened::OpenedStep>, Arc<approximate::FileFacts>)>,
     /// Builds this kernel made since [`Kernel::keep_builds`], by recipe key, as bytes.
     kept: Option<Vec<Kept>>,
     /// Every body stored while keeping builds, so a hand-over finds the topology of one
@@ -236,10 +230,6 @@ struct Solid {
     mass: OnceLock<KernelResult<MassProperties>>,
     /// The body as it would stand within a tolerance, for a step with no exact construction.
     standing: OnceLock<Arc<approximate::Input>>,
-    /// The work proving them may take before they are measured on the faces instead, or what
-    /// [`mass_proof`] gives the body when they are first asked for: a body handed over by another
-    /// build has no geometry read before something needs it.
-    mass_proof: Option<u64>,
 }
 
 /// A certified mesh as an early display.
@@ -829,21 +819,14 @@ impl CatallaxKernel {
         }
         let app = match app {
             Outcome::Exact(app) => app,
-            Outcome::Approximate(outcome, fitted) => {
+            Outcome::Approximate(outcome) => {
                 let parent_ids = parents.iter().map(|p| &p.ids).collect::<Vec<_>>();
                 if outcome.body().definition().faces.is_empty() {
                     return Err(KernelError::Unsupported(NOTHING_LEFT.into()));
                 }
                 let before = approximate_parent.as_deref();
-                let approximate = approximate::Approximate::new(
-                    outcome,
-                    fitted,
-                    &parent_ids,
-                    before,
-                    &tags,
-                    selected_edges,
-                    &mut state.next,
-                );
+                let approximate =
+                    approximate::Approximate::new(outcome, &parent_ids, before, &tags, selected_edges, &mut state.next);
                 let record = approximate.record(seq, tag, op, &parent_ids, before);
                 history.insert(seq, record.clone());
                 let body = BodyId::from_raw(state.id());
@@ -881,8 +864,6 @@ impl CatallaxKernel {
                 // Judging the body takes a display of it, which nothing else needs to wait for.
                 drop(state);
                 approximate.judged(&made, &step)?;
-                // How well its faces meet is told of the body and never keeps a step from building.
-                let _ = approximate.measure_gaps();
                 let mut state = self.state()?;
                 history.insert(seq, record.clone());
                 let body = BodyId::from_raw(state.id());
@@ -984,7 +965,6 @@ impl CatallaxKernel {
             measured: OnceLock::new(),
             mass: OnceLock::new(),
             standing: OnceLock::new(),
-            mass_proof: None,
         });
         // A build kept for a hand-over takes what adopting it unread needs, while the
         // body that made it is at hand: later features may release it.
@@ -1186,7 +1166,7 @@ impl CatallaxKernel {
             list.push((key, bytes, None));
         }
         if matches!(&built, Ok((Outcome::Exact(app), _, _, _, _)) if matches!(app.checkpoint, Exact::Checkpoint(_)))
-            || matches!(&built, Ok((Outcome::Approximate(..) | Outcome::Tolerant(_), _, _, _, _)))
+            || matches!(&built, Ok((Outcome::Approximate(_) | Outcome::Tolerant(_), _, _, _, _)))
         {
             state.fresh += 1;
         }
@@ -1437,7 +1417,7 @@ fn standing_step(body: &approximate::Before) -> Value {
     let sha256 = catallax_import::sha256_hex(format!("The body of {}", body.step).as_bytes());
     let mut step = json!({"id": body.step, "op": OpKind::ImportStep.name(),
         "file": {"name": "body.step", "sha256": sha256},
-        "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}, "decisions": {}});
+        "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}});
     if let Some(solid) = &body.only {
         step["source_solid"] = json!(solid);
     }
@@ -1752,27 +1732,20 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
 }
 
 /// What a build made: exact geometry, or geometry built within a stated tolerance.
-/// A numerical body built from a rational fit keeps that fit to be measured on.
 enum Outcome {
     Exact(AppBody),
-    Approximate(Arc<NumericalApplicationBody>, Option<Arc<sweep::Fitted>>),
+    Approximate(Arc<NumericalApplicationBody>),
     /// What a step made on a body as it stood, within a stated tolerance.
     Tolerant(Arc<catallax_features::TolerantEvaluation>),
 }
 
-impl Outcome {
-    fn new(outcome: EvaluatedApplicationOutcome, fitted: Option<Arc<sweep::Fitted>>) -> Self {
-        match outcome {
-            EvaluatedApplicationOutcome::Exact(app) => Outcome::Exact(app.into()),
-            EvaluatedApplicationOutcome::Numerical(body) => Outcome::Approximate(body, fitted),
-            EvaluatedApplicationOutcome::Tolerant(body) => Outcome::Tolerant(body),
-        }
-    }
-}
-
 impl From<EvaluatedApplicationOutcome> for Outcome {
     fn from(outcome: EvaluatedApplicationOutcome) -> Self {
-        Outcome::new(outcome, None)
+        match outcome {
+            EvaluatedApplicationOutcome::Exact(app) => Outcome::Exact(app.into()),
+            EvaluatedApplicationOutcome::Numerical(body) => Outcome::Approximate(body),
+            EvaluatedApplicationOutcome::Tolerant(body) => Outcome::Tolerant(body),
+        }
     }
 }
 
@@ -1841,7 +1814,7 @@ fn build(
     let mut decider = Decider::default();
     let (outcome, work) = RequestPolicy::Edit.run(|| {
         if catallax_features::general_sweep::requires_numerical(&converted.recipe) {
-            sweep::build_fitted(&converted.recipe, &mut decider).map(|(outcome, fitted)| (outcome, Some(fitted)))
+            sweep::build_fitted(&converted.recipe, &mut decider)
         } else {
             // A wrap onto a cylinder has no exact build, and a plain loft between profiles
             // whose corresponding points join off any plane has no exact proof. Catallax
@@ -1857,9 +1830,8 @@ fn build(
                     if matches!(error.code(), "wrap.requires-numerical-evaluation" | "loft.admissibility-unproven") =>
                 {
                     sweep::build_fitted(&converted.recipe, &mut decider)
-                        .map(|(outcome, fitted)| (outcome, Some(fitted)))
                 }
-                built => built.map(|outcome| (outcome, None)),
+                built => built,
             }
         }
     });
@@ -1867,7 +1839,7 @@ fn build(
         NO_CONSTRUCTION.set(true);
         return Err(KernelError::Failed { op, code: 0, message: request::EDIT_STOPGAP_REFUSAL.into() });
     }
-    let (outcome, fitted) = if work.exhausted_here() { Err(Error::ResourceLimit) } else { outcome }.map_err(|e| {
+    let outcome = if work.exhausted_here() { Err(Error::ResourceLimit) } else { outcome }.map_err(|e| {
         NO_CONSTRUCTION.set(!judges(&e));
         let spline = input["steps"].as_array()
             .and_then(|steps| steps.iter().find(|step| step["id"] == input["result"]))
@@ -1891,19 +1863,18 @@ fn build(
         return Err(refusal);
     }
     #[cfg(feature = "numerical-stand-in")]
-    let (outcome, fitted) = if stand_in.contains(&op) {
-        let outcome = stand_in::numerical(outcome, &converted.recipe).map_err(|e| KernelError::Failed {
+    let outcome = if stand_in.contains(&op) {
+        stand_in::numerical(outcome, &converted.recipe).map_err(|e| KernelError::Failed {
             op,
             code: 0,
             message: format!("{}: {}", e.code, e.detail),
-        })?;
-        (outcome, None)
+        })?
     } else {
-        (outcome, fitted)
+        outcome
     };
     #[cfg(not(feature = "numerical-stand-in"))]
     let _ = stand_in;
-    Ok((Outcome::new(outcome, fitted), converted.steps, key, None, continued))
+    Ok((outcome.into(), converted.steps, key, None, continued))
 }
 
 /// What a Catallax fillet refusal writes before each face of the input body the fillet
@@ -2187,149 +2158,6 @@ fn query_error(query: &str, error: catallax_numbers::Refusal) -> KernelError {
     KernelError::QueryFailed { query: query.into(), code: 0, message: format!("{}: {}", error.code, error.detail) }
 }
 
-/// The work proving a body's weight may take before it is measured on its faces instead, for one
-/// whose proof is seldom worth more. Of 137 public parts that open exact 70 prove theirs within
-/// this, and 20 times as much proves 5 more. The others are measured in a second or two, to
-/// 0.0015%.
-const WEIGHT_WORK: u64 = 1_000_000;
-
-/// The work proving the weight of a body built here may take. Catallax integrates a spline face
-/// that a round wall cuts along the curve where the two meet, and of the bosses and posts tried
-/// none was proved within 100,000,000 units, which take over a minute. Measured on their faces
-/// they are within 0.0011%. A spline face with straight cuts is proved in 40,000.
-fn mass_proof(model: &catallax_topology::Model, body: catallax_topology::BodyId) -> u64 {
-    use catallax_shapes::Curve;
-    let cut = |curve: &Curve| matches!(curve, Curve::PatchSection(_) | Curve::PatchPair(_));
-    let cut = model.edges_of_body(body).into_iter().any(|edge| cut(model.geom().curve(model.edge(edge).curve)));
-    if cut { WEIGHT_WORK } else { MASS_WORK }
-}
-
-/// An exact body's mass properties, within the enclosures Catallax proves for them. `None`
-/// where it has no proof for the body's spline faces, or only one too wide to show.
-fn proven_mass(solid: &Solid) -> KernelResult<Option<MassProperties>> {
-    let built = solid.app.checkpoint.built();
-    let accuracy = catallax_measure::Accuracy::default();
-    let fitted = built.model.blend_base(built.result).is_some();
-    let mass = numerical("mass_properties", |dec| {
-        let mut measure = || catallax_measure::mass_properties(&built.model, built.result, &accuracy, dec);
-        let result = if fitted { catallax_numbers::refund_on_refusal(measure) } else { measure() };
-        match result {
-            // A failure to enclose second moments must not hide measurements we already offer.
-            Err(_) if fitted => {
-                let measured = catallax_measure::volume_area_centroid(&built.model, built.result, &accuracy, dec)?;
-                Ok(catallax_numbers::Answer::with_marks(
-                    catallax_measure::MassProperties {
-                        volume: measured.value.volume,
-                        area: measured.value.area,
-                        centroid: measured.value.centroid,
-                        inertia: None,
-                    },
-                    measured.marks,
-                ))
-            }
-            result => result,
-        }
-    });
-    let mass = match mass {
-        Ok(answer) => answer.value,
-        // A spline face whose moments the measure cannot enclose within its
-        // budget, or a trimmed piece of a spline face it has no measure for.
-        Err(refusal)
-            if matches!(
-                refusal.code,
-                "measure.budget-exhausted" | "measure.unsupported-surface" | "numbers.geometric-gap-unproven"
-            ) && solid.has_splines() =>
-        {
-            return Ok(None);
-        }
-        Err(refusal) => return Err(query_error("mass_properties", refusal)),
-    };
-    let Some(centroid) = &mass.centroid else {
-        return Err(KernelError::cannot("An empty body has no mass properties", "pick a body with material"));
-    };
-    if !fitted {
-        return Ok(convert::mass(&mass));
-    }
-    // The interval of a fitted body's inertia is shown with it, however wide.
-    let inertia_enclosure = mass.inertia.as_ref().map(|tensor| {
-        tensor.each_ref().map(|row| row.each_ref().map(|entry| [-step::f64_up(&(-&entry.lo)), step::f64_up(&entry.hi)]))
-    });
-    Ok(Some(MassProperties {
-        volume: convert::midpoint(&mass.volume).into(),
-        area: convert::midpoint(&mass.area),
-        centroid: Vec3::from(centroid.each_ref().map(convert::midpoint)),
-        inertia: mass.inertia.map(|i| i.map(|row| row.each_ref().map(convert::midpoint))),
-        inertia_enclosure,
-    }))
-}
-
-/// An exact body's mass properties without a proof, for when there is none or it takes more
-/// work than a request may do: measured on its faces as an approximate body's are, or from
-/// its display alone where its faces cannot be read one by one. Either way they say how far
-/// they may be off. Also whether more to spend would give the same.
-fn estimated_mass(solid: &Solid) -> KernelResult<(MassProperties, bool)> {
-    let answer = solid.rendering()?;
-    let display = match answer.as_ref() {
-        catallax_numbers::OperationResult::Proven(answer) => &answer.value,
-        catallax_numbers::OperationResult::Bounded(answer) => answer.value(),
-        catallax_numbers::OperationResult::Refused(refusal) => {
-            return Err(query_error("mass_properties", refusal.clone()));
-        }
-    };
-    let built = solid.app.checkpoint.built();
-    let model = &built.model;
-    let key = |face: catallax_topology::FaceId| face.index().to_string();
-    let sample = approximate::Sample {
-        positions: display.geometry.positions.clone(),
-        triangles: (display.geometry.triangles.iter())
-            .map(|triangle| catallax_mesh::Triangle { vertices: triangle.vertices, face: key(triangle.face) })
-            .collect(),
-        ..Default::default()
-    };
-    let chord = MeshOptions::default().chord_tolerance.to_f64_nearest();
-    let (measured, _) = RequestPolicy::Mass.run(|| {
-        let mut dec = catallax_numbers::Decider::default();
-        let surfaces = approximate::model_surfaces(model, built.result, key, &mut dec).ok()?;
-        approximate::measure_on_faces(&sample, &surfaces, chord, approximate::WALK_WORK, &mut dec).ok()
-    });
-    if let Some(measured) = measured {
-        return Ok((measured.mass, measured.settled));
-    }
-    // The display's measured distance from the curved faces, over their area, bounds how
-    // much volume it can miss.
-    let mass = display_mass(solid)?;
-    let curved = |face| !matches!(model.geom().surface(model.face(face).surface), catallax_shapes::Surface::Plane(_));
-    let corner = |vertex: usize| Vec3::from(display.geometry.positions[vertex]);
-    let area: f64 = display
-        .geometry
-        .triangles
-        .iter()
-        .filter(|triangle| curved(triangle.face))
-        .map(|triangle| {
-            let [a, b, c] = triangle.vertices.map(corner);
-            (b - a).cross(c - a).length() * 0.5
-        })
-        .sum();
-    let missed = area * display.measurement.maximum_deviation.to_f64_nearest();
-    let volume = mass.volume.marked(MassEstimate { volume_error: Some(missed / mass.volume.without_mark()) });
-    Ok((MassProperties { volume, ..mass }, false))
-}
-
-/// The mass properties of what an exact body's display encloses, marked as an estimate.
-fn display_mass(solid: &Solid) -> KernelResult<MassProperties> {
-    let answer = solid.rendering()?;
-    let mesh = match answer.as_ref() {
-        catallax_numbers::OperationResult::Proven(answer) => &answer.value,
-        catallax_numbers::OperationResult::Bounded(answer) => answer.value(),
-        catallax_numbers::OperationResult::Refused(refusal) => {
-            return Err(query_error("mass_properties", refusal.clone()));
-        }
-    };
-    let positions: Vec<Vec3> = mesh.geometry.positions.iter().copied().map(Vec3::from).collect();
-    let triangles: Vec<[usize; 3]> = mesh.geometry.triangles.iter().map(|t| t.vertices).collect();
-    approximate::mass_of_closed(&positions, &triangles).map_err(|why| KernelError::Unsupported(why.into()))
-}
-
 /// Refuses a certified mesh whose chord bound the interface's f32 positions would break.
 fn survives_f32(mesh: &catallax_mesh::Mesh, options: &MeshOptions) -> KernelResult<()> {
     let rounding_budget = options.chord_tolerance.to_f64_nearest();
@@ -2527,10 +2355,6 @@ impl Kernel for CatallaxKernel {
         })
     }
 
-    fn propose_import(&self, source: &[u8], options: &ImportOptions) -> KernelResult<ProposalSet> {
-        self.observe("propose_import", || import::propose(self, ImportFormat::Step, source, options))
-    }
-
     fn form_surface(&self, cage: &Cage) -> KernelResult<Vec<FormPatch>> {
         form::surface(&self.form_layout, cage)
     }
@@ -2547,17 +2371,8 @@ impl Kernel for CatallaxKernel {
         self.observe("import_step", || self.import_body(ImportFormat::Step, tag, request))
     }
 
-    fn propose_import_source(
-        &self,
-        format: ImportFormat,
-        source: &[u8],
-        options: &ImportOptions,
-    ) -> KernelResult<ProposalSet> {
-        self.observe("propose_import", || import::propose(self, format, source, options))
-    }
-
     fn replace_import_file(&self, request: &FileReplacementRequest<'_>) -> KernelResult<FileReplacement> {
-        import::replace_file(request)
+        import::replace_file(self, request)
     }
 
     fn keep_builds(&self) -> KernelResult<()> {
@@ -3241,7 +3056,7 @@ impl Kernel for CatallaxKernel {
             drop(state);
             let empty = match &evaluated.app {
                 Outcome::Exact(app) => is_empty(app),
-                Outcome::Approximate(outcome, _) => outcome.body().definition().faces.is_empty(),
+                Outcome::Approximate(outcome) => outcome.body().definition().faces.is_empty(),
                 Outcome::Tolerant(_) => false,
             };
             if empty {
@@ -3913,7 +3728,7 @@ impl Kernel for CatallaxKernel {
         if self.field(body)?.is_some() {
             return Ok(None);
         }
-        Ok(self.approximate(body)?.and_then(|approximate| approximate.fit()))
+        Ok(self.approximate(body)?.map(|approximate| approximate.fit()))
     }
 
     fn edge_gaps(&self, body: BodyId) -> KernelResult<Vec<EdgeGap>> {
@@ -3931,35 +3746,20 @@ impl Kernel for CatallaxKernel {
                 return approximate.mass_properties();
             }
             let solid = self.solid(body)?;
-            if solid.app.is_surface() {
-                return Err(KernelError::Unsupported(
-                    "A surface body encloses no volume, so it has no mass properties.".into(),
-                ));
-            }
             if let Some(mass) = solid.mass.get() {
                 return mass.clone();
             }
-            // The weight is known whether or not its proof fits the work a request may do.
             let built = solid.app.checkpoint.built();
-            let work = solid.mass_proof.unwrap_or_else(|| mass_proof(&built.model, built.result));
-            let (proven, share) = request::within_share(work, || proven_mass(&solid));
-            // Whether the next to ask would get no further with the proof.
-            let tried = proven.is_some() || share == work;
-            let (mass, lasts) = match proven.transpose() {
-                Ok(Some(Some(mass))) => (Ok(mass), true),
-                Err(refusal) => (Err(refusal), true),
-                _ if approximate::stopped() => {
-                    return Err(KernelError::Unavailable("the measurement was stopped".into()));
-                }
-                _ => {
-                    let whole = approximate::whole_allowance();
-                    let measured = estimated_mass(&solid);
-                    let settled = measured.as_ref().is_ok_and(|(_, settled)| *settled);
-                    (measured.map(|(mass, _)| mass), settled || (whole && !approximate::stopped()))
-                }
+            let weighed = approximate::on_request_allowance(RequestPolicy::Query, "mass_properties", |dec| {
+                use catallax_measure::weigh::{WITHIN, weigh_body};
+                weigh_body(&built.model, built.result, WITHIN, dec)
+            });
+            let mass = match weighed {
+                Ok(weight) => Ok(weight::total(&[weight], false)),
+                Err(refusal) if weight::lasting(&refusal) => Err(weight::refused(refusal, None)),
+                Err(refusal) => return Err(query_error("mass_properties", refusal)),
             };
-            // One that ended early is not the answer for the next, who may have more to spend.
-            if tried && lasts { solid.mass.get_or_init(|| mass).clone() } else { mass }
+            solid.mass.get_or_init(|| mass).clone()
         })
     }
 
@@ -4460,10 +4260,8 @@ mod tests {
             name: "plate.step",
             source: step.as_bytes(),
             sha256: &catallax_import::sha256_hex(step.as_bytes()),
-            options: &ImportOptions::default(),
-            decisions: &[],
-            route: None,
-            was_exact: false,
+            was_exact: None,
+            prove: false,
             numbering: None,
             pose: None,
         };

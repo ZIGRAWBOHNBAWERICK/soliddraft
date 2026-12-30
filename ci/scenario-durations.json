@@ -37,7 +37,7 @@
     "ci/scenarios/iges-export.json": 6.903,
     "ci/scenarios/import-block.json": 2.609,
     "ci/scenarios/import-features.json": 4.454,
-    "ci/scenarios/import-repair.json": 2.782,
+    "ci/scenarios/import-gap.json": 2.782,
     "ci/scenarios/interference-detection.json": 2.263,
     "ci/scenarios/lattice.json": 49.069,
     "ci/scenarios/line-arc-sweep.json": 5.609,

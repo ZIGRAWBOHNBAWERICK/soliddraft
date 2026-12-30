@@ -12,11 +12,6 @@ use soliddraft_kernel_api::Interrupt;
 /// The ceiling of an export that cannot be cancelled, and the legacy default for naming a raw kernel allowance.
 pub const APP_REQUEST_WORK: u64 = 100_000_000;
 
-/// The most work one measurement of a body's mass may take, whoever asks: the window, an
-/// assistant, the command line or a formula. An exact body whose proof takes more is estimated.
-/// The oblique rim's took 97.4M at Catallax f335a6c.
-pub const MASS_WORK: u64 = 200_000_000;
-
 /// The work target for one measured edit. Exceeding it does not refuse work.
 pub const APP_WORK_TARGET: u64 = 20_000_000;
 
@@ -30,7 +25,7 @@ pub const EDIT_STOPGAP_REFUSAL: &str = concat!(
     "the most an edit may do while the window waits for it"
 );
 
-/// What one drawing query is given: a part's own view.
+/// What one query of a body is given, such as its weight or a part's own view.
 pub(crate) const QUERY_WORK: u64 = 100_000_000;
 
 /// No work limit, as large as the phase 5 census used for one.
@@ -59,7 +54,6 @@ pub(crate) enum RequestPolicy {
     Edit,
     Display,
     Query,
-    Mass,
     Measured(u64),
     Limited(u64),
     Export,
@@ -83,7 +77,6 @@ impl RequestPolicy {
     pub(crate) fn limit(self) -> u64 {
         match self {
             Self::Query => QUERY_WORK,
-            Self::Mass => MASS_WORK,
             // A worker runs an edit or an export under an interrupt when the user can cancel
             // it, so it needs no limit. One the window waits for keeps its own.
             Self::Edit | Self::Export if Interrupt::current().is_some_and(|i| i.lifts_limits()) => UNLIMITED_WORK,

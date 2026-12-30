@@ -60,15 +60,18 @@ pub fn apply(state: &mut AppState, action: FormAction) {
             if cfg!(target_arch = "wasm32") {
                 return state.note(BROWSER, NoteKind::Refused);
             }
-            let Some(s) = state.assembly.session.as_ref() else { return };
-            let chosen = if s.chosen.is_empty() { s.selected.iter().cloned().collect() } else { s.chosen.clone() };
+            let (chosen, document) = {
+                let Some(s) = state.assembly.session.as_ref() else { return };
+                let chosen = if s.chosen.is_empty() { s.selected.iter().cloned().collect() } else { s.chosen.clone() };
+                (chosen, s.doc.id())
+            };
             let error = chosen.is_empty().then(|| CHOOSE.to_owned());
             if let Some(why) = &error {
                 state.note_shown_in_form(why.as_str(), NoteKind::Refused);
             }
-            let document = Some(s.doc.id());
             state.assembly.close_panels();
-            state.assembly.form = Draft { open: true, document, paths: chosen, error, ..Draft::default() };
+            state.assembly.form =
+                Draft { open: true, document: Some(document), paths: chosen, error, ..Draft::default() };
             state.show_properties();
         }
         FormAction::Cancel => {

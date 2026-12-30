@@ -10,9 +10,10 @@ use egui::{Key, Rect, vec2};
 use egui_kittest::kittest::Queryable;
 use soliddraft_app::commands::{self, History};
 use soliddraft_app::document::Selection;
-use soliddraft_app::import::{self, ImportFormat, Preview};
+use soliddraft_app::import::{self, Preview};
 use soliddraft_app::panels::Pane;
 use soliddraft_app::state::{AppState, NoteKind};
+use soliddraft_kernel_api::ImportFormat;
 
 const STEP: &[u8] = include_bytes!("../../../ci/fixtures/import/block-closed.step");
 const STEP_TWO: &[u8] = include_bytes!("../../../ci/fixtures/import/two-blocks-5um.step");

@@ -44,8 +44,8 @@ module = ["proof_clock"]
 name = "kernel_catallax.shape"
 owner = "core"
 crate = "soliddraft-kernel-catallax"
-paths = ["crates/soliddraft-kernel-catallax/src/shape.rs"]
-module = ["shape"]
+paths = ["crates/soliddraft-kernel-catallax/src/shape.rs", "crates/soliddraft-kernel-catallax/src/upto.rs"]
+module = ["shape", "upto"]
 
 [[areas]]
 name = "kernel_catallax.form"

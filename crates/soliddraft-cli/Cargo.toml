@@ -38,6 +38,8 @@ serde_json.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+# The programs the tests build and start stay out of the person's own folders.
+soliddraft-document = { workspace = true, features = ["test-folders"] }
 soliddraft-kernel-api = { workspace = true, features = ["contract"] }
 dxf = "0.6.2"
 lopdf = "0.45.0"

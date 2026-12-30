@@ -6,6 +6,7 @@ import collections
 import hashlib
 import json
 import math
+import os
 import pathlib
 import queue
 import re
@@ -13,6 +14,7 @@ import statistics
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -1282,7 +1284,10 @@ def main():
     args.out = args.out.resolve()
     args.soliddraft = str(pathlib.Path(args.soliddraft).resolve())
     args.catallax_verify = str(pathlib.Path(args.catallax_verify).resolve())
-    return run(args)
+    # Every program this run starts keeps its settings here, never in the user's own folder.
+    with tempfile.TemporaryDirectory(prefix="soliddraft-scenario-settings-") as settings:
+        os.environ["SOLIDDRAFT_CONFIG_DIR"] = settings
+        return run(args)
 
 
 if __name__ == "__main__":

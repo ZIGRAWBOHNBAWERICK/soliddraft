@@ -32,6 +32,7 @@ pub fn save_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// Writes and syncs a temporary replacement beside `path`, without publishing it.
 pub(crate) fn stage(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    crate::user_folders::keep_out(path);
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         std::fs::create_dir_all(dir)?;
     }
@@ -70,6 +71,7 @@ fn publish_new(
     bytes: &[u8],
     write: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
+    crate::user_folders::keep_out(path);
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
     if let Some(dir) = dir {
         std::fs::create_dir_all(dir)?;

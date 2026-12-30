@@ -620,6 +620,17 @@ class LaneCheck(unittest.TestCase):
             self.assertFalse((root / "calls").exists())
 
 
+class ShippedBuilds(unittest.TestCase):
+    def test_no_release_build_turns_on_the_test_folders(self):
+        # A program built with `test-folders` never finds the settings of the person running it.
+        root = WORKFLOWS[0].parents[2]
+        builds = [root / ".github/workflows/packages.yml", root / "ci/local-release.sh",
+                  root / "deploy/web/Dockerfile", root / "packaging/Packager.json"]
+        for path in builds:
+            with self.subTest(path=path.name):
+                self.assertNotRegex(path.read_text(), r"--all-features|test-folders|--all-targets")
+
+
 class PagesPayload(unittest.TestCase):
     def test_package_preview_leaves_the_tag_deployment_artifact_to_pages(self):
         text = next(p for p in WORKFLOWS if p.name == "packages.yml").read_text()

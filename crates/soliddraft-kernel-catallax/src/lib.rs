@@ -42,6 +42,7 @@ mod slopes;
 mod step;
 mod step_assembly;
 mod sweep;
+mod upto;
 mod weight;
 
 use std::cell::Cell;
@@ -65,7 +66,7 @@ use request::RequestPolicy;
 pub use request::{APP_REQUEST_WORK, APP_WORK_TARGET, EDIT_STOPGAP_WORK, RequestWork, with_request_allowance};
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "c1ff99d88777a3869fd5d4e17db4d6740db0555f";
+pub const CATALLAX_REVISION: &str = "76a49a03567a19b75a33865a3aa5cb9c78899204";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -1027,6 +1028,8 @@ impl CatallaxKernel {
                     | OpKind::Mirror
                     | OpKind::Shell
                     | OpKind::Offset
+                    | OpKind::Split
+                    | OpKind::ExtrudeTo
             )
         };
         if !goes_on && let Some(body) = approximates().max_by_key(|a| a.opened_solid()) {
@@ -1041,7 +1044,7 @@ impl CatallaxKernel {
         let mut history = BTreeMap::new();
         let mut parents = Vec::new();
         let from_file = |body: &&BodyId| state.bodies.get(body).is_some_and(Stored::came_from_file);
-        let restated = if way == Way::Within { inputs.iter().find(from_file) } else { None };
+        let restated = if way == Way::Within { inputs.iter().chain(context).find(from_file) } else { None };
         for body in context.iter().chain(inputs) {
             let stored = state.get(*body)?;
             steps.extend(stored.steps.clone());
@@ -3102,33 +3105,7 @@ impl Kernel for CatallaxKernel {
         direction: Option<Vec3>,
         limit: &ExtrudeLimit,
     ) -> KernelResult<OpResult> {
-        self.observe("extrude_to", || {
-            let state = self.state()?;
-            if state.get(profile)?.solid.is_some() {
-                return Err(KernelError::InvalidInput("extrude_to needs a profile".into()));
-            }
-            let solid = state.feature_solid(target)?;
-            let (target_step, profile_step) = (state.step(target)?, state.step(profile)?);
-            let exact = direction.map(|d| native::vector(d, "sweep direction")).transpose()?;
-            let native = match limit {
-                ExtrudeLimit::UpToNext => catallax_recipe::Operation::ExtrudeNext {
-                    target: target_step,
-                    profile: profile_step,
-                    direction: exact,
-                },
-                ExtrudeLimit::UpToFace { face } => catallax_recipe::Operation::ExtrudeTo {
-                    target: target_step,
-                    profile: profile_step,
-                    direction: exact,
-                    limit: solid.face_ref(*face, target)?,
-                },
-            };
-            let sweep = json!({"profile": state.get(profile)?.result, "direction": direction});
-            let base = state.get(target)?.result.clone();
-            let step = json!({"op":"native","base":base,"native":native,"sweep":sweep});
-            // The swept solid's history starts at the profile: the target is only read.
-            self.operation_reading(state, tag, OpKind::ExtrudeTo, &[profile], &[target], &[], step, Way::Recipe)
-        })
+        self.observe("extrude_to", || upto::extrude(self, tag, profile, target, direction, limit))
     }
 
     fn extrude_from(

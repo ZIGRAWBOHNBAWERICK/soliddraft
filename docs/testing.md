@@ -81,6 +81,14 @@ A test must not pin:
 
 A test goes when it repeats another, only holds an old number, or cannot fail. First plant the fault it was there for and see which remaining test catches it. Name both in the commit message. The only guard of something a user can see never goes.
 
+## The user's folders
+
+One function finds the folders of the person running SolidDraft: `user_folder` in `crates/soliddraft-document/src/user_folders.rs`. Settings, the recent list, recovery copies, the material library, the agents' key and the video encoder all go through it. Only the app and the CLI ask for the real folders, when they start.
+
+A test never gets them. Each thread has a temporary folder of its own, so tests that share a process share nothing, and `set_config_dir` and `settings::store::use_store` hold on the calling thread only. The programs `cargo test` builds have the `test-folders` feature and stay out too. A test that names the real folder, or saves into it, fails with the path.
+
+A script that drives a built program sets `SOLIDDRAFT_CONFIG_DIR` to a folder of its own. So does anyone who benchmarks or screenshots the app with settings; without it `--bench` and `--screenshot` use a temporary folder.
+
 ## One program per crate
 
 A crate's integration tests build as one program, `tests/suite.rs`, which has a line for every file. As a program each, the application's files took most of the build time in linking the same code again and again. To run one file:

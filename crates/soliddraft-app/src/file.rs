@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use soliddraft_document::DocKind;
+use soliddraft_document::user_folders::{Kind, user_folder};
 pub use soliddraft_model::file::{EXTENSION, Extras, FORMAT, LEGACY_EXTENSION};
 
 /// The extensions the Open dialog offers: parts, assemblies and drawings, current and old
@@ -267,40 +268,19 @@ pub fn with_extension(path: &Path) -> PathBuf {
     soliddraft_document::kind::saved_path(path, DocKind::Part)
 }
 
-static CONFIG_DIR: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
-
-/// Points the recent-files list and the settings file somewhere else, for tests and automation.
-pub fn set_config_dir(dir: Option<PathBuf>) {
-    *CONFIG_DIR.lock().unwrap() = dir;
-}
+/// Points the recent-files list and the settings file somewhere else for this thread, for
+/// tests and automation.
+pub use soliddraft_document::user_folders::set_config_dir;
 
 /// Where the recent-files list and the settings file live.
 pub(crate) fn config_dir() -> Option<PathBuf> {
-    config_dirs().map(|(current, _)| current)
-}
-
-fn config_dirs() -> Option<(PathBuf, Option<PathBuf>)> {
-    if let Some(d) = CONFIG_DIR.lock().unwrap().clone() {
-        return Some((d, None));
-    }
-    if let Some(d) = soliddraft_assistant::environment::var_os("SOLIDDRAFT_CONFIG_DIR") {
-        return Some((PathBuf::from(d), None));
-    }
-    #[cfg(target_os = "windows")]
-    let base = std::env::var_os("APPDATA").map(PathBuf::from);
-    #[cfg(target_os = "macos")]
-    let base = std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support"));
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-    base.map(|b| (b.join("soliddraft"), Some(b.join("draftwell"))))
+    user_folder(Kind::Config).map(|folder| folder.path)
 }
 
 /// Reads an old config file only when its SolidDraft counterpart is absent.
 pub(crate) fn config_read_file(relative: &str) -> Option<PathBuf> {
-    let (current, legacy) = config_dirs()?;
-    Some(config_read_path(current.join(relative), legacy.map(|d| d.join(relative))))
+    let folder = user_folder(Kind::Config)?;
+    Some(config_read_path(folder.path.join(relative), folder.old.map(|d| d.join(relative))))
 }
 
 fn config_read_path(current: PathBuf, legacy: Option<PathBuf>) -> PathBuf {

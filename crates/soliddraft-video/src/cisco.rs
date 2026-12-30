@@ -9,6 +9,8 @@
 use std::io::Read;
 use std::path::PathBuf;
 
+use soliddraft_document::user_folders::{Kind, user_folder};
+
 use crate::Status;
 
 /// What has to be shown where the user turns the encoder on and off.
@@ -45,12 +47,9 @@ pub struct Store {
 
 impl Default for Store {
     fn default() -> Store {
-        let data = std::env::var_os("XDG_DATA_HOME").map(PathBuf::from).filter(|p| p.is_absolute());
-        let data = data.unwrap_or_else(|| {
-            let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-            home.join(".local/share")
-        });
-        Store { folder: data.join("soliddraft/openh264") }
+        // With no home folder, the download lands beside the program's working folder.
+        let data = user_folder(Kind::Data).map(|folder| folder.path).unwrap_or_default();
+        Store { folder: data.join("openh264") }
     }
 }
 

@@ -911,6 +911,20 @@ pub(super) fn rendering_topology(
     )
 }
 
+/// The edges round a face, one for each time the boundary runs along it.
+fn coedges<'a>(
+    model: &'a catallax_topology::Model,
+    face: &'a catallax_topology::Face,
+) -> impl Iterator<Item = CatEdge> + 'a {
+    face.loops
+        .iter()
+        .flat_map(|l| match model.loop_(*l) {
+            catallax_topology::Loop::Coedges(uses) => uses.as_slice(),
+            _ => &[],
+        })
+        .map(|used| model.coedge(*used).edge)
+}
+
 struct TopologyMesh<'a> {
     positions: &'a [[f64; 3]],
     triangles: &'a [catallax_mesh::Triangle],
@@ -932,6 +946,7 @@ fn topology_view(
     let query = |name: &str, e: catallax_numbers::Refusal| query_error(name, e);
     let mut faces = Vec::new();
     let mut adjacency: BTreeMap<CatEdge, Vec<FaceId>> = BTreeMap::new();
+    let drawn: BTreeMap<CatEdge, &[usize]> = mesh.edges.iter().map(|(edge, vertices, _)| (*edge, *vertices)).collect();
     for (id, range) in &mesh.faces {
         let id = *id;
         let face = model.face(id);
@@ -959,27 +974,29 @@ fn topology_view(
         };
         let (centroid, bbox) = match measured {
             Some(measured) => measured,
-            None => {
-                if display_area <= 0.0 {
-                    return Err(KernelError::QueryFailed {
-                        query: "topology".into(),
-                        code: 0,
-                        message: "Catallax display face has no nondegenerate triangles".into(),
-                    });
-                }
+            None if display_area > 0.0 => {
                 let bbox = bounds(triangles.iter().flat_map(|t| t.vertices).map(|v| mesh.positions[v].into()), chord);
                 (display_center, bbox)
             }
+            // A face thinner than the drawing can tell has no triangles. It lies along its edges.
+            None => {
+                let edges = coedges(model, face).filter_map(|edge| drawn.get(&edge));
+                let rim: Vec<Vec3> = edges.flat_map(|edge| edge.iter()).map(|v| mesh.positions[*v].into()).collect();
+                if rim.is_empty() {
+                    return Err(KernelError::QueryFailed {
+                        query: "topology".into(),
+                        code: 0,
+                        message: "Catallax display face has no triangles and no edges".into(),
+                    });
+                }
+                let bbox = bounds(rim.iter().copied(), 0.0);
+                ((bbox.min + bbox.max) * 0.5, bounds(rim.into_iter(), chord))
+            }
         };
         let mut edges = Vec::new();
-        for l in &face.loops {
-            if let catallax_topology::Loop::Coedges(cs) = model.loop_(*l) {
-                for c in cs {
-                    let edge = model.coedge(*c).edge;
-                    edges.push(ids.edges[&edge]);
-                    adjacency.entry(edge).or_default().push(ids.faces[&id]);
-                }
-            }
+        for edge in coedges(model, face) {
+            edges.push(ids.edges[&edge]);
+            adjacency.entry(edge).or_default().push(ids.faces[&id]);
         }
         let surface = model.geom().surface(face.surface);
         let (on_plane, normal) = outward_plane(surface, face.sense, 0.0).map_err(|e| query("face_plane", e))?;

@@ -6,7 +6,7 @@
 #[path = "support/ui.rs"]
 mod ribbon;
 
-use egui::{Key, Rect, vec2};
+use egui::{Key, Modifiers, Rect, vec2};
 use egui_kittest::kittest::Queryable;
 use soliddraft_app::commands::{self, History};
 use soliddraft_app::document::Selection;
@@ -26,41 +26,52 @@ fn near(a: Rect, b: Rect) -> bool {
 
 #[test]
 fn a_refusal_shows_beside_the_tile_or_in_the_open_panel_and_on_the_bar() {
-    let case = ribbon::case("answers-in-place");
-    let mut app = ribbon::app(ribbon::plate());
     let said = "Select a planar face, a plane or a sketch first";
-    case.run(&mut app, |app| {
-        ribbon::switch_workspace(app, "view");
-        ribbon::click_button(app, "Normal to", ribbon::palette_region(app));
-        ribbon::until(app, "the refusal shows beside Normal to", |app| app.query_all_by_label(said).next().is_some());
-        let answer = app.get_by_label(said).rect();
-        let palette = egui::PanelState::load(&app.ctx, egui::Id::new("tool_palette")).unwrap().outer_rect;
-        let bar = ribbon::band(app);
-        assert!(!palette.intersects(answer), "the answer covers the tools: {answer:?} in {palette:?}");
-        assert!(!bar.intersects(answer), "the answer covers the bottom bar: {answer:?} in {bar:?}");
-        assert!(ribbon::window(app).contains_rect(answer));
-        let note = app.state().state.note.as_ref().expect("the status bar keeps a copy");
-        assert_eq!((note.text.as_str(), note.kind), (said, NoteKind::Refused));
-        let bar_text: Vec<String> = ribbon::painted_in(app, bar).into_iter().map(|p| p.text).collect();
-        assert!(
-            bar_text.iter().any(|line| line.contains("Select a planar face")),
-            "the status bar shows the refusal: {bar_text:?}"
-        );
-        app.run_steps(3);
-        assert!(app.query_all_by_label(said).next().is_some(), "the refusal stays until the next input");
-        case.frame(app, "answer-beside-tile");
+    for (width, height) in [(1440.0, 900.0), (960.0, 600.0)] {
+        let size = format!("{}x{}", width as u32, height as u32);
+        let case = ribbon::case(&format!("answers-in-place-{size}"));
+        let mut app = ribbon::app_at(ribbon::plate(), vec2(width, height), 1.0);
+        case.run(&mut app, |app| {
+            ribbon::switch_workspace(app, "view");
+            ribbon::click_button(app, "Normal to", ribbon::palette_region(app));
+            ribbon::until(app, "the refusal shows beside Normal to", |app| {
+                app.query_all_by_label(said).next().is_some()
+            });
+            let answer = app.get_by_label(said).rect();
+            let palette = egui::PanelState::load(&app.ctx, egui::Id::new("tool_palette")).unwrap().outer_rect;
+            let bar = ribbon::band(app);
+            assert!(!palette.intersects(answer), "{size}: the answer covers the tools: {answer:?} in {palette:?}");
+            assert!(!bar.intersects(answer), "{size}: the answer covers the bottom bar: {answer:?} in {bar:?}");
+            assert!(ribbon::window(app).contains_rect(answer), "{size}: the answer is off screen: {answer:?}");
+            let note = app.state().state.note.as_ref().expect("the status bar keeps a copy");
+            assert_eq!((note.text.as_str(), note.kind), (said, NoteKind::Refused));
+            let bar_text: Vec<String> = ribbon::painted_in(app, bar).into_iter().map(|p| p.text).collect();
+            assert!(
+                bar_text.iter().any(|line| line.contains("Select a planar face")),
+                "{size}: the status bar shows the refusal: {bar_text:?}"
+            );
+            app.run_steps(3);
+            assert!(app.query_all_by_label(said).next().is_some(), "{size}: the refusal stays until the next input");
+            case.frame(app, &format!("answer-beside-tile-{size}"));
 
-        ribbon::show_pane(app, Pane::Props);
-        app.run_steps(8);
-        app.key_press(Key::N);
-        ribbon::until(app, "the refusal shows in Props", |app| app.query_all_by_label(said).next().is_some());
-        let answer = app.get_by_label(said).rect();
-        let view = app.state().state.viewport.rect;
-        assert!(answer.center().x < view.left(), "the answer is inside the side panel: {answer:?} vs {view:?}");
-        app.run_steps(3);
-        assert!(app.query_all_by_label(said).next().is_some(), "the refusal stays in Props until the next input");
-        case.frame(app, "answer-in-panel");
-    });
+            ribbon::show_pane(app, Pane::Props);
+            app.run_steps(8);
+            app.key_press(Key::N);
+            ribbon::until(app, "the refusal shows in Props", |app| app.query_all_by_label(said).next().is_some());
+            let answer = app.get_by_label(said).rect();
+            let view = app.state().state.viewport.rect;
+            assert!(
+                answer.center().x < view.left(),
+                "{size}: the answer is inside the side panel: {answer:?} vs {view:?}"
+            );
+            app.run_steps(3);
+            assert!(
+                app.query_all_by_label(said).next().is_some(),
+                "{size}: the refusal stays in Props until the next input"
+            );
+            case.frame(app, &format!("answer-in-panel-{size}"));
+        });
+    }
 }
 
 #[test]
@@ -94,6 +105,23 @@ fn imports_take_their_file_name_keep_body_names_and_do_not_clash() {
     import::commit_in(&mut second, &preview).unwrap();
     assert_eq!(second.doc.name, "knob 2");
     assert_eq!(second.doc.file_name(), "knob 2");
+
+    for (width, height) in [(1440.0, 900.0), (960.0, 600.0)] {
+        let size = format!("{}x{}", width as u32, height as u32);
+        let case = ribbon::case(&format!("import-name-{size}"));
+        let opened = opened("knob.step", ImportFormat::Step, STEP);
+        let mut app = ribbon::app_at(opened.doc, vec2(width, height), 1.0);
+        case.run(&mut app, |app| {
+            app.run_steps(8);
+            let painted: Vec<String> = ribbon::painted(app).into_iter().map(|p| p.text).collect();
+            assert!(painted.iter().any(|text| text.contains("knob.dwprt")), "{size}: the tab names knob: {painted:?}");
+            assert!(
+                painted.iter().any(|text| text == "block"),
+                "{size}: the file's body name stays block: {painted:?}"
+            );
+            case.frame(app, &format!("import-name-{size}"));
+        });
+    }
 }
 
 #[test]
@@ -191,6 +219,22 @@ fn export_commands_say_export_in_the_search_and_in_the_ribbon() {
         let found = commands::search(query, &history);
         assert_eq!(found.first().map(|m| m.command.id), Some(id), "typing {query} lists {id} first");
         assert_eq!(found[0].command.label, format!("Export drawing as {query}"));
+    }
+    for (width, height) in [(1440.0, 900.0), (960.0, 600.0)] {
+        let size = format!("{}x{}", width as u32, height as u32);
+        let case = ribbon::case(&format!("export-search-{size}"));
+        let mut app = ribbon::app_at(ribbon::plate(), vec2(width, height), 1.0);
+        case.run(&mut app, |app| {
+            app.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::P);
+            app.run_steps(4);
+            app.event(egui::Event::Text("export drawing".to_owned()));
+            app.run_steps(6);
+            let painted: Vec<String> = ribbon::painted(app).into_iter().map(|p| p.text).collect();
+            for label in ["Export drawing as PDF", "Export drawing as DXF", "Export drawing as SVG"] {
+                assert!(painted.iter().any(|text| text == label), "{size}: search shows {label}: {painted:?}");
+            }
+            case.frame(app, &format!("export-search-{size}"));
+        });
     }
 }
 

@@ -577,34 +577,44 @@ fn an_assembly_command_brings_its_panel_into_view() {
 #[test]
 fn a_part_shown_after_another_has_its_own_shadow() {
     let case = ribbon::case("own-shadow");
-    let plate = ribbon::plate();
-    let version = plate.mesh_version;
     // A disc whose body is the second its kernel made.
-    let disc = || {
-        let mut doc = Document::new("Disc", kernel());
-        for profile in [ProfileKind::Rectangle { width: 9.0, height: 9.0 }, ProfileKind::Circle { diameter: 20.0 }] {
-            if doc.can_undo() {
-                doc.undo().unwrap();
-            }
-            let params = ExtrudeParams { profile, depth: 30.0, ..Default::default() };
-            doc.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
+    let mut disc = Document::new("Disc", kernel());
+    for profile in [ProfileKind::Rectangle { width: 9.0, height: 9.0 }, ProfileKind::Circle { diameter: 20.0 }] {
+        if disc.can_undo() {
+            disc.undo().unwrap();
         }
-        doc.mesh_version = version;
-        doc
-    };
-    assert_ne!(plate.display_body(), disc().display_body());
+        let params = ExtrudeParams { profile, depth: 30.0, ..Default::default() };
+        disc.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
+    }
     let picture = |app: &mut ribbon::App, name: &str| {
-        ribbon::run_command(app, "zoom_fit");
-        app.run_steps(20);
+        // A Mac shows and frames a new body from its GPU first, a hair larger than its mesh, and
+        // a closer view asks for a finer mesh. The second fit frames the mesh the view ends on.
+        for _ in 0..2 {
+            ribbon::run_command(app, "zoom_fit");
+            app.run_steps(60);
+            ribbon::until(app, "the mesh this view ends on", |app| {
+                let quality = app.state().state.doc.display_quality();
+                !quality.pending() && quality.shown() == Some(quality.wanted())
+            });
+        }
         case.frame(app, name);
-        app.render().unwrap()
+        let camera = &app.state().state.viewport.camera;
+        ((camera.target, camera.distance), app.render().unwrap())
     };
-    let mut alone = ribbon::app(disc());
-    let expected = picture(&mut alone, "alone");
-    let mut after = ribbon::app(plate);
+    let mut alone = ribbon::app(disc);
+    let (alone_view, expected) = picture(&mut alone, "alone");
+    let mut after = ribbon::app(ribbon::plate());
     picture(&mut after, "before");
-    after.state_mut().state.doc = disc();
-    let shown = picture(&mut after, "after");
+    // The same part with the same meshes, so that nothing but the window can differ.
+    let mut disc = std::mem::replace(&mut alone.state_mut().state.doc, ribbon::blank());
+    let plate = &after.state().state.doc;
+    assert_ne!(plate.display_body(), disc.display_body());
+    disc.mesh_version = plate.mesh_version;
+    let version = disc.mesh_version;
+    after.state_mut().state.doc = disc;
+    let (after_view, shown) = picture(&mut after, "after");
+    assert_eq!(after.state().state.doc.mesh_version, version, "the disc was meshed again");
+    assert_eq!(after_view, alone_view, "the two windows look at it from elsewhere");
     let view = after.state().state.viewport.rect.shrink(4.0);
     let off = |x: u32, y: u32| (0..3).any(|c| shown.get_pixel(x, y)[c].abs_diff(expected.get_pixel(x, y)[c]) > 8);
     let wrong = (view.top() as u32..view.bottom() as u32)

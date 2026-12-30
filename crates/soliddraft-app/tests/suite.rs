@@ -316,6 +316,8 @@ mod section_scale;
 mod section_view;
 #[path = "settings_storage.rs"]
 mod settings_storage;
+#[path = "several_documents.rs"]
+mod several_documents;
 #[path = "sheet_drawing.rs"]
 mod sheet_drawing;
 #[path = "sheet_ink.rs"]

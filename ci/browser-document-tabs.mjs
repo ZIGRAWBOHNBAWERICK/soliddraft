@@ -12,9 +12,9 @@
 // Part1 gets a body and waits in its tab behind a new part. Closing it asks; Cancel keeps
 // it, and Save downloads Part1.dwprt and closes it. Part2 gets a body, waits behind
 // Part3, and Discard closes it without a download. A drawing of Part3 is saved from the
-// top bar: the download is the drawing, not the part. Export preferences, with private
-// folders and assistant settings stored beside the shortcut menu, downloads the shortcut
-// menu alone.
+// top bar: the download is the drawing, not the part. Two assemblies then open beside it.
+// Export preferences, with private folders and assistant settings stored beside the shortcut
+// menu, downloads the shortcut menu alone.
 //
 // Run Chrome on WebGL: a headless screenshot cannot read a WebGPU canvas. Extrude's
 // Rectangle button is at a fixed point of a 1400 x 813 page; tests/documents_start.rs
@@ -241,6 +241,15 @@ async function main() {
   const names = started.slice(before).map(d => d.name);
   check(names.length > 0, 'the top bar Save downloaded nothing');
   check(names.every(name => name.endsWith('.dwdrw')), `the top bar Save of a drawing downloaded ${names}`);
+
+  // Two assemblies each take a tab, and neither closes the drawing.
+  for (const name of ['Assembly1.dwasm', 'Assembly2.dwasm']) {
+    await v.press('New tab');
+    await v.press('New assembly (.dwasm)');
+    check(await v.drawn(`Tab ${name}`), `${name} has no tab`);
+  }
+  await v.shot('5-two-assemblies');
+  for (const name of ['Assembly1.dwasm', names[0]]) check(await v.drawn(`Tab ${name}`), `${name} was closed`);
 }
 
 // A step that hangs says where it was instead of waiting for the job to time out.

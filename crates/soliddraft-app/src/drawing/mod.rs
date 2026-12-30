@@ -32,7 +32,6 @@ use crate::behind::{Again, Asked, Over, Shown};
 use crate::command_line::{Status, StatusNote};
 use crate::document::Document;
 use crate::state::{AppState, NoteKind};
-use egui_dock::DockState;
 use soliddraft_document::DocumentId;
 use soliddraft_drawing::{
     AccuracyCounts, Anchor, Annotation, AnnotationId, AnnotationKind, AnnotationState, Command, ContentHash, DatumRef,
@@ -737,6 +736,10 @@ pub struct DrawingSession {
     /// after the drawing opened (opened from its file) is first contact: the drawing
     /// keeps its pinned views and offers a Rebuild instead of updating by itself.
     pub part_seen: Option<DocumentId>,
+    /// The revision of the drawn assembly this was last seen beside, while that is open.
+    pub(crate) beside: Option<soliddraft_document::ContentHash>,
+    /// The drawn assembly changed since.
+    pub(crate) redraw: bool,
     /// How long the views of a drawing of an assembly took to work out last.
     pub(crate) redraw_took: Option<std::time::Duration>,
     /// The saved drawing compared against an earlier revision of its part, with the
@@ -780,6 +783,8 @@ impl DrawingSession {
             sheet_rename: None,
             link: None,
             part_seen: None,
+            beside: None,
+            redraw: false,
             redraw_took: None,
             review: None,
         }
@@ -918,7 +923,7 @@ impl DrawingSession {
     }
 }
 
-/// The drawing side of the application state.
+/// The drawing in hand, with what the window keeps of it.
 #[derive(Default)]
 pub struct DrawingState {
     /// A per-document choice; the Edit Suite tree starts open.
@@ -930,32 +935,13 @@ pub struct DrawingState {
     /// True while the drawing tab is the active document: the ribbon, tree, property
     /// panel and status bar show the drawing.
     pub active: bool,
-    /// A drawing waiting for the open one, which has unsaved changes and is being asked about.
-    pub(crate) waiting: Option<Arrival>,
 }
 
-/// What puts a drawing that was opened or made in the open drawing's place.
-pub(crate) type Arrival = Box<dyn FnOnce(&mut AppState)>;
-
-/// Runs `arrive`, which replaces the open drawing. One with unsaved changes is asked about first,
-/// and `arrive` waits for the answer. Every way the window gets a drawing comes through here.
-pub(crate) fn take_place(state: &mut AppState, arrive: impl FnOnce(&mut AppState) + 'static) {
-    state.drawing.waiting = Some(Box::new(arrive));
-    admit(state);
-}
-
-/// Lets the waiting drawing in once nothing unsaved stands in its way. While a question is up,
-/// that one or another, it keeps waiting.
-fn admit(state: &mut AppState) {
-    use crate::top_bar::{After, CloseTarget, ask_before_closing};
-    if state.drawing.waiting.is_none()
-        || state.closing.is_some()
-        || ask_before_closing(state, CloseTarget::Drawing, After::Open)
-    {
-        return;
-    }
-    if let Some(arrive) = state.drawing.waiting.take() {
-        arrive(state);
+impl DrawingState {
+    /// Takes over from `last` what belongs to the window and to no drawing.
+    pub(crate) fn take_window(&mut self, last: &mut DrawingState) {
+        self.active = std::mem::take(&mut last.active);
+        self.new = last.new.take();
     }
 }
 
@@ -1205,43 +1191,11 @@ pub(crate) fn create_drawing_for_part(part_doc: &Document, new: &NewDrawing) -> 
     Ok(session)
 }
 
-/// Opens the drawing tab beside the part and makes it the active document.
-pub(crate) fn show_drawing_tab(dock: &mut DockState<Tab>) {
-    if let Some(path) = dock.find_tab(&Tab::Drawing) {
-        let _ = dock.set_active_tab(path);
-        dock.set_focused_node_and_surface(egui_dock::NodePath { surface: path.surface, node: path.node });
-        return;
-    }
-    if let Some(path) = dock.find_tab(&Tab::Viewport) {
-        dock.set_focused_node_and_surface(egui_dock::NodePath { surface: path.surface, node: path.node });
-    }
-    dock.push_to_focused_leaf(Tab::Drawing);
-}
-
-pub(crate) fn show_part_tab(dock: &mut DockState<Tab>) {
-    if let Some(path) = dock.find_tab(&Tab::Viewport) {
-        let _ = dock.set_active_tab(path);
-        dock.set_focused_node_and_surface(egui_dock::NodePath { surface: path.surface, node: path.node });
-    }
-}
-
-/// Runs once per frame before the panels: tracks which document is active, keeps the
-/// model reference resolved, and when the part changed, re-resolves the drawing
-/// (automatic update) or marks it stale. A part that becomes the model after the
+/// Runs once per frame before the panels: keeps the model reference resolved, and when the part
+/// changed, re-resolves the drawing (automatic update) or marks it stale. A part that becomes the model after the
 /// drawing opened, such as the part loaded from the drawing's reference, is first
 /// contact: the drawing keeps its pinned views and offers a Rebuild.
-pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>) {
-    admit(state);
-    if let Some((_, tab)) = dock.find_active_focused() {
-        match tab {
-            Tab::Viewport => state.drawing.active = false,
-            Tab::Drawing => state.drawing.active = true,
-            _ => {}
-        }
-    }
-    if dock.find_tab(&Tab::Drawing).is_none() && state.drawing.session.is_some() && state.drawing.active {
-        state.drawing.active = false;
-    }
+pub fn frame(state: &mut AppState) {
     follow_part(state);
 }
 
@@ -1371,7 +1325,7 @@ pub(crate) fn part_is_model(state: &AppState) -> bool {
 /// The "newer version available" marker and the missing-reference repair read this.
 pub fn resolve_model(state: &AppState) -> Option<soliddraft_document::Resolution> {
     let session = state.drawing.session.as_ref()?;
-    let assembly = state.assembly.session.as_ref().map(|a| a.doc.as_open());
+    let assembly = reference::drawn_assembly(state).map(|a| a.doc.as_open());
     let resolver = soliddraft_document::Resolver::new(session.doc.path.as_deref())
         .with_open(state.open_parts().into_iter().map(|part| part.document).chain(assembly))
         .with_search_folders(crate::settings::file_locations().search_folders());
@@ -1427,6 +1381,7 @@ pub(crate) fn rebuild(state: &mut AppState, asked: Asked) -> Result<bool, String
 /// Rebuild for a drawing of an assembly: brings it to the open assembly, or opens the
 /// drawing's assembly first and goes on once it shows.
 fn rebuild_assembly(state: &mut AppState, asked: Asked) -> Result<bool, String> {
+    crate::tabs::take_model(state);
     let wanted = state.drawing.session.as_ref().and_then(|s| s.doc.drawing.model.id);
     let open = state.assembly.session.as_ref().map(|a| a.doc.id());
     if open.is_none() || open != wanted {
@@ -1434,7 +1389,7 @@ fn rebuild_assembly(state: &mut AppState, asked: Asked) -> Result<bool, String> 
         if let Some(s) = state.drawing.session.as_mut() {
             s.say(format!("Opening {}", path.display()));
         }
-        state.push(crate::state::AppAction::Assembly(crate::assembly::AssemblyAction::Open(path)));
+        state.push(crate::state::AppAction::Assembly(crate::assembly::AssemblyAction::OpenModel(path)));
         crate::behind::wait_for_assembly(state, asked);
         return Ok(false);
     }
@@ -1494,25 +1449,22 @@ fn open_file(state: &mut AppState, path: PathBuf) {
     };
     crate::file::remember(&path);
     state.recent = crate::file::recent();
-    take_place(state, move |state| show_opened(state, doc, "Opened"));
+    show_opened(state, doc, "Opened");
 }
 
 /// Shows a drawing restored from a recovery copy, as an opened one is shown.
 pub fn restore(state: &mut AppState, doc: DrawingDoc) {
-    take_place(state, move |state| show_opened(state, doc, "Restored"));
+    show_opened(state, doc, "Restored");
 }
 
 /// Shows a drawing read from the bytes of the file `name`, which the page has no path for.
 pub(crate) fn open_read(state: &mut AppState, doc: DrawingDoc, name: String) {
-    take_place(state, move |state| {
-        show_opened(state, doc, "Opened");
-        state.note(format!("Opened {name}"), NoteKind::Ok);
-    });
+    show_opened(state, doc, "Opened");
+    state.note(format!("Opened {name}"), NoteKind::Ok);
 }
 
 fn show_opened(state: &mut AppState, doc: DrawingDoc, verb: &str) {
     let said = put_opened(state, doc);
-    state.tool_document = Some(Tab::Drawing);
     state.note(format!("{verb} {said}"), NoteKind::Ok);
     let Some(session) = state.drawing.session.as_ref() else { return };
     let part_open = session.model_is(state.doc.model().id());
@@ -1523,19 +1475,15 @@ fn show_opened(state: &mut AppState, doc: DrawingDoc, verb: &str) {
     }
 }
 
-/// Makes an opened drawing the session's drawing and the active document, and
-/// resolves its part. Returns the drawing's title, view count and how it stands
-/// against its part.
+/// Shows an opened drawing in a tab of its own and resolves its part. Returns the drawing's title,
+/// view count and how it stands against its part.
 pub(crate) fn put_opened(state: &mut AppState, doc: DrawingDoc) -> String {
     let mut session = DrawingSession::new(doc);
     // Let the frame hook see the open part as first contact.
     session.seen_version = u64::MAX;
     let views = session.doc.drawing.sheets.iter().flat_map(|s| &s.views).filter(|v| v.is_printed()).count();
     let title = session.title();
-    state.drawing.tree_hidden = false;
-    state.drawing.session = Some(session);
-    state.drawing.repair = None;
-    state.drawing.active = true;
+    crate::tabs::arrive_drawing(state, session);
     reference::refresh(state);
     let opened = state.drawing.session.as_ref().expect("drawing just opened");
     let words = match (opened.link_state(), opened.doc.rebuild_guidance()) {
@@ -1663,11 +1611,14 @@ fn open_model(state: &mut AppState) {
     // tab in front holds it already.
     let part = state.drawing.session.as_ref().filter(|s| s.doc.drawing.model.kind != DocKind::Assembly);
     let wanted = part.and_then(|s| s.doc.drawing.model.id).filter(|id| *id != state.doc.model().id());
-    if let Some(open) = state.parked.iter().find(|open| Some(open.document.id) == wanted) {
-        return state.push(AppAction::BringPartForward(open.instance));
+    let open = state.tabs.open_parts().find(|open| Some(open.document.id) == wanted).map(|open| open.instance);
+    if let Some(open) = open {
+        return state.push(AppAction::BringPartForward(open));
     }
     match model_to_open(state) {
-        Ok(Some(file)) if DocKind::of_path(&file) == Some(DocKind::Assembly) => state.push(AppAction::Open(Some(file))),
+        Ok(Some(file)) if DocKind::of_path(&file) == Some(DocKind::Assembly) => {
+            state.push(AppAction::Assembly(crate::assembly::AssemblyAction::OpenModel(file)));
+        }
         // The part takes its own tab, so nothing open stands in its way.
         Ok(Some(file)) => state.push(AppAction::LoadModel(file)),
         Ok(None) => {}
@@ -1680,23 +1631,16 @@ fn open_model(state: &mut AppState) {
 }
 
 /// The drawing's model file to open: `None` when it is the open part or assembly or was
-/// not found, and an error when the assembly it would replace has unsaved changes.
+/// not found.
 pub(crate) fn model_to_open(state: &AppState) -> Result<Option<PathBuf>, String> {
     let Some(session) = state.drawing.session.as_ref() else { return Ok(None) };
     let Some(file) = session.model_file() else { return Ok(None) };
     if session.model_is(state.doc.model().id()) {
         return Ok(None);
     }
-    // An assembly opens in its own tab, in place of the open assembly: the open part does
-    // not matter, but unsaved edits to the open assembly hold it back.
-    if session.doc.drawing.model.kind == DocKind::Assembly {
-        let Some(open) = state.assembly.session.as_ref() else { return Ok(Some(file)) };
-        if Some(open.doc.id()) == session.doc.drawing.model.id {
-            return Ok(None);
-        }
-        if open.doc.is_dirty() {
-            return Err(format!("{} has unsaved changes; the drawing's assembly was not opened", open.doc.name()));
-        }
+    let model = session.doc.drawing.model.id;
+    if model.is_some() && crate::tabs::assemblies(state).any(|open| Some(open.doc.id()) == model) {
+        return Ok(None);
     }
     Ok(Some(file))
 }
@@ -1737,7 +1681,7 @@ pub(crate) fn repoint_model(state: &mut AppState, path: &Path, replace: bool) ->
 }
 
 /// Applies one drawing action. Called from the app's action loop.
-pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Context, action: DrawingAction) {
+pub fn apply(state: &mut AppState, ctx: &egui::Context, action: DrawingAction) {
     let _ = ctx;
     match action {
         DrawingAction::MakeDrawing => {
@@ -1755,20 +1699,16 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
         DrawingAction::CreateDrawing => {
             let Some(new) = state.drawing.new.clone() else { return };
             match create_drawing(state, &new) {
-                // The form stays until the drawing is in, so Cancel at the question keeps it.
-                Ok(session) => take_place(state, move |state| {
+                Ok(session) => {
                     state.options_details = false;
                     let n = session.doc.drawing.sheets[0].views.iter().filter(|v| v.is_printed()).count();
-                    state.drawing.tree_hidden = false;
-                    state.drawing.session = Some(session);
+                    crate::tabs::arrive_drawing(state, session);
                     state.drawing.new = None;
-                    state.drawing.active = true;
-                    state.tool_document = Some(Tab::Drawing);
                     state.note(
                         format!("Drawing created · {n} view{} on {}", if n == 1 { "" } else { "s" }, new.template),
                         NoteKind::Ok,
                     );
-                }),
+                }
                 Err(e) => {
                     if let Some(n) = state.drawing.new.as_mut() {
                         n.error = Some(e.clone());
@@ -1778,25 +1718,18 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
             }
         }
         DrawingAction::CloseDrawing => {
-            state.drawing.session = None;
-            state.drawing.active = false;
-            if let Some(path) = dock.find_tab(&Tab::Drawing) {
-                dock.remove_tab(path);
+            if let Some(s) = state.drawing.session.as_ref() {
+                state.push(crate::state::AppAction::CloseTab(s.instance));
             }
-            show_part_tab(dock);
         }
-        DrawingAction::ShowPart => {
-            show_part_tab(dock);
-            state.drawing.active = false;
-        }
+        DrawingAction::ShowPart => crate::tabs::set_front(state, Tab::Viewport),
         DrawingAction::TogglePanel(_) => {
             let shown = state.tree_shown();
             state.show_tree(!shown);
         }
         DrawingAction::ShowDrawing => {
             if state.drawing.session.is_some() {
-                show_drawing_tab(dock);
-                state.drawing.active = true;
+                crate::tabs::set_front(state, Tab::Drawing);
             }
         }
         DrawingAction::Command(cmd) => {

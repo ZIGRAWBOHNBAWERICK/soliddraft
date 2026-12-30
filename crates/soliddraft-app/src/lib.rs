@@ -110,6 +110,7 @@ pub mod state;
 mod step_assembly;
 pub mod subassembly;
 pub mod sweep_panel;
+pub mod tabs;
 pub mod theme;
 pub mod timeline;
 pub mod to_solid;

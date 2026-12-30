@@ -1648,9 +1648,9 @@ exits with status 1 and writes nothing to the assembly file.
 
 ## In the app
 
-The app opens one assembly at a time, in a tab beside the part
-(`crates/soliddraft-app/src/assembly.rs`). While that tab is active the ribbon, the tree,
-the property panel and the status bar are the assembly's. The browser app works the same
+Every open assembly has a tab of its own beside the parts and drawings
+(`crates/soliddraft-app/src/tabs.rs` and `assembly.rs`). While its tab is in front the ribbon, the
+tree, the property panel and the status bar are that assembly's. The browser app works the same
 way with files handed to the page in place of a folder; see [web.md](web.md).
 
 - **File > New assembly** starts an empty assembly. **File > Make assembly from part**

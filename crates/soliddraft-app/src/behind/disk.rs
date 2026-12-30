@@ -169,7 +169,7 @@ mod watch {
             return ctx.request_repaint_after(next - now);
         }
         let parts: Vec<PathBuf> = std::iter::once(&state.doc.path)
-            .chain(state.parked.iter().map(|part| &part.document.path))
+            .chain(state.tabs.open_parts().map(|part| &part.document.path))
             .flatten()
             .cloned()
             .collect();

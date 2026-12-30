@@ -39,6 +39,13 @@ pub struct ToSolid {
     pub(crate) answer: Option<ToolOutput>,
 }
 
+impl ToSolid {
+    /// Whether a conversion is under way.
+    pub(crate) fn runs(&self) -> bool {
+        self.job.is_some()
+    }
+}
+
 /// Who of the assistant asked for a conversion, when it did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct AskedBy {
@@ -764,10 +771,13 @@ mod tests {
         assert_eq!((now.doc.revision(), now.doc.undo_depth()), (revision, 0));
 
         let (_send, interrupt) = hold(app.state_mut());
+        let converted = app.state().assembly.session.as_ref().unwrap().instance;
         let input = serde_json::json!({ "path": scene, "out": dir.join("other.dwasm") });
         crate::scene_import::run(app.state_mut(), &input).unwrap();
         app.run_steps(2);
-        assert!(interrupt.stopped() && app.state().assembly.solids.job.is_none());
+        assert!(!interrupt.stopped() && app.state().assembly.solids.job.is_none(), "it goes on in its own tab");
+        crate::tabs::close(app.state_mut(), converted);
+        assert!(interrupt.stopped());
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

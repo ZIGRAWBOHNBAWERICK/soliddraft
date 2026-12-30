@@ -11,7 +11,6 @@ use egui_kittest::kittest::{By, NodeT, Queryable};
 use glam::Vec3;
 use serde_json::{Value, json};
 use soliddraft_app::ai::Ai;
-use soliddraft_app::app::Tab;
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::assembly::{self, AssemblyAction, AssemblySession};
 use soliddraft_app::commands::{KeyChord, ShortcutPreset, Shortcuts};
@@ -1864,13 +1863,12 @@ fn a_face_mate_turns_the_part_the_near_way_until_it_is_flipped() {
     let all = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, 1.0], [0.0, 0.0, -1.0]];
     let others = all.map(|n| (n, named(&post_doc, n)));
     put_together(&mut state, &dir);
-    let mut dock = egui_dock::DockState::new(vec![Tab::Assembly]);
     let ctx = egui::Context::default();
     // Frames until the parts are at rest.
-    let mut rest = |state: &mut AppState| {
+    let rest = |state: &mut AppState| {
         let started = Instant::now();
         loop {
-            assembly::frame(state, &mut dock, &ctx);
+            assembly::frame(state, &ctx);
             let doc = &session(state).doc;
             if !doc.is_loading() && !doc.reach_pending() {
                 return;

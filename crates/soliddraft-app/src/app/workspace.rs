@@ -7,13 +7,12 @@ use crate::state::{AppAction, AppState, NoteKind};
 use crate::theme;
 use crate::viewport::look::Preset;
 use crate::viewport::render::{DisplayMode, ViewportRenderer};
-use egui_dock::DockState;
 use std::path::PathBuf;
 use std::time::Duration;
 use web_time::Instant;
 
 use super::dispatch::selection_of;
-use super::presentation::docks::{Panels, Tab, center_dock, show_dock};
+use super::presentation::docks::{Tab, show_front};
 
 /// Options for automated runs (benchmarks and screenshots).
 #[derive(Clone, Debug, Default)]
@@ -43,10 +42,6 @@ struct Bench {
 
 pub struct SolidDraftApp {
     pub state: AppState,
-    /// The middle dock: the part and the drawing.
-    pub(super) dock: DockState<Tab>,
-    /// Additional open part tabs parked beside the active part.
-    pub open_parts: crate::top_bar::OpenParts,
     /// A part that was read while an open form held work, with its file's bytes when known. It
     /// waits for the answer about the form.
     waiting: Option<(Document, Option<Vec<u8>>)>,
@@ -143,15 +138,6 @@ impl Drop for Opening {
 struct WebThumbnail;
 
 impl SolidDraftApp {
-    fn focus_tool_document(&mut self) {
-        match self.state.tool_document.take() {
-            Some(Tab::Drawing) => crate::drawing::show_drawing_tab(&mut self.dock),
-            Some(Tab::Assembly) => crate::assembly::show_tab(&mut self.dock),
-            Some(Tab::Viewport) => crate::drawing::show_part_tab(&mut self.dock),
-            _ => {}
-        }
-    }
-
     pub fn new(cc: &eframe::CreationContext<'_>, doc: Document, automation: Automation) -> Self {
         crate::settings::capture_install_kind();
         let mut appearance = crate::settings::theme_preferences();
@@ -182,8 +168,9 @@ impl SolidDraftApp {
         log::debug!("renderer installed");
         #[cfg(target_arch = "wasm32")]
         crate::web::set_context(&cc.egui_ctx);
-        let open_parts = crate::top_bar::OpenParts::starting_with(&doc);
+        let tabs = crate::tabs::Tabs::starting_with(&doc);
         let mut state = AppState::new(doc);
+        state.tabs = tabs;
         state.appearance = std::sync::Arc::new(appearance);
         state.saved_appearance = state.appearance.clone();
         state.viewport.appearance = state.appearance.clone();
@@ -239,8 +226,6 @@ impl SolidDraftApp {
             saved_commands: state.commands.clone(),
             saved_create_pins: state.create_pins.clone(),
             state,
-            dock: center_dock(),
-            open_parts,
             waiting: None,
             automation,
             frame: 0,
@@ -366,6 +351,14 @@ impl SolidDraftApp {
     pub(super) fn open_bytes(&mut self, name: &str, bytes: &[u8]) {
         use soliddraft_document::DocKind;
         self.state.assembly.choice = None;
+        // One that is open already is gone to, as it stands.
+        let file = soliddraft_document::identify(std::io::Cursor::new(bytes));
+        if file.is_ok_and(|file| crate::tabs::show_document(&mut self.state, file.id, &file.revision)) {
+            if std::mem::take(&mut self.state.drawing_after_open) {
+                self.state.push(AppAction::Drawing(crate::drawing::DrawingAction::MakeDrawing));
+            }
+            return;
+        }
         match DocKind::of_path(std::path::Path::new(name)) {
             Some(DocKind::Drawing) => match crate::drawing::document::DrawingDoc::from_bytes(bytes) {
                 Ok(mut doc) => {
@@ -570,26 +563,13 @@ impl SolidDraftApp {
         }
     }
 
-    /// Opens the document in a recovery copy: a part in a tab of its own, an assembly or a drawing
-    /// in place of the open one.
+    /// Opens the document in a recovery copy, in a tab of its own.
     pub(super) fn restore(&mut self, file: &std::path::Path) {
         use soliddraft_document::DocKind;
         enum Opened {
             Part(Box<Document>),
             Assembly(Box<crate::assembly::AssemblySession>),
             Drawing(Box<crate::drawing::document::DrawingDoc>),
-        }
-        use crate::top_bar::{After, CloseTarget, ask_before_closing};
-        // One assembly and one drawing are open at a time. Restoring takes the copy off the
-        // offered list, so an unsaved one it would replace is asked about before that.
-        let replaced = match self.state.recovery.as_ref().and_then(|recovery| recovery.offered_kind(file)) {
-            Some(DocKind::Assembly) => Some(CloseTarget::Assembly),
-            Some(DocKind::Drawing) => Some(CloseTarget::Drawing),
-            _ => None,
-        };
-        let again = After::Run(Box::new(AppAction::RestoreRecovery(file.to_owned())));
-        if replaced.is_some_and(|target| ask_before_closing(&mut self.state, target, again)) {
-            return;
         }
         let Some(mut recovery) = self.state.recovery.take() else { return };
         let restored = recovery.restore(file, |record, bytes| match record.kind {
@@ -611,7 +591,7 @@ impl SolidDraftApp {
                 if let Some(recovery) = self.state.recovery.as_mut() {
                     recovery.restored_assembly(&session.doc);
                 }
-                crate::assembly::show(&mut self.state, &mut self.dock, *session);
+                crate::assembly::show(&mut self.state, *session);
                 crate::assembly::refresh(&mut self.state);
                 self.state.assembly.look_for_missing = record.path.is_some();
                 return self.state.note(format!("Restored {} · not saved yet", record.name), NoteKind::Ok);
@@ -647,9 +627,7 @@ impl SolidDraftApp {
     /// Brings the part workspace to the front from a drawing or an assembly, as a part tab's
     /// click does.
     pub(super) fn show_part_workspace(&mut self) {
-        crate::drawing::show_part_tab(&mut self.dock);
-        self.state.drawing.active = false;
-        self.state.assembly.active = false;
+        crate::tabs::set_front(&mut self.state, Tab::Viewport);
     }
 
     /// Reads the part file at `path` and puts it in front of the part tabs.
@@ -692,7 +670,7 @@ impl SolidDraftApp {
                 self.state.chat.preview = None;
                 let n = doc.features.len();
                 self.state.scan = Default::default();
-                self.open_parts.arrive(&mut self.state, doc);
+                crate::tabs::arrive(&mut self.state, doc);
                 match saved {
                     Some(saved) => self.state.remember_opened_revision(saved),
                     None => self.state.remember_revision(),
@@ -1018,7 +996,7 @@ impl SolidDraftApp {
             .exact_size(theme::MENU_HEIGHT)
             .frame(chrome_frame)
             .show_separator_line(false)
-            .show(root, |ui| crate::top_bar::show(ui, &mut self.state, &mut self.dock, &mut self.open_parts));
+            .show(root, |ui| crate::top_bar::show(ui, &mut self.state));
         self.leave_start_page();
         let start = self.state.start.is_some();
         let status = self.status();
@@ -1047,8 +1025,7 @@ impl SolidDraftApp {
             if start {
                 crate::start_page::show(ui, &mut self.state);
             } else {
-                let mut panels = Panels { state: &mut self.state };
-                show_dock(ui, &mut self.dock, egui::Id::new("center_dock"), &mut panels);
+                show_front(ui, &mut self.state);
             }
         });
         if !start {
@@ -1075,13 +1052,13 @@ impl SolidDraftApp {
         // visit, but the last changes of a form or of an assembly may not be in one.
         #[cfg(target_arch = "wasm32")]
         crate::web::ask_before_leaving(
-            self.state.form_holds_work() || self.state.assembly.session.as_ref().is_some_and(|s| s.doc.is_unsaved()),
+            self.state.form_holds_work() || crate::tabs::assemblies(&self.state).any(|s| s.doc.is_unsaved()),
         );
         // A run that closes the window itself has nobody to ask.
         let attended = self.automation.screenshot.is_none() && !self.automation.bench;
         if attended
             && ctx.input(|i| i.viewport().close_requested())
-            && crate::top_bar::ask_before_quitting(&mut self.state, &self.open_parts)
+            && crate::top_bar::ask_before_quitting(&mut self.state)
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             return;
@@ -1114,17 +1091,23 @@ impl SolidDraftApp {
         {
             form.count_change();
         }
-        let Some(recovery) = self.state.recovery.as_mut() else { return };
+        let Some(mut recovery) = self.state.recovery.take() else { return };
         let backend = self.state.doc.kernel().backend();
         let kernel = format!("{} {}", backend.name, backend.version);
-        let assembly =
-            Some(crate::recovery::OpenAssembly { assembly: &self.state.assembly, revisions: &self.state.revisions });
-        let drawing = self.state.drawing.session.as_ref().map(|s| &s.doc);
+        let window = &self.state.assembly;
+        let revisions = &self.state.revisions;
+        let assemblies = crate::tabs::assemblies(&self.state).map(|session| crate::recovery::OpenAssembly {
+            session,
+            window,
+            revisions,
+        });
+        let drawings = crate::tabs::drawings(&self.state).map(|s| &s.doc);
         let form = self.state.editor.as_ref().filter(|form| form.holds_work());
-        let waiting = self.open_parts.before.iter().chain(&self.open_parts.after).map(|part| (&part.doc, None));
+        let waiting = self.state.tabs.parts().map(|part| (&part.doc, None));
         let parts: Vec<_> = std::iter::once((&self.state.doc, form)).chain(waiting).collect();
-        let wait = recovery.tick(&parts, assembly, drawing, &kernel, Instant::now());
+        let wait = recovery.tick(&parts, assemblies, drawings, &kernel, Instant::now());
         let failures = std::mem::take(&mut recovery.failures);
+        self.state.recovery = Some(recovery);
         if let Some(wait) = wait {
             ctx.request_repaint_after(wait);
         }
@@ -1162,15 +1145,14 @@ impl eframe::App for SolidDraftApp {
         self.state.doc.set_repaint(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.state.doc.set_curved_surfaces(self.state.graphics.curved_surfaces);
-        self.focus_tool_document();
         let dt = ctx.input(|i| i.unstable_dt) * 1000.0;
         self.state.frame_ms = if self.state.frame_ms == 0.0 { dt } else { self.state.frame_ms * 0.9 + dt * 0.1 };
         self.state.viewport.overlay_input(ctx);
         self.shortcuts(ctx);
-        crate::drawing::frame(&mut self.state, &mut self.dock);
+        crate::drawing::frame(&mut self.state);
         crate::picks::follow(&mut self.state);
-        crate::assembly::frame(&mut self.state, &mut self.dock, ctx);
-        crate::behind::frame(&mut self.state, &mut self.dock, ctx);
+        crate::assembly::frame(&mut self.state, ctx);
+        crate::behind::frame(&mut self.state, ctx);
         let graphics = self.state.graphics;
         let tier = self.state.graphics_device.tier;
         let frame_ms = self.state.frame_ms;
@@ -1220,7 +1202,6 @@ impl eframe::App for SolidDraftApp {
         }
         #[cfg(not(target_arch = "wasm32"))]
         self.state.service_live_link();
-        self.focus_tool_document();
         // In the browser an opened file arrives as an upload, frames after the request.
         if let Some(uploaded) = crate::platform::take_upload() {
             match uploaded.purpose {

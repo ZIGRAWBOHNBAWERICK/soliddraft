@@ -73,7 +73,7 @@ fn drawn(s: &mut Session, name: &str) -> Value {
 }
 
 #[test]
-fn opening_a_drawing_never_discards_unsaved_edits_to_another_assembly() {
+fn opening_a_drawing_opens_its_assembly_beside_one_with_unsaved_edits() {
     let mut s = Session::new("unsaved");
     drawn(&mut s, "a");
     let a = s.assembly().id();
@@ -88,20 +88,14 @@ fn opening_a_drawing_never_discards_unsaved_edits_to_another_assembly() {
     assert_ne!(a, b);
     assert!(s.assembly().is_dirty());
 
-    // Opening A's drawing does not open A over B's edit, and says why.
-    let refused = s.try_call("open", json!({ "path": s.path("a.dwdrw") })).unwrap_err();
-    assert!(refused.contains("unsaved"), "{refused}");
-    assert_eq!(s.assembly().id(), b, "B stays open");
-    assert!(s.assembly().is_dirty(), "with its edit");
-    assert!(s.assembly().assembly().values.id_of("gap").is_some());
-    // Rebuild, which opens the drawing's assembly first, holds back the same way.
-    let refused = s.try_call("drawing_rebuild", json!({})).unwrap_err();
-    assert!(refused.contains("unsaved"), "{refused}");
+    // A's drawing brings A with it, and B keeps its edit in its own tab.
+    s.call("open", json!({ "path": s.path("a.dwdrw") }));
+    assert_eq!(s.assembly().id(), a);
+    s.call("show_document", json!({ "name": "b.dwasm" }));
     assert_eq!(s.assembly().id(), b);
-    assert!(s.assembly().is_dirty());
+    assert!(s.assembly().is_dirty() && s.assembly().assembly().values.id_of("gap").is_some());
 
-    // Once B is saved, Rebuild opens A and brings the drawing to it.
-    s.call("assembly_save", json!({ "path": s.path("b.dwasm") }));
+    // Rebuild brings the drawing to its own assembly, whichever was looked at last.
     s.call("drawing_rebuild", json!({}));
     assert_eq!(s.assembly().id(), a);
 }
@@ -673,9 +667,7 @@ fn costly_parts_keep_their_hidden_lines_in_an_assembly_view() {
 /// until then. Its Cancel is tested where the job can be held, in `drawing/job.rs`.
 #[test]
 fn a_drawing_made_from_the_window_is_worked_out_off_the_interface_thread() {
-    use egui_dock::DockState;
     use egui_kittest::Harness;
-    use soliddraft_app::app::Tab;
     use soliddraft_app::assembly::{self, AssemblyAction};
     use soliddraft_app::assembly_files::{FilesAction, drawing};
     use soliddraft_assembly::ExactInput;
@@ -695,9 +687,8 @@ fn a_drawing_made_from_the_window_is_worked_out_off_the_interface_thread() {
     assert!(!rebuilt(&s.state));
     let mut harness = Harness::new_ui_state(|ui, state: &mut AppState| drawing::job::window(ui.ctx(), state), s.state);
     let start = |harness: &mut Harness<'_, AppState>| {
-        let mut dock = DockState::new(vec![Tab::Assembly]);
         let make = AssemblyAction::Files(FilesAction::MakeDrawing);
-        assembly::apply(harness.state_mut(), &mut dock, make);
+        assembly::apply(harness.state_mut(), make);
         assert!(harness.state().assembly.drawing_job.is_some(), "{:?}", harness.state().note.as_ref().map(|n| &n.text));
         assert!(!rebuilt(harness.state()), "the part was rebuilt on the interface thread");
     };

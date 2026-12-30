@@ -33,7 +33,6 @@ use crate::viewport::ViewportState;
 use crate::viewport::assembly::{AssemblyFrame, Detail};
 use crate::windows::Place;
 use egui::{Align2, Rect, Sense, Stroke, pos2, vec2};
-use egui_dock::DockState;
 use glam::{DMat4, DQuat, DVec3, EulerRot};
 use soliddraft_assembly::{
     AssemblyDocument, CameraKey, DefinitionIndex, Flags, Freshness, KernelSource, Light, LitFace, LoadState, MateId,
@@ -59,12 +58,14 @@ const INSERT_GAP: f64 = 20.0;
 /// What the assembly tab does.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AssemblyAction {
-    /// A new, empty assembly in place of the open one.
+    /// A new, empty assembly in a tab of its own.
     New,
     /// A new assembly that places the open part, which must be saved.
     FromPart,
-    /// Opens an assembly file in place of the open one.
+    /// Opens an assembly file in a tab of its own.
     Open(PathBuf),
+    /// Opens the assembly the drawing in front shows, which stays in front.
+    OpenModel(PathBuf),
     /// Places part or assembly files; `None` asks with a file dialog.
     Insert(Option<Vec<PathBuf>>),
     /// Saves to the assembly's own file, or to this one; with neither, asks.
@@ -146,28 +147,44 @@ impl Workspace {
     pub const ALL: [Self; 3] = [Self::Assembly, Self::Inspect, Self::View];
 }
 
-/// The open assembly, one being opened, and whether the assembly is the active document.
+/// An assembly file whose structure is being read on another thread.
+pub struct Arriving {
+    pub path: PathBuf,
+    pub opening: Opening,
+    /// Said once it is shown, in place of its component count: what a STEP file brought in and
+    /// left out.
+    pub(crate) note: Option<(String, NoteKind)>,
+    /// The drawing that is made of it stays in front.
+    pub(crate) for_drawing: bool,
+}
+
+impl Arriving {
+    pub(crate) fn new(path: PathBuf, opening: Opening) -> Arriving {
+        Arriving { path, opening, note: None, for_drawing: false }
+    }
+}
+
+/// The assembly in hand, those being opened, and what the window keeps beside them.
 #[derive(Default)]
 pub struct AssemblyState {
     /// A per-document choice; the Edit Suite tree starts open.
     pub tree_hidden: bool,
     pub workspace: Workspace,
     pub session: Option<AssemblySession>,
-    /// An assembly file whose structure is being read on another thread.
-    pub opening: Option<(PathBuf, Opening)>,
+    /// The assemblies being opened, in the order they were asked for.
+    pub opening: Vec<Arriving>,
     /// A drawing of the assembly being worked out on another thread.
     #[cfg(not(target_arch = "wasm32"))]
     pub drawing_job: Option<crate::assembly_files::drawing::job::DrawingJob>,
     /// The export for Blender under way.
     pub blender: crate::assembly_files::blender::Blender,
-    /// Said once the assembly being opened is shown, in place of its component count:
-    /// what a STEP file brought in and left out.
-    pub(crate) opened_note: Option<(String, NoteKind)>,
     pub active: bool,
     /// The documents the assembly was last compared with.
     last_open: Vec<soliddraft_document::OpenDocument>,
     /// The part in the active tab then: the document, the open copy and its revision.
     last_part: Option<(DocumentId, DocumentId, ContentHash)>,
+    /// The open copy of a part edited since the assembly last looked at it.
+    pub(crate) edited: Option<DocumentId>,
     /// The part and assembly files handed to the page this session, as the browser hands
     /// them over: uploaded to open an assembly with, inserted, or dropped. They count as
     /// open documents, their bytes held in the revision store, because the page has no
@@ -251,6 +268,28 @@ impl Checks {
 }
 
 impl AssemblyState {
+    /// Takes over from `last` what belongs to the window and to no assembly.
+    pub(crate) fn take_window(&mut self, last: &mut AssemblyState) {
+        use std::mem::take;
+        self.active = take(&mut last.active);
+        self.opening = take(&mut last.opening);
+        self.held = take(&mut last.held);
+        self.unsaved = take(&mut last.unsaved);
+        self.choice = take(&mut last.choice);
+        (self.collision_drag, self.dynamic_clearance) = (last.collision_drag, last.dynamic_clearance);
+        (self.clearance_mm, self.physical_dynamics) = (last.clearance_mm, last.physical_dynamics);
+        self.auto_update = last.auto_update;
+    }
+
+    /// Whether something goes on in the assembly that nobody has to look at.
+    pub(crate) fn is_working(&self) -> bool {
+        self.blender.runs()
+            || self.solids.runs()
+            || self.checks.runs()
+            || self.clashes.any()
+            || self.session.as_ref().is_some_and(|s| s.doc.is_loading() || s.doc.clashes_pending())
+    }
+
     /// Whether the pointer holds a part.
     pub(crate) fn holding(&self) -> bool {
         self.session.as_ref().is_some_and(AssemblySession::holding)
@@ -425,6 +464,11 @@ struct Outbox {
 }
 
 impl AssemblySession {
+    /// Hands the renderer every part again: it held another assembly's while that was shown.
+    pub(crate) fn show_again(&mut self) {
+        self.scene.lock().expect("the scene lock").offer_again(self.doc.store());
+    }
+
     /// How many mates do not hold, as far as that is known, and how many need fixing.
     pub(crate) fn mates_wrong(&self) -> (usize, usize) {
         let solver = self.doc.known_solver().filter(|solver| solver.state == SolverState::Error);
@@ -674,9 +718,12 @@ fn options(state: &AppState) -> OpenOptions {
 }
 
 /// The documents open in this session: the parts, then the files handed to the page. The
-/// parts come first, so their unsaved edits count over a file held at an older revision.
+/// parts come first, so their unsaved edits count over a file held at an older revision. A page has
+/// no folder to find a saved sub-assembly in, so there one that is open in a tab of its own counts too.
 pub(crate) fn documents(state: &AppState) -> Vec<soliddraft_document::OpenDocument> {
-    state.open_parts().into_iter().map(|part| part.document).chain(state.assembly.held.iter().cloned()).collect()
+    let parts = state.open_parts().into_iter().map(|part| part.document);
+    let others = crate::tabs::assemblies(state).skip(1).filter(|s| cfg!(target_arch = "wasm32") && !s.doc.is_dirty());
+    parts.chain(others.map(|s| s.doc.as_open())).chain(state.assembly.held.iter().cloned()).collect()
 }
 
 pub(crate) fn refresh(state: &mut AppState) {
@@ -826,11 +873,14 @@ pub fn open_bytes(state: &mut AppState, name: &str, bytes: Vec<u8>) {
     state.note(format!("Opening {name}…"), NoteKind::Info);
     // Kept for Pack and Go, which packs the file as it was opened: the page has no folder.
     if let Ok(identity) = soliddraft_document::identify(std::io::Cursor::new(&bytes)) {
+        if crate::tabs::show_document(state, identity.id, &identity.revision) {
+            return;
+        }
         state.revisions.record(identity.id, &identity.revision, &bytes);
     }
     let path = PathBuf::from(name);
     let opening = AssemblyDocument::open_bytes_in_background(bytes, Some(path.clone()), options(state));
-    state.assembly.opening = Some((path, opening));
+    state.assembly.opening.push(Arriving::new(path, opening));
 }
 
 /// Places files handed to the page, by name and bytes, in the open assembly.
@@ -871,7 +921,7 @@ fn from_part(state: &mut AppState) -> Result<(), String> {
     let placed = place(&mut session, &*state.revisions, &part, None)?;
     session.select(Some(placed));
     session.doc.finish_loading();
-    install(state, session);
+    show(state, session);
     refresh(state);
     Ok(())
 }
@@ -936,61 +986,65 @@ pub(crate) fn with_notes(said: impl Into<String>, notes: &[String]) -> String {
     notes.iter().fold(said.into(), |said, note| format!("{said}. {note}"))
 }
 
-/// Runs once a frame before the panels: tracks which document is active, takes an
-/// assembly that finished opening, and brings the open one up to date.
-pub fn frame(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Context) {
-    if let Some((_, tab)) = dock.find_active_focused() {
-        match tab {
-            Tab::Assembly => {
-                state.assembly.active = true;
-                state.drawing.active = false;
+/// Takes in the assemblies that finished opening, in the order they were asked for.
+fn take_opened(state: &mut AppState, ctx: &egui::Context) {
+    while let Some(opened) = state.assembly.opening.first().and_then(|first| first.opening.try_take()) {
+        let Arriving { path, note, for_drawing, .. } = state.assembly.opening.remove(0);
+        let (doc, scene) = match opened {
+            Ok(opened) => opened,
+            Err(e) => {
+                state.note(format!("{}: {e}", path.display()), NoteKind::Error);
+                continue;
             }
-            Tab::Viewport | Tab::Drawing => state.assembly.active = false,
+        };
+        let n = doc.assembly().components.len();
+        let settled = doc.settled_on_open();
+        let drawing = for_drawing && state.drawing.is_active();
+        show(state, AssemblySession::new(doc, scene));
+        if drawing {
+            crate::tabs::set_front(state, Tab::Drawing);
+        }
+        // One that is in no file yet cannot be opened again from the recent list.
+        if state.assembly.session.as_ref().is_some_and(|s| s.doc.path().is_some()) {
+            crate::file::remember(&path);
+            state.recent = crate::file::recent();
+            state.assembly.look_for_missing = true;
+        }
+        match note {
+            // Something left out: the note links to the Import report.
+            Some((note, NoteKind::Info)) => state.note_import(note, NoteKind::Info),
+            Some((note, kind)) => state.note(note, kind),
+            None if settled => state.note(
+                "A sub-assembly has its parts elsewhere than when this was saved, so the mates on them were solved \
+                 again. Save to keep that.",
+                NoteKind::Info,
+            ),
+            None => state.note(format!("Opened {} · {n} component{}", path.display(), plural(n)), NoteKind::Ok),
         }
     }
-    if dock.find_tab(&Tab::Assembly).is_none() {
-        state.assembly.active = false;
+    if !state.assembly.opening.is_empty() {
+        ctx.request_repaint_after(Duration::from_millis(16));
     }
-    // One that would lose something is not replaced without a question. The other waits for it.
-    let waits = state.assembly.opening.is_some() && {
-        use crate::top_bar::{After, CloseTarget, ask_before_closing};
-        // While a question is up the other waits, also once a save has made this one clean:
-        // the answer closes what is open, which must still be this one.
-        state.closing.is_some() || ask_before_closing(state, CloseTarget::Assembly, After::Open)
-    };
-    let opening = state.assembly.opening.as_ref().filter(|_| !waits);
-    let opened = opening.map(|(path, opening)| (path.clone(), opening.try_take()));
-    match opened {
-        Some((path, Some(Ok((doc, scene))))) => {
-            state.assembly.opening = None;
-            let n = doc.assembly().components.len();
-            let settled = doc.settled_on_open();
-            show(state, dock, AssemblySession::new(doc, scene));
-            // One that is in no file yet cannot be opened again from the recent list.
-            if state.assembly.session.as_ref().is_some_and(|s| s.doc.path().is_some()) {
-                crate::file::remember(&path);
-                state.recent = crate::file::recent();
-                state.assembly.look_for_missing = true;
-            }
-            match state.assembly.opened_note.take() {
-                // Something left out: the note links to the Import report.
-                Some((note, NoteKind::Info)) => state.note_import(note, NoteKind::Info),
-                Some((note, kind)) => state.note(note, kind),
-                None if settled => state.note(
-                    "A sub-assembly has its parts elsewhere than when this was saved, so the mates on them were solved \
-                     again. Save to keep that.",
-                    NoteKind::Info,
-                ),
-                None => state.note(format!("Opened {} · {n} component{}", path.display(), plural(n)), NoteKind::Ok),
-            }
-        }
-        Some((path, Some(Err(e)))) => {
-            state.assembly.opened_note = None;
-            state.assembly.opening = None;
-            state.note(format!("{}: {e}", path.display()), NoteKind::Error);
-        }
-        Some((_, None)) => ctx.request_repaint_after(Duration::from_millis(16)),
-        None => {}
+}
+
+/// What goes on in an assembly whether it is looked at or not: its parts load and its checks run.
+fn work_on(state: &mut AppState) {
+    if let Some(s) = state.assembly.session.as_mut().filter(|s| s.doc.is_loading()) {
+        s.update();
+    }
+    crate::interference::motion::poll(state);
+    crate::interference::poll(state);
+    crate::to_solid::poll(state);
+    crate::assembly_files::blender::poll(state);
+}
+
+/// Runs once a frame before the panels: takes in the assemblies that finished opening, and brings
+/// the one in hand up to date.
+pub fn frame(state: &mut AppState, ctx: &egui::Context) {
+    take_opened(state, ctx);
+    if crate::tabs::assembly_states(state).skip(1).any(AssemblyState::is_working) {
+        crate::tabs::each_waiting_assembly(state, work_on);
+        ctx.request_repaint_after(Duration::from_millis(50));
     }
     #[cfg(target_arch = "wasm32")]
     if let Some(s) = state.assembly.session.as_mut().filter(|s| !s.doc.has_motion_host()) {
@@ -1094,7 +1148,7 @@ fn shown_component(s: &AssemblySession, r: OccurrenceIndex) -> serde_json::Value
 pub fn shown(state: &AppState) -> serde_json::Value {
     let held: Vec<String> =
         state.assembly.held.iter().filter_map(|d| d.path.as_ref().map(|p| p.display().to_string())).collect();
-    let opening = state.assembly.opening.is_some();
+    let opening = !state.assembly.opening.is_empty();
     let choosing: Vec<&str> =
         state.assembly.choice.iter().flatten().map(|(n, _)| n.as_str()).filter(|n| is_assembly(n)).collect();
     let Some(s) = state.assembly.session.as_ref() else {
@@ -1169,66 +1223,23 @@ pub fn dropped(state: &mut AppState, files: Vec<PathBuf>) {
     }
 }
 
-/// Puts a session in place of the open assembly and shows its tab.
-pub(crate) fn show(state: &mut AppState, dock: &mut DockState<Tab>, session: AssemblySession) {
-    install(state, session);
-    show_tab(dock);
+/// Shows an opened assembly in a tab of its own, as File > Open does once the assembly is read.
+pub fn show_opened(state: &mut AppState, doc: AssemblyDocument, scene: Scene) {
+    show(state, AssemblySession::new(doc, scene));
 }
 
-/// Puts an opened assembly in place of the open one and makes it the active document, as
-/// File > Open does once the assembly is read.
-pub fn replace(state: &mut AppState, doc: AssemblyDocument, scene: Scene) {
-    install(state, AssemblySession::new(doc, scene));
-}
-
-/// Puts a session in place of the open assembly. A Form subassembly panel belongs to the
-/// assembly it was opened on, so it closes.
-fn install(state: &mut AppState, mut session: AssemblySession) {
-    state.assembly.workspace = Workspace::Assembly;
-    state.assembly.tree_hidden = false;
-
+/// Shows a session in a tab of its own.
+pub(crate) fn show(state: &mut AppState, mut session: AssemblySession) {
     session.viewport.scene = Some(state.viewport.scene.unwrap_or_else(|| crate::settings::view().scene));
     session.viewport.references = state.viewport.references;
-
-    state.assembly.opening = None;
-    // Its panels were about the assembly before it.
-    state.assembly.close_panels();
-    state.assembly.form = crate::subassembly::Draft::default();
-    crate::interference::motion::stop(state, crate::interference::motion::Asker::Panel);
-    crate::interference::beside::stop(state, crate::interference::motion::Asker::Panel);
-    state.assembly.timeline = state.assembly.timeline.for_another();
-    state.assembly.last_open.clear();
-    state.assembly.last_part = None;
-    state.assembly.mate.clear_controller_values();
-    state.assembly.in_context = None;
-    state.assembly.keep_unsaved_of(&session.doc);
-    state.assembly.session = Some(session);
-    state.assembly.active = true;
-    state.drawing.active = false;
-}
-
-/// Opens the assembly tab beside the part and makes it the active document.
-pub(crate) fn show_tab(dock: &mut DockState<Tab>) {
-    if let Some(path) = dock.find_tab(&Tab::Assembly) {
-        let _ = dock.set_active_tab(path);
-        dock.set_focused_node_and_surface(egui_dock::NodePath { surface: path.surface, node: path.node });
-        return;
-    }
-    if let Some(path) = dock.find_tab(&Tab::Viewport) {
-        dock.set_focused_node_and_surface(egui_dock::NodePath { surface: path.surface, node: path.node });
-    }
-    dock.push_to_focused_leaf(Tab::Assembly);
+    crate::tabs::arrive_assembly(state, session);
+    members::keep_unsaved_of_open(state);
 }
 
 /// The name a new assembly takes: Assembly1, or the next number not open.
 fn new_name(state: &AppState) -> String {
-    match state.assembly.session.as_ref().map(|s| s.doc.name().to_owned()) {
-        Some(open) if open.starts_with("Assembly") => {
-            let n = open.trim_start_matches("Assembly").parse::<u32>().unwrap_or(1);
-            format!("Assembly{}", n + 1)
-        }
-        _ => "Assembly1".to_owned(),
-    }
+    let taken = |name: &String| crate::tabs::assemblies(state).any(|s| s.doc.name() == name);
+    (1..).map(|n| format!("Assembly{n}")).find(|name| !taken(name)).expect("numbers do not run out")
 }
 
 fn new_session(state: &AppState, name: String) -> AssemblySession {
@@ -1237,7 +1248,7 @@ fn new_session(state: &AppState, name: String) -> AssemblySession {
     AssemblySession::new(doc, scene)
 }
 
-pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) {
+pub fn apply(state: &mut AppState, action: AssemblyAction) {
     // Whoever is at the window has to take hold of the parts afterwards, whichever command places
     // them. What tools and scripts do does not come this way.
     let window = |state: &mut AppState, on| {
@@ -1246,11 +1257,11 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAc
         }
     };
     window(state, true);
-    act(state, dock, action);
+    act(state, action);
     window(state, false);
 }
 
-fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) {
+fn act(state: &mut AppState, action: AssemblyAction) {
     use AssemblyAction::{Configure, Cuts, Form, Interference, Mate, PartOps, Report};
     // Another panel takes the place of the Screws panel, and its picks with it.
     if matches!(action, Mate(_) | Form(_) | Interference(_) | Configure(_) | Report(_) | PartOps(_) | Cuts(_)) {
@@ -1275,13 +1286,14 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
         AssemblyAction::New => {
             let session = new_session(state, new_name(state));
             let name = session.doc.name().to_owned();
-            show(state, dock, session);
+            show(state, session);
             state.note(format!("New assembly {name} · insert a part to start"), NoteKind::Info);
         }
-        AssemblyAction::FromPart => match from_part(state) {
-            Ok(()) => show_tab(dock),
-            Err(e) => state.note(e, NoteKind::Info),
-        },
+        AssemblyAction::FromPart => {
+            if let Err(e) = from_part(state) {
+                state.note(e, NoteKind::Info);
+            }
+        }
         AssemblyAction::SetColour(paths, appearance) => {
             if let Some(s) = state.assembly.session.as_mut()
                 && let Err(error) = s.doc.set_colour(&paths, appearance)
@@ -1348,19 +1360,10 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
         }
         AssemblyAction::Show => {
             if state.assembly.session.is_some() {
-                state.assembly.active = true;
-                state.drawing.active = false;
-                show_tab(dock);
+                crate::tabs::set_front(state, Tab::Assembly);
             }
         }
-        AssemblyAction::ShowPart => {
-            state.assembly.active = false;
-            state.drawing.active = false;
-            if let Some(path) = dock.find_tab(&Tab::Viewport) {
-                let _ = dock.set_active_tab(path);
-                dock.set_focused_node_and_surface(egui_dock::NodePath { surface: path.surface, node: path.node });
-            }
-        }
+        AssemblyAction::ShowPart => crate::tabs::set_front(state, Tab::Viewport),
         // The window opens the part first (see app::dispatch), then starts the editing.
         AssemblyAction::EditPartInContext(_) | AssemblyAction::Sketch => {}
         AssemblyAction::ExitInContext => {
@@ -1379,9 +1382,7 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
                 }
             }
             if state.assembly.session.is_some() {
-                state.assembly.active = true;
-                state.drawing.active = false;
-                show_tab(dock);
+                crate::tabs::set_front(state, Tab::Assembly);
             }
         }
         AssemblyAction::Update => {
@@ -1440,25 +1441,25 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
         }
         AssemblyAction::Files(action) => {
             use crate::assembly_files::FilesAction;
-            let drawing = action == FilesAction::MakeDrawing;
             // These refer to the assembly's file, so one that has none yet is saved first.
             let needs_file =
                 matches!(action, FilesAction::MakeDrawing | FilesAction::PackAndGo | FilesAction::PackAndGoZip);
             if needs_file && members::no_folder(state) && !cfg!(target_arch = "wasm32") {
-                apply(state, dock, AssemblyAction::SaveAs);
+                apply(state, AssemblyAction::SaveAs);
                 if members::no_folder(state) {
                     return state.note("Save the assembly to go on: this refers to its file", NoteKind::Info);
                 }
             }
             crate::assembly_files::apply(state, action);
-            if drawing && state.drawing.active {
-                crate::drawing::show_drawing_tab(dock);
-            }
         }
         AssemblyAction::Open(path) => {
             state.note(format!("Opening {}…", path.display()), NoteKind::Info);
             let opening = AssemblyDocument::open_in_background(&path, options(state));
-            state.assembly.opening = Some((path, opening));
+            state.assembly.opening.push(Arriving::new(path, opening));
+        }
+        AssemblyAction::OpenModel(path) => {
+            let opening = AssemblyDocument::open_in_background(&path, options(state));
+            state.assembly.opening.push(Arriving { for_drawing: true, ..Arriving::new(path, opening) });
         }
         AssemblyAction::Insert(files) => {
             let Some(files) = files.or_else(|| {

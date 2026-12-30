@@ -162,8 +162,6 @@ pub(crate) fn run(state: &mut AppState, input: &Value) -> Result<Value, String> 
     let kernel = state.doc.kernel().clone();
     let mut record = import(Path::new(source), Path::new(out), choices, &kernel, &|_| true, &|| true)?;
     let opened = crate::assembly::tools::open(state, out.into())?;
-    state.assembly.active = true;
-    state.drawing.active = false;
     let done = said(&record);
     if input["full_report"] != true {
         crate::brief::shorten(&mut record);

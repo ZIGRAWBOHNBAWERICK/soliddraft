@@ -880,67 +880,6 @@ fn visuals() -> egui::Visuals {
     v
 }
 
-/// egui_dock style matched to the D1 Clear Bench chrome. Document tabs live in the top
-/// bar, so the center dock's own tab strip is collapsed.
-pub fn dock_style(ctx: &egui::Context) -> egui_dock::Style {
-    let p = palette();
-    let mut s = egui_dock::Style::from_egui(&ctx.global_style());
-    s.dock_area_padding = None;
-    s.main_surface_border_stroke = Stroke::NONE;
-    s.main_surface_border_rounding = CornerRadius::ZERO;
-
-    s.separator.width = 1.0;
-    s.separator.extra_interact_width = 5.0;
-    s.separator.extra = 0.0;
-    s.separator.color_idle = p.line;
-    s.separator.color_hovered = p.accent;
-    s.separator.color_dragged = p.accent;
-
-    s.tab_bar.bg_fill = p.panel_header;
-    s.tab_bar.height = 0.0;
-    s.tab_bar.hline_color = Color32::TRANSPARENT;
-    s.tab_bar.fill_tab_bar = false;
-    s.tab_bar.corner_radius = CornerRadius::ZERO;
-    s.tab_bar.inner_margin = Margin::ZERO;
-
-    let base = egui_dock::TabInteractionStyle {
-        outline_color: Color32::TRANSPARENT,
-        corner_radius: CornerRadius::ZERO,
-        bg_fill: p.panel_header,
-        text_color: p.muted,
-    };
-    s.tab.inactive = base.clone();
-    s.tab.hovered = egui_dock::TabInteractionStyle { text_color: p.ink, ..base.clone() };
-    s.tab.inactive_with_kb_focus = base.clone();
-    let active = egui_dock::TabInteractionStyle { text_color: p.ink, ..base };
-    s.tab.active = active.clone();
-    s.tab.focused = active.clone();
-    s.tab.active_with_kb_focus = active.clone();
-    s.tab.focused_with_kb_focus = active;
-    s.tab.hline_below_active_tab_name = false;
-    s.tab.spacing = 0.0;
-    s.tab.minimum_width = None;
-    s.tab.tab_body.inner_margin = Margin::ZERO;
-    s.tab.tab_body.stroke = Stroke::NONE;
-    s.tab.tab_body.corner_radius = CornerRadius::ZERO;
-    s.tab.tab_body.bg_fill = p.panel;
-
-    s.overlay.selection_color = accent_alpha(60);
-    s.overlay.selection_stroke_width = 1.0;
-    s.overlay.button_color = p.accent;
-    s.overlay.button_border_stroke = Stroke::new(1.0, p.accent);
-    s.overlay.hovered_leaf_highlight.color = accent_alpha(24);
-    s.overlay.hovered_leaf_highlight.stroke = Stroke::new(1.0, p.accent);
-    s.buttons.close_tab_color = p.muted;
-    s.buttons.close_tab_active_color = p.ink;
-    s.buttons.close_tab_bg_fill = p.hover;
-    s.buttons.add_tab_color = p.muted;
-    s.buttons.add_tab_active_color = p.ink;
-    s.buttons.add_tab_bg_fill = p.hover;
-    s.buttons.add_tab_border_color = p.line;
-    s
-}
-
 /// Uses the hint colour of the surface behind a frameless editor.
 pub(crate) fn add_text_edit_with_hint(ui: &mut egui::Ui, edit: egui::TextEdit<'_>, hint: Color32) -> egui::Response {
     let previous = ui.visuals().weak_text_color;

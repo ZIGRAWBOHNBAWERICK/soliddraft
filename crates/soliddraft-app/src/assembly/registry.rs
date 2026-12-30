@@ -99,6 +99,13 @@ pub(super) fn registry() -> Vec<CommandSpec> {
             .key(Scope::Assembly, ctrl_shift, Key::S)
             .run(|_| AppAction::Assembly(AssemblyAction::SaveAs))
             .app_only(ASSEMBLY),
+        cmd("show_document", "Show document", Icon::Tree, "Go to the tab of an open part, assembly or drawing")
+            .both()
+            .agents(
+                Agents::Mcp,
+                "The tools then act on it. model_summary lists the open documents.",
+                || vec![("name", string("The document's name as its tab has it, or the path of its file"))],
+            ),
         cmd("show_assembly", "Show assembly", Icon::Tree, "Switch to the open assembly")
             .both()
             .run(|_| AppAction::Assembly(AssemblyAction::Show))

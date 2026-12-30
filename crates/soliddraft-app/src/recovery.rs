@@ -42,8 +42,8 @@ use soliddraft_document::{AutosavePolicy, ContentHash, DocKind, DocumentId, Revi
 use soliddraft_tessellation::Settings;
 use web_time::Instant;
 
-use crate::assembly::AssemblyState;
 use crate::assembly::members::{Wanted, kept_files, wanted_files};
+use crate::assembly::{AssemblySession, AssemblyState};
 use crate::document::Document;
 use crate::drawing::document::DrawingDoc;
 use crate::state::{AppAction, AppState, FeatureEditor};
@@ -57,11 +57,70 @@ const DAMAGED: &str = "damaged";
 #[cfg(not(target_arch = "wasm32"))]
 const SESSION_PREFIX: &str = "session-";
 
-/// The open assembly as autosave looks at it, with the store that has the bytes of what it shows.
+/// An open assembly as autosave looks at it.
 #[derive(Clone, Copy)]
 pub struct OpenAssembly<'a> {
-    pub assembly: &'a AssemblyState,
+    pub session: &'a AssemblySession,
+    /// The assembly in hand, with the files the window holds for all of them.
+    pub window: &'a AssemblyState,
+    /// The store that has the bytes of what it shows.
     pub revisions: &'a Arc<dyn RevisionStore>,
+}
+
+/// An open document as [`Recovery::tick`] sees it.
+enum Open<'a> {
+    /// With the form open on it, when that holds work.
+    Part(&'a Document, Option<&'a FeatureEditor>),
+    Assembly(OpenAssembly<'a>),
+    Drawing(&'a DrawingDoc),
+}
+
+impl Open<'_> {
+    fn key(&self) -> (DocKind, DocumentId) {
+        match self {
+            Open::Part(part, _) => (DocKind::Part, part.model().id()),
+            Open::Assembly(open) => (DocKind::Assembly, open.session.doc.id()),
+            Open::Drawing(drawing) => (DocKind::Drawing, drawing.id),
+        }
+    }
+
+    fn unsaved(&self) -> bool {
+        match self {
+            Open::Part(part, form) => part.dirty || form.is_some(),
+            Open::Assembly(open) => open.session.doc.is_unsaved(),
+            Open::Drawing(drawing) => drawing.dirty,
+        }
+    }
+
+    /// What makes its copy, of its state after `edits` changes.
+    fn job(&self, edits: u64, kernel: &str) -> Job {
+        match self {
+            Open::Part(part, form) => Job::Part {
+                id: part.model().id(),
+                edits,
+                open_form: form.and_then(crate::leaving::KeptForm::of),
+                snapshot: Box::new(part.model().snapshot()),
+                name: part.name.clone(),
+                path: part.path.clone(),
+            },
+            Open::Assembly(OpenAssembly { session, window, revisions }) => Job::Assembly {
+                snapshot: Box::new(session.doc.snapshot()),
+                id: session.doc.id(),
+                edits,
+                name: session.doc.name().to_owned(),
+                path: session.doc.path().map(Path::to_path_buf),
+                files: wanted_files(session, window),
+                revisions: (*revisions).clone(),
+            },
+            Open::Drawing(drawing) => Job::Drawing {
+                drawing: Box::new(drawing.drawing.clone()),
+                id: drawing.id,
+                edits,
+                path: drawing.path.clone(),
+                meta: drawing.meta(kernel),
+            },
+        }
+    }
 }
 
 enum Job {
@@ -167,14 +226,41 @@ fn perform(job: Job, shelf: &impl Shelf) -> Option<Report> {
 }
 
 /// One document autosave watches: its identity, edit count and whether a copy was queued.
-#[derive(Default)]
 struct Watch {
-    id: Option<DocumentId>,
+    of: (DocKind, DocumentId),
     edits: u64,
+    /// An assembly as it last was: it counts no changes itself, so they are counted here.
+    seen: Option<(ContentHash, Settings)>,
     trigger: Trigger,
     written: bool,
     retry: Option<Instant>,
     pending: Option<u64>,
+}
+
+impl Watch {
+    fn new(of: (DocKind, DocumentId)) -> Watch {
+        let trigger = Trigger::default();
+        Watch { of, edits: 0, seen: None, trigger, written: false, retry: None, pending: None }
+    }
+
+    /// The changes made to the document so far.
+    fn count(&mut self, open: &Open<'_>) -> u64 {
+        match open {
+            Open::Part(part, form) => part.edits + form.map_or(0, |form| form.changes),
+            Open::Drawing(drawing) => drawing.edits,
+            Open::Assembly(open) => self.count_assembly(&open.session.doc),
+        }
+    }
+
+    /// The changes seen in an assembly, one more when it is not as it last was.
+    fn count_assembly(&mut self, doc: &AssemblyDocument) -> u64 {
+        let (revision, settings) = (doc.revision(), doc.settings());
+        if self.seen.as_ref().is_some_and(|(r, s)| *r == revision && s == settings) {
+            return self.edits;
+        }
+        self.seen = Some((revision, settings.clone()));
+        self.edits + 1
+    }
 }
 
 /// The desktop's session folder and its writer thread.
@@ -216,12 +302,8 @@ pub struct Recovery {
     #[cfg(target_arch = "wasm32")]
     starting: bool,
     pub policy: AutosavePolicy,
-    /// One for each open part, in front or waiting in its tab.
-    parts: Vec<Watch>,
-    assembly: Watch,
-    /// The assembly as it last was, and the changes seen in it: it counts none itself.
-    assembly_seen: (Option<(ContentHash, Settings)>, u64),
-    drawing: Watch,
+    /// One for each open document, in front or waiting in its tab.
+    watches: Vec<Watch>,
     /// Copies from sessions that ended without quitting, newest first. In the browser a
     /// copy's `file` is its key in the browser's storage.
     pub offers: Vec<RecoveryCopy>,
@@ -233,21 +315,21 @@ pub struct Recovery {
     pub failures: Vec<String>,
     /// The Recover documents window is open.
     pub show: bool,
-    /// The user opened the window from a menu or the start page, rather than the app
-    /// offering it when it found copies.
+    /// The user opened the window from a menu or the start page, or restored a document from it,
+    /// rather than the app offering it when it found copies.
     pub asked: bool,
 }
 
 impl Recovery {
-    /// Looks at the open parts, the assembly and the drawing after a frame: counts their edits, writes a
-    /// copy of each that is due and deletes the copy of one that was saved or closed. A part
-    /// comes with the form open on it when that holds work: its changes count as the part's.
-    /// Returns how long until the next copy is due, so an idle app can wake for it.
-    pub fn tick(
+    /// Looks at the open documents after a frame: counts their edits, writes a copy of each that is
+    /// due and deletes the copy of one that was saved or closed. A part comes with the form open on
+    /// it when that holds work: its changes count as the part's. Returns how long until the next copy
+    /// is due, so an idle app can wake for it.
+    pub fn tick<'a>(
         &mut self,
-        parts: &[(&Document, Option<&FeatureEditor>)],
-        assembly: Option<OpenAssembly<'_>>,
-        drawing: Option<&DrawingDoc>,
+        parts: &[(&'a Document, Option<&'a FeatureEditor>)],
+        assemblies: impl IntoIterator<Item = OpenAssembly<'a>>,
+        drawings: impl IntoIterator<Item = &'a DrawingDoc>,
         kernel: &str,
         now: Instant,
     ) -> Option<Duration> {
@@ -257,69 +339,43 @@ impl Recovery {
         }
         let policy = self.policy;
         let mut jobs = Vec::new();
+        let mut open: Vec<Open<'_>> = parts.iter().map(|(part, form)| Open::Part(part, *form)).collect();
+        open.extend(assemblies.into_iter().map(Open::Assembly));
+        open.extend(drawings.into_iter().map(Open::Drawing));
         // Two tabs can show one document. Its one copy is of the tab with something unsaved.
-        let mut open = parts.to_vec();
-        open.sort_by_key(|(part, form)| !part.dirty && form.is_none());
-        let mut ids = HashSet::new();
-        open.retain(|(part, _)| ids.insert(part.model().id()));
-        self.parts.retain(|w| {
-            let closed = w.id.filter(|id| !ids.contains(id));
+        open.sort_by_key(|open| !open.unsaved());
+        let mut keys = HashSet::new();
+        open.retain(|open| keys.insert(open.key()));
+        self.watches.retain(|w| {
+            let closed = !keys.contains(&w.of);
             // It closed, or another document took its place: its copy is not wanted.
-            jobs.extend(closed.filter(|_| w.written).map(|id| Job::Remove(id, DocKind::Part)));
-            closed.is_none()
+            jobs.extend((closed && w.written).then_some(Job::Remove(w.of.1, w.of.0)));
+            !closed
         });
-        for (part, form) in open {
-            let id = part.model().id();
-            let edits = part.edits + form.map_or(0, |form| form.changes);
-            let unsaved = part.dirty || form.is_some();
-            let at = self.parts.iter().position(|w| w.id == Some(id)).unwrap_or_else(|| {
-                self.parts.push(Watch::default());
-                self.parts.len() - 1
+        for open in &open {
+            let key = open.key();
+            let known = self.watches.iter().position(|w| w.of == key);
+            let at = known.unwrap_or_else(|| {
+                self.watches.push(Watch::new(key));
+                self.watches.len() - 1
             });
-            if watch(&mut self.parts[at], DocKind::Part, Some((id, edits, unsaved)), &policy, now, &mut jobs) {
-                jobs.push(Job::Part {
-                    id,
-                    edits,
-                    open_form: form.and_then(crate::leaving::KeptForm::of),
-                    snapshot: Box::new(part.model().snapshot()),
-                    name: part.name.clone(),
-                    path: part.path.clone(),
-                });
+            let w = &mut self.watches[at];
+            let edits = w.count(open);
+            if known.is_none() {
+                w.edits = edits;
+                if open.unsaved() {
+                    w.trigger.edited(now, 1);
+                }
             }
-        }
-        let open = assembly.and_then(|open| Some((open, &open.assembly.session.as_ref()?.doc)));
-        let seen = open.map(|(_, doc)| (doc.id(), self.count_assembly(doc), doc.is_unsaved()));
-        if watch(&mut self.assembly, DocKind::Assembly, seen, &policy, now, &mut jobs)
-            && let Some((open, doc)) = open
-        {
-            jobs.push(Job::Assembly {
-                snapshot: Box::new(doc.snapshot()),
-                id: doc.id(),
-                edits: self.assembly.edits,
-                name: doc.name().to_owned(),
-                path: doc.path().map(Path::to_path_buf),
-                files: wanted_files(open.assembly),
-                revisions: open.revisions.clone(),
-            });
-        }
-        let seen = drawing.map(|d| (d.id, d.edits, d.dirty));
-        if watch(&mut self.drawing, DocKind::Drawing, seen, &policy, now, &mut jobs)
-            && let Some(d) = drawing
-        {
-            jobs.push(Job::Drawing {
-                drawing: Box::new(d.drawing.clone()),
-                id: d.id,
-                edits: d.edits,
-                path: d.path.clone(),
-                meta: d.meta(kernel),
-            });
+            if watch(w, edits, open.unsaved(), &policy, now, &mut jobs) {
+                jobs.push(open.job(edits, kernel));
+            }
         }
         for job in jobs {
             self.send(job);
         }
-        self.parts
+        self.watches
             .iter()
-            .chain([&self.assembly, &self.drawing])
             .filter_map(|w| {
                 let retry = w.retry.filter(|_| policy.enabled).map(|at| at.saturating_duration_since(now));
                 let pending = w.pending.map(|_| Duration::from_secs(1));
@@ -328,45 +384,27 @@ impl Recovery {
             .min()
     }
 
-    /// The changes seen in the open assembly, one more when it is not as it last was.
-    fn count_assembly(&mut self, doc: &AssemblyDocument) -> u64 {
-        let (seen, edits) = &mut self.assembly_seen;
-        let (revision, settings) = (doc.revision(), doc.settings());
-        if !seen.as_ref().is_some_and(|(r, s)| *r == revision && s == settings) {
-            *seen = Some((revision, settings.clone()));
-            *edits += 1;
-        }
-        *edits
-    }
-
     /// The assembly restored from its copy is open. The copy is on disk.
     pub(crate) fn restored_assembly(&mut self, doc: &AssemblyDocument) {
-        let edits = self.count_assembly(doc);
-        self.restored(doc.id(), DocKind::Assembly, edits);
+        let mut watch = Watch::new((DocKind::Assembly, doc.id()));
+        watch.edits = watch.count_assembly(doc);
+        self.keep(watch);
     }
 
     /// The restored document is open with `edits` edits counted; its copy is on disk.
     pub fn restored(&mut self, id: DocumentId, kind: DocKind, edits: u64) {
-        let watch = Watch { id: Some(id), edits, written: true, ..Watch::default() };
-        let slot = match kind {
-            DocKind::Drawing => &mut self.drawing,
-            DocKind::Assembly => &mut self.assembly,
-            _ => {
-                // The next look drops the watch of a part this one took the place of.
-                self.parts.retain(|w| w.id != Some(id));
-                return self.parts.push(watch);
-            }
-        };
-        let old = std::mem::replace(slot, watch);
-        if let Some(old) = old.id.filter(|old_id| *old_id != id && old.written) {
-            self.send(Job::Remove(old, kind));
-        }
+        self.keep(Watch { edits, ..Watch::new((kind, id)) });
+    }
+
+    fn keep(&mut self, watch: Watch) {
+        self.watches.retain(|w| w.of != watch.of);
+        self.watches.push(Watch { written: true, ..watch });
     }
 
     fn record_report(&mut self, report: Report, now: Instant) {
-        if let Some((id, _, edits)) = report.copy {
-            let mut watches = self.parts.iter_mut().chain([&mut self.assembly, &mut self.drawing]);
-            if let Some(watch) = watches.find(|w| w.id == Some(id) && w.pending == Some(edits)) {
+        if let Some((id, kind, edits)) = report.copy {
+            let mut watches = self.watches.iter_mut();
+            if let Some(watch) = watches.find(|w| w.of == (kind, id) && w.pending == Some(edits)) {
                 watch.pending = None;
                 if report.message.is_some() && watch.edits == edits {
                     watch.retry = Some(now + self.policy.interval().min(Duration::from_secs(30)));
@@ -377,11 +415,6 @@ impl Recovery {
             log::warn!("{message}");
             self.failures.push(message);
         }
-    }
-
-    /// The kind of document the offered copy `file` is of.
-    pub(crate) fn offered_kind(&self, file: &Path) -> Option<DocKind> {
-        self.offers.iter().find(|copy| copy.file == file).map(|copy| copy.record.kind)
     }
 
     /// Whether anything waits for the user: copies to restore or journals to keep.
@@ -408,10 +441,7 @@ impl Recovery {
                 writer: Some(writer),
             },
             policy,
-            parts: Vec::new(),
-            assembly: Watch::default(),
-            assembly_seen: (None, 0),
-            drawing: Watch::default(),
+            watches: Vec::new(),
             offers: Vec::new(),
             journals: soliddraft_document::journal::abandoned(&root.join("journals")),
             problems: Vec::new(),
@@ -668,10 +698,7 @@ impl Recovery {
         Recovery {
             starting: true,
             policy,
-            parts: Vec::new(),
-            assembly: Watch::default(),
-            assembly_seen: (None, 0),
-            drawing: Watch::default(),
+            watches: Vec::new(),
             offers: Vec::new(),
             journals: Vec::new(),
             problems: Vec::new(),
@@ -750,33 +777,13 @@ impl Shelf for crate::documents_browser::RecoveryShelf {
     }
 }
 
-/// Follows one document slot. `seen` is the document in it now: id, edit count and
-/// whether it has unsaved changes. Returns true when a copy is due; a copy no longer
-/// wanted is queued on `jobs`.
-fn watch(
-    w: &mut Watch,
-    kind: DocKind,
-    seen: Option<(DocumentId, u64, bool)>,
-    policy: &AutosavePolicy,
-    now: Instant,
-    jobs: &mut Vec<Job>,
-) -> bool {
-    let id = seen.map(|(id, ..)| id);
-    if w.id != id {
-        // Another document took the slot, or it closed: the old copy is not wanted.
-        if let Some(old) = w.id.filter(|_| w.written) {
-            jobs.push(Job::Remove(old, kind));
-        }
-        *w = Watch { id, edits: seen.map_or(0, |(_, edits, _)| edits), ..Watch::default() };
-        if seen.is_some_and(|(_, _, dirty)| dirty) {
-            w.trigger.edited(now, 1);
-        }
-    }
-    let Some((id, edits, dirty)) = seen else { return false };
+/// Follows one document, now with this edit count and `dirty` when it has unsaved changes. Returns
+/// true when a copy is due; a copy no longer wanted is queued on `jobs`.
+fn watch(w: &mut Watch, edits: u64, dirty: bool, policy: &AutosavePolicy, now: Instant, jobs: &mut Vec<Job>) -> bool {
     if !dirty {
         // Saved, or every edit undone back to the file.
         if w.written {
-            jobs.push(Job::Remove(id, kind));
+            jobs.push(Job::Remove(w.of.1, w.of.0));
             w.written = false;
         }
         w.trigger.reset();
@@ -845,6 +852,8 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                 ui.label(place(record));
                 ui.label(format!("{} ({})", crate::recent::when_text(record.written_ms), ago(record.written())));
                 if ui.button("Restore").clicked() {
+                    // The window stays for the others, though a document is open now.
+                    r.asked = true;
                     actions.push(AppAction::RestoreRecovery(copy.file.clone()));
                 }
                 if ui.button("Discard").clicked() {
@@ -901,18 +910,19 @@ mod tests {
         let policy = AutosavePolicy { enabled: true, interval_seconds: 10, edits: 1 };
         let mut session = Recovery::start(&root, policy).unwrap();
         let id = DocumentId::new();
-        session.parts = vec![Watch { id: Some(id), edits: 2, written: true, pending: Some(2), ..Watch::default() }];
+        let watched = Watch::new((DocKind::Part, id));
+        session.watches = vec![Watch { edits: 2, written: true, pending: Some(2), ..watched }];
         let now = Instant::now();
         for retry in [(id, DocKind::Part, 1), (DocumentId::new(), DocKind::Part, 2)] {
             session.record_report(Report { message: Some("old write failed".into()), copy: Some(retry) }, now);
-            assert!(session.parts[0].retry.is_none());
+            assert!(session.watches[0].retry.is_none());
         }
         session.record_report(Report { message: Some("write failed".into()), copy: Some((id, DocKind::Part, 2)) }, now);
         let mut jobs = Vec::new();
-        let seen = Some((id, 2, true));
-        assert!(!watch(&mut session.parts[0], DocKind::Part, seen, &policy, now + Duration::from_secs(1), &mut jobs));
-        assert!(watch(&mut session.parts[0], DocKind::Part, seen, &policy, now + Duration::from_secs(10), &mut jobs));
-        assert!(!watch(&mut session.parts[0], DocKind::Part, seen, &policy, now + Duration::from_secs(60), &mut jobs));
+        let w = &mut session.watches[0];
+        assert!(!watch(w, 2, true, &policy, now + Duration::from_secs(1), &mut jobs));
+        assert!(watch(w, 2, true, &policy, now + Duration::from_secs(10), &mut jobs));
+        assert!(!watch(w, 2, true, &policy, now + Duration::from_secs(60), &mut jobs));
         session.close();
         std::fs::remove_dir_all(root).unwrap();
     }

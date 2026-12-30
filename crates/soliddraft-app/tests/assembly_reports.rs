@@ -2,7 +2,6 @@
 //! sub-assembly twice, against numbers worked out by hand.
 
 use serde_json::{Value, json};
-use soliddraft_app::app::Tab;
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::assembly::{AssemblyAction, apply};
 use soliddraft_app::command_tools::board_bracket;
@@ -120,25 +119,24 @@ fn delete_takes_the_component_that_was_selected_last() {
     let mut s = Session::new("delete-selected");
     let [peg, _, plate] = s.parts();
     let plate_at: OccurrencePath = s.rig(&[&plate])[0].parse().unwrap();
-    let mut dock = egui_dock::DockState::new(vec![Tab::Assembly]);
     let remaining = |s: &mut Session| {
         let doc = &s.state.assembly.session.as_ref().unwrap().doc;
         doc.placed_occurrences().iter().map(|o| o.path.clone()).collect::<Vec<_>>()
     };
 
     // A click on the plate, then an inserted peg is what is selected.
-    apply(&mut s.state, &mut dock, AssemblyAction::Select(Some(plate_at.clone())));
+    apply(&mut s.state, AssemblyAction::Select(Some(plate_at.clone())));
     s.insert(&peg, [40.0, 0.0, 0.0], false);
-    apply(&mut s.state, &mut dock, AssemblyAction::Delete(None));
+    apply(&mut s.state, AssemblyAction::Delete(None));
     assert_eq!(remaining(&mut s), std::slice::from_ref(&plate_at));
 
     // Ctrl-click the plate and the peg, then the peg again: only the plate is selected.
     let peg_at: OccurrencePath = s.insert(&peg, [40.0, 0.0, 0.0], false).parse().unwrap();
-    apply(&mut s.state, &mut dock, AssemblyAction::Select(None));
+    apply(&mut s.state, AssemblyAction::Select(None));
     for path in [&plate_at, &peg_at, &peg_at] {
-        apply(&mut s.state, &mut dock, AssemblyAction::Choose(path.clone()));
+        apply(&mut s.state, AssemblyAction::Choose(path.clone()));
     }
-    apply(&mut s.state, &mut dock, AssemblyAction::Delete(None));
+    apply(&mut s.state, AssemblyAction::Delete(None));
     assert_eq!(remaining(&mut s), [peg_at]);
     let _ = std::fs::remove_dir_all(&s.dir);
 }

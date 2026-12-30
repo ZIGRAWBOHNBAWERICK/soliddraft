@@ -2726,7 +2726,7 @@ fn registry() -> Vec<CommandSpec> {
             .both()
             .key(Scope::App, ctrl, Key::N)
             .run(|_| AppAction::NewPart)
-.agents(Agents::Mcp, "In place of the open part, which is not saved first.", Vec::new).undo(Undo::Replaces),
+.agents(Agents::Mcp, "In place of the open part. One with changes that are not saved keeps its tab.", Vec::new).undo(Undo::Replaces),
         cmd("open", "Open", Icon::Glyph("open"), "Open a part, drawing or assembly; a drawing opens its part too")
             .both()
             .key(Scope::App, ctrl, Key::O)

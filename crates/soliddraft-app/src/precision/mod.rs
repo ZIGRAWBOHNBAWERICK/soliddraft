@@ -507,7 +507,7 @@ mod tests {
         assert!(whole.volume_mm3 < 2.0 * PLATE_MM3 - 100.0, "the hole is drilled: {}", whole.volume_mm3);
         let show = |state: &mut AppState, mut doc: AssemblyDocument| {
             let scene = soliddraft_assembly::Scene::new(&mut doc);
-            crate::assembly::replace(state, doc, scene);
+            crate::assembly::show_opened(state, doc, scene);
         };
         show(&mut state, doc);
 

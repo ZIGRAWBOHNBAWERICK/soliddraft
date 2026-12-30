@@ -71,20 +71,20 @@ fn closing_a_part_tab_with_unsaved_changes_asks_save_discard_or_cancel() {
     let mut app = ribbon::app(ribbon::plate());
     assert!(app.state().state.doc.dirty, "the plate is unsaved");
     new_part_tab(&mut app);
-    assert_eq!(app.state().open_parts.total(), 2);
+    assert_eq!(app.state().state.tabs.parts().count() + 1, 2);
 
     // The plate waits in its tab: closing it asks, and Cancel keeps it.
     app.get_by_label("Close Ribbon acceptance.dwprt").click();
     app.run_steps(6);
     assert!(asked(&app), "closing an unsaved part asks first");
-    assert_eq!(app.state().open_parts.total(), 2, "nothing closes before the answer");
+    assert_eq!(app.state().state.tabs.parts().count() + 1, 2, "nothing closes before the answer");
     answer(&mut app, "Cancel");
     assert!(!asked(&app));
-    assert_eq!(app.state().open_parts.total(), 2, "Cancel keeps the tab");
+    assert_eq!(app.state().state.tabs.parts().count() + 1, 2, "Cancel keeps the tab");
 
     // Save writes the part where it lives, then closes its tab.
     let path = case.path("plate.dwprt");
-    let parked = &mut app.state_mut().open_parts.before[0].doc;
+    let parked = &mut app.state_mut().state.tabs.parts_mut().next().unwrap().doc;
     soliddraft_app::file::save(parked, &path).unwrap();
     parked.touch();
     std::fs::remove_file(&path).unwrap();
@@ -95,19 +95,19 @@ fn closing_a_part_tab_with_unsaved_changes_asks_save_discard_or_cancel() {
     answer(&mut app, "Save");
     app.run_steps(6);
     assert!(path.is_file(), "Save wrote the part");
-    assert_eq!(app.state().open_parts.total(), 1, "the saved tab closed");
+    assert_eq!(app.state().state.tabs.parts().count() + 1, 1, "the saved tab closed");
     assert!(!asked(&app));
 
     // Discard closes an unsaved active tab without saving.
     act(&mut app, AppAction::Command(Command::AddExtrude { params: ExtrudeParams::default(), via_assistant: false }));
     assert!(app.state().state.doc.dirty);
     new_part_tab(&mut app);
-    let title = format!("Close {}.dwprt", app.state().open_parts.before[0].doc.name);
+    let title = format!("Close {}.dwprt", app.state().state.tabs.parts().next().unwrap().doc.name);
     app.get_by_label(&title).click();
     app.run_steps(6);
     assert!(asked(&app));
     answer(&mut app, "Discard");
-    assert_eq!(app.state().open_parts.total(), 1, "Discard closed the tab");
+    assert_eq!(app.state().state.tabs.parts().count() + 1, 1, "Discard closed the tab");
     assert!(!asked(&app));
 }
 

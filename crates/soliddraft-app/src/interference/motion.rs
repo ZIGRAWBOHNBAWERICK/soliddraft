@@ -34,7 +34,8 @@ impl Waiting {
         if self.waits(asker) { None } else { self.0.remove(&asker).flatten() }
     }
 
-    fn any(&self) -> bool {
+    /// Whether anyone's call still waits.
+    pub(crate) fn any(&self) -> bool {
         self.0.values().any(Option::is_none)
     }
 

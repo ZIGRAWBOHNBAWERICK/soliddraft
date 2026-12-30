@@ -46,6 +46,8 @@ pub mod links;
 
 /// A component of the open assembly opened for editing in place.
 pub struct InContext {
+    /// The open copy of the part that is edited.
+    pub(crate) part: soliddraft_document::DocumentId,
     /// The component, by path.
     pub path: OccurrencePath,
     /// Its name in the assembly tree.
@@ -157,6 +159,7 @@ pub fn enter(state: &mut AppState, path: &OccurrencePath) -> Result<(), String> 
         state.viewport.camera = camera;
     }
     state.assembly.in_context = Some(InContext {
+        part: state.doc.instance(),
         path: path.clone(),
         name: name.clone(),
         assembly: assembly.clone(),

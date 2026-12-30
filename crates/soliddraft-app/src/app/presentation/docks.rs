@@ -1,4 +1,4 @@
-//! Part, drawing and assembly docks.
+//! The side column, and the view of the part, the drawing or the assembly in front.
 
 use crate::document::Selection;
 use crate::icons::{self, Icon};
@@ -8,16 +8,15 @@ use crate::theme;
 use crate::tree;
 use crate::viewport::Overlay;
 use egui::{Align2, CornerRadius, Rect, Sense, pos2, vec2};
-use egui_dock::{DockArea, DockState, TabViewer};
 
 use crate::app::dispatch::selection_of;
 
+/// What the middle of the window shows: of each kind of document, the one in hand
+/// ([`crate::tabs`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Viewport,
-    /// The drawing document, opened beside the part by Make drawing.
     Drawing,
-    /// The assembly document, opened beside the part by New assembly or Open.
     Assembly,
 }
 
@@ -29,11 +28,6 @@ impl Tab {
             Tab::Assembly => "Assembly",
         }
     }
-}
-
-/// The middle: the part, and the drawing and assembly tabs beside it once open.
-pub(in crate::app) fn center_dock() -> DockState<Tab> {
-    DockState::new(vec![Tab::Viewport])
 }
 
 /// The D1 Clear Bench single side column: stacks every toggled pane (`Tree`, `History`,
@@ -361,48 +355,20 @@ fn props_pane(ui: &mut egui::Ui, state: &mut AppState) {
     });
 }
 
-/// A dock area in the app's style, without the buttons the shell does not use.
-pub(in crate::app) fn show_dock(ui: &mut egui::Ui, dock: &mut DockState<Tab>, id: egui::Id, panels: &mut Panels<'_>) {
-    let style = theme::dock_style(ui.ctx());
-    DockArea::new(dock)
-        .id(id)
-        .style(style)
-        .show_close_buttons(false)
-        .show_add_buttons(false)
-        .show_leaf_close_all_buttons(false)
-        .show_leaf_collapse_buttons(false)
-        .show_inside(ui, panels);
+/// Draws the document in front over the middle of the window.
+pub(in crate::app) fn show_front(ui: &mut egui::Ui, state: &mut AppState) {
+    let (tab, rect) = (crate::tabs::front(state), ui.max_rect());
+    ui.painter().rect_filled(rect, CornerRadius::ZERO, theme::panel());
+    let middle = egui::UiBuilder::new().id(egui::Id::new(("tab", tab.title()))).max_rect(rect);
+    ui.scope_builder(middle, |ui| Panels { state }.ui(ui, tab));
 }
 
-pub(in crate::app) struct Panels<'a> {
-    pub(in crate::app) state: &'a mut AppState,
+struct Panels<'a> {
+    state: &'a mut AppState,
 }
 
-impl TabViewer for Panels<'_> {
-    type Tab = Tab;
-
-    fn id(&mut self, tab: &mut Tab) -> egui::Id {
-        egui::Id::new(("tab", tab.title()))
-    }
-
-    fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
-        let text = match tab {
-            Tab::Viewport => self.state.doc.name.clone(),
-            Tab::Assembly => match self.state.assembly.session.as_ref() {
-                Some(s) => s.title(),
-                None => "Assembly".to_owned(),
-            },
-            Tab::Drawing => match self.state.drawing.session.as_ref() {
-                // A dot marks a drawing with stale views or unresolved annotations.
-                Some(s) if s.has_issues() => format!("{} •", s.title()),
-                Some(s) => s.title(),
-                None => "Drawing".to_owned(),
-            },
-        };
-        egui::RichText::new(text).family(theme::medium()).size(theme::text::LABEL).into()
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut Tab) {
+impl Panels<'_> {
+    fn ui(&mut self, ui: &mut egui::Ui, tab: Tab) {
         ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
         match tab {
             Tab::Assembly => crate::assembly::viewport(ui, self.state),
@@ -613,40 +579,5 @@ impl TabViewer for Panels<'_> {
                 }
             }
         }
-    }
-
-    fn is_closeable(&self, tab: &Tab) -> bool {
-        matches!(tab, Tab::Drawing | Tab::Assembly)
-    }
-
-    fn on_close(&mut self, tab: &mut Tab) -> egui_dock::tab_viewer::OnCloseResponse {
-        // A document with unsaved changes stays open until Save, Discard or Cancel.
-        let target = match tab {
-            Tab::Drawing => Some(crate::top_bar::CloseTarget::Drawing),
-            Tab::Assembly => Some(crate::top_bar::CloseTarget::Assembly),
-            _ => None,
-        };
-        if target.is_some_and(|target| {
-            crate::top_bar::ask_before_closing(&mut *self.state, target, crate::top_bar::After::Nothing)
-        }) {
-            return egui_dock::tab_viewer::OnCloseResponse::Ignore;
-        }
-        if matches!(tab, Tab::Drawing) {
-            self.state.drawing.session = None;
-            self.state.drawing.active = false;
-        }
-        if matches!(tab, Tab::Assembly) {
-            self.state.assembly.session = None;
-            self.state.assembly.active = false;
-        }
-        egui_dock::tab_viewer::OnCloseResponse::Close
-    }
-
-    fn clear_background(&self, _tab: &Tab) -> bool {
-        true
-    }
-
-    fn scroll_bars(&self, _tab: &Tab) -> [bool; 2] {
-        [false, false]
     }
 }

@@ -427,25 +427,18 @@ fn made_session(state: &mut AppState, making: &Making, made: Made) -> (DrawingSe
     (session, said)
 }
 
-/// Makes a worked-out drawing the open drawing.
+/// Shows a worked-out drawing in a tab of its own.
 fn put_made(state: &mut AppState, session: DrawingSession) {
-    state.assembly.active = false;
-    state.drawing.tree_hidden = false;
-    state.drawing.session = Some(session);
     state.drawing.new = None;
-    state.drawing.active = true;
-    state.tool_document = Some(crate::app::Tab::Drawing);
+    crate::tabs::arrive_drawing(state, session);
 }
 
-/// [`put_made`] for the window, which asks first about unsaved changes in the drawing it replaces:
-/// one made before this began, or changed while the views were worked out.
+/// [`put_made`] for the window.
 fn arrive_made(state: &mut AppState, making: &Making, made: Made, took: std::time::Duration) {
     let (mut session, said) = made_session(state, making, made);
     session.redraw_took = Some(took);
-    crate::drawing::take_place(state, move |state| {
-        put_made(state, session);
-        state.note(said, crate::state::NoteKind::Ok);
-    });
+    put_made(state, session);
+    state.note(said, crate::state::NoteKind::Ok);
 }
 
 /// Makes a drawing of the open assembly, its first view ballooned, and makes it the open

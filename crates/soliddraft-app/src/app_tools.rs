@@ -29,6 +29,7 @@ use soliddraft_exchange::Format as ExportFormat;
 use soliddraft_kernel_api::{Point2, Vec3};
 use soliddraft_model::pmi::inspection::{Applicability, InspectionPlan};
 
+use crate::app::Tab;
 use crate::command_tools::{CommandTools, Surface, tool_specs};
 use crate::document::{Command, Document};
 use crate::drawing::document::DrawingDoc;
@@ -299,6 +300,7 @@ impl AppTools<'_> {
         if let Some(a) = crate::assembly::tools::summary(self.state) {
             v["assembly"] = a;
         }
+        v["documents"] = crate::tabs::summary(self.state);
         v
     }
 
@@ -355,6 +357,11 @@ impl AppTools<'_> {
         let assembly_active = self.state.assembly.is_active();
         Some(match name {
             "model_summary" => Ok(self.summary()),
+            "show_document" => crate::tabs::show_named(self.state, input).map(|shown| {
+                let mut now = self.summary();
+                now["shown"] = json!(shown);
+                now
+            }),
             "save_as_script" if cfg!(target_arch = "wasm32") => Err("save it from the Script panel here".into()),
             "save_as_script" => {
                 crate::script::save_as_script(&mut self.state.doc).map(|script| json!({ "script": script }))
@@ -378,13 +385,11 @@ impl AppTools<'_> {
             "make_drawing" => self.make_drawing(input),
             "manufacturing_package" => self.manufacturing_package(input),
             "show_drawing" => self.session().map(|_| ()).map(|()| {
-                self.state.assembly.active = false;
-                self.state.drawing.active = true;
+                crate::tabs::set_front(self.state, Tab::Drawing);
                 self.drawing_now()
             }),
             "drawing_show_part" => {
-                self.state.assembly.active = false;
-                self.state.drawing.active = false;
+                crate::tabs::set_front(self.state, Tab::Viewport);
                 Ok(json!({ "active": "part" }))
             }
             "drawing_align" => self.align(input),
@@ -411,8 +416,9 @@ impl AppTools<'_> {
             "drawing_export_svg" => self.export_sheet(SheetFormat::Svg, input),
             "drawing_save" => self.save_drawing(input),
             "drawing_close" => self.session().map(|_| ()).map(|()| {
-                self.state.drawing.session = None;
-                self.state.drawing.active = false;
+                if let Some(id) = self.state.drawing.session.as_ref().map(|s| s.instance) {
+                    crate::tabs::close(self.state, id);
+                }
                 json!({ "closed": true })
             }),
             "drawing_delete" => self.delete(input),
@@ -465,8 +471,8 @@ impl AppTools<'_> {
     }
 
     fn open_drawing(&mut self, path: PathBuf) -> Result<Value, String> {
+        crate::tabs::give_way(self.state, &path)?;
         let doc = DrawingDoc::open(&path)?;
-        self.state.assembly.active = false;
         let said = drawing::put_opened(self.state, doc);
         let missing = self.state.drawing.session.as_ref().is_some_and(|s| s.link_state() == LinkState::Missing);
         let part = if missing {
@@ -492,8 +498,7 @@ impl AppTools<'_> {
             && DocKind::of_path(&file) == Some(DocKind::Assembly)
         {
             crate::assembly::tools::open(self.state, file)?;
-            self.state.assembly.active = false;
-            self.state.drawing.active = true;
+            crate::tabs::set_front(self.state, Tab::Drawing);
             return Ok(self.state.assembly.session.as_ref().map(|a| a.doc.name().to_owned()).unwrap_or_default());
         }
         if let Some(file) = drawing::model_to_open(self.state)? {
@@ -518,9 +523,14 @@ impl AppTools<'_> {
         st.end_document_views();
         st.chat.preview = None;
         st.drag_preview = None;
-        st.assembly.active = false;
-        st.drawing.active = false;
-        st.doc = Document::new("Part1", kernel);
+        crate::tabs::set_front(st, Tab::Viewport);
+        // Work that is in no file keeps its tab.
+        let new = Document::new("Part1", kernel);
+        if st.doc.dirty {
+            crate::tabs::park(st, new);
+        } else {
+            st.doc = new;
+        }
         Ok(self.summary())
     }
 
@@ -664,11 +674,8 @@ impl AppTools<'_> {
     pub(crate) fn install_drawing(&mut self, mut session: DrawingSession) -> Value {
         session.seen_version = self.state.doc.mesh_version;
         session.doc.log_mark = self.state.doc.command_log().len();
-        self.state.assembly.active = false;
-        self.state.drawing.session = Some(session);
         self.state.drawing.new = None;
-        self.state.drawing.active = true;
-        self.state.tool_document = Some(crate::app::Tab::Drawing);
+        crate::tabs::arrive_drawing(self.state, session);
         self.drawing_now()
     }
 
@@ -950,6 +957,7 @@ impl AppTools<'_> {
     /// views to its revision.
     fn rebuild(&mut self) -> Result<Value, String> {
         self.session()?;
+        crate::tabs::take_model(self.state);
         if crate::assembly_files::drawing::drawing_is_of_assembly(self.state) {
             let wanted = self.session()?.doc.drawing.model.id;
             if self.state.assembly.session.as_ref().map(|a| a.doc.id()) != wanted {
@@ -1071,6 +1079,9 @@ impl ToolHost for AppTools<'_> {
 impl AppTools<'_> {
     /// Runs a tool and leaves the part's script as it is.
     pub(crate) fn run_tool(&mut self, name: &str, input: Value, caller: &Caller) -> ToolOutput {
+        if let Err(which) = crate::tabs::meant(self.state, name) {
+            return ToolOutput::error(which);
+        }
         // A drag let go is part of what any tool but the drags' own finds.
         if !matches!(name, "assembly_drag" | "assembly_physical_dynamics")
             && let Some(s) = self.state.assembly.session.as_mut()
@@ -1096,32 +1107,7 @@ impl AppTools<'_> {
         if opening_part && !out.is_error {
             // A form that held nothing was on the part that is gone.
             self.state.end_document_views();
-            self.state.assembly.active = false;
-            self.state.drawing.active = false;
-        }
-        if !out.is_error
-            && matches!(
-                name,
-                "make_drawing"
-                    | "manufacturing_package"
-                    | "show_drawing"
-                    | "make_assembly"
-                    | "show_assembly"
-                    | "drawing_show_part"
-                    | "assembly_show_part"
-                    | "new_part"
-                    | "open"
-                    | "import_scene"
-                    | "import_step_assembly"
-            )
-        {
-            self.state.tool_document = Some(if self.state.assembly.is_active() {
-                crate::app::Tab::Assembly
-            } else if self.state.drawing.is_active() {
-                crate::app::Tab::Drawing
-            } else {
-                crate::app::Tab::Viewport
-            });
+            crate::tabs::set_front(self.state, Tab::Viewport);
         }
         out
     }

@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
-use soliddraft_app::app::Tab;
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::assembly::{self, AssemblyAction};
 use soliddraft_app::document::Document;
@@ -590,16 +589,15 @@ fn assembled(
 ) -> (AppState, Vec<soliddraft_assembly::OccurrencePath>) {
     std::fs::create_dir_all(folder).unwrap();
     let mut state = state();
-    let mut dock = egui_dock::DockState::new(vec![Tab::Viewport]);
-    assembly::apply(&mut state, &mut dock, AssemblyAction::New);
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Save(Some(folder.join("pair.dwasm"))));
+    assembly::apply(&mut state, AssemblyAction::New);
+    assembly::apply(&mut state, AssemblyAction::Save(Some(folder.join("pair.dwasm"))));
     state.assembly.active = true;
     for (placed, (name, id, source)) in parts.iter().enumerate() {
         let mut part = self::state();
         script::build(&mut part.doc, source).unwrap_or_else(|failure| panic!("{id}: {failure}"));
         let path = folder.join(format!("{name}.dwprt"));
         soliddraft_app::file::save(&mut part.doc, &path).unwrap();
-        assembly::apply(&mut state, &mut dock, AssemblyAction::Insert(Some(vec![path])));
+        assembly::apply(&mut state, AssemblyAction::Insert(Some(vec![path])));
         let began = Instant::now();
         while state.assembly.session.as_ref().unwrap().components().len() <= placed {
             assert!(began.elapsed() < Duration::from_secs(600), "{name} was not placed");
@@ -609,7 +607,7 @@ fn assembled(
     let session = state.assembly.session.as_ref().unwrap();
     let paths: Vec<_> = session.components().iter().map(|&id| session.doc.table().path(id)).collect();
     for path in &paths {
-        assembly::apply(&mut state, &mut dock, AssemblyAction::SetFixed(Some(path.clone()), false));
+        assembly::apply(&mut state, AssemblyAction::SetFixed(Some(path.clone()), false));
     }
     (state, paths)
 }
@@ -622,12 +620,11 @@ fn mated_and_resized(id: &str, before: Sizes, face: &str, name: &str, to: f64) -
     let pin = "version(1);\npart.sketch({ plane: \"top\", shapes: [{ shape: \"circle\", center: [0, 0], diameter: 2 }] });\npart.extrude({ sketch: \"previous\", depth: 60, flip: false });";
     let parts = [("pin", "pin", pin.to_owned()), ("part", id, sized(id, before))];
     let (mut state, paths) = assembled(&folder, &parts);
-    let mut dock = egui_dock::DockState::new(vec![Tab::Viewport]);
-    assembly::apply(&mut state, &mut dock, AssemblyAction::SetFixed(Some(paths[0].clone()), true));
+    assembly::apply(&mut state, AssemblyAction::SetFixed(Some(paths[0].clone()), true));
     let pin = json!({ "component": paths[0].to_string(), "feature": "Boss-Extrude1", "generator": "side" });
     let part = json!({ "component": paths[1].to_string(), "face": face });
     let mated = tool(&mut state, "assembly_mate_concentric", json!({ "name": "On the pin", "a": pin, "b": part }));
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Save(None));
+    assembly::apply(&mut state, AssemblyAction::Save(None));
     let file = folder.join("part.dwprt");
     tool(&mut state, "open", json!({ "path": file }));
     tool(&mut state, "set_value", json!({ "name": name, "expression": to.to_string() }));
@@ -689,8 +686,7 @@ fn a_bearing_is_mated_checked_listed_and_drawn_as_one_part() {
         ("bearing", "bearing", sized("bearing", &[])),
     ];
     let (mut state, paths) = assembled(&folder, &parts);
-    let mut dock = egui_dock::DockState::new(vec![Tab::Viewport]);
-    assembly::apply(&mut state, &mut dock, AssemblyAction::SetFixed(Some(paths[0].clone()), true));
+    assembly::apply(&mut state, AssemblyAction::SetFixed(Some(paths[0].clone()), true));
     let face = |part: usize, name: &str| json!({ "component": paths[part].to_string(), "face": name });
     let made = |part: usize, by: &str| json!({ "component": paths[part].to_string(), "feature": "Boss-Extrude1", "generator": by });
     let bearing = |ring: &str, line: u32| face(2, &format!("{ring} ring · Side of line {line}"));
@@ -732,7 +728,7 @@ fn a_bearing_is_mated_checked_listed_and_drawn_as_one_part() {
     assert_eq!((&report["interferes"], &pair(&report, 0, 1)), (&json!(0), &json!("clear")), "{report}");
     assert_eq!((pair(&report, 0, 2), pair(&report, 1, 2)), (json!("touching"), json!("touching")), "{report}");
 
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Save(None));
+    assembly::apply(&mut state, AssemblyAction::Save(None));
     let drawn = tool(&mut state, "assembly_make_drawing", json!({ "views": ["top"] }));
     let sheet = &drawn["drawing"]["sheets"][0];
     assert_eq!(sheet["tables"][0]["bom"].as_array().unwrap().len(), 3, "{}", sheet["tables"]);
@@ -765,9 +761,8 @@ fn a_part_of_two_blocks_is_weighed_drawn_copied_and_exported_whole() {
     };
     let two = format!("version(1);\n{}{}", block(0.0, [40.0, 20.0], 10.0), block(40.0, [10.0, 10.0], 20.0));
     let (mut state, paths) = assembled(&folder, &[("two", "two", two)]);
-    let mut dock = egui_dock::DockState::new(vec![Tab::Viewport]);
     let at = Placement::translation(glam::DVec3::new(100.0, 0.0, 0.0));
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Place(paths[0].clone(), at));
+    assembly::apply(&mut state, AssemblyAction::Place(paths[0].clone(), at));
     let path = paths[0].to_string();
     let volume = |state: &mut AppState| {
         let report = tool(state, "assembly_mass_properties", json!({}))["mass_properties"].clone();
@@ -777,7 +772,7 @@ fn a_part_of_two_blocks_is_weighed_drawn_copied_and_exported_whole() {
     close(volume(&mut state), 10_000.0, "both blocks");
 
     // A section along both cuts both.
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Save(None));
+    assembly::apply(&mut state, AssemblyAction::Save(None));
     let made = tool(&mut state, "assembly_make_drawing", json!({ "views": ["top"] }));
     let top = made["drawing"]["sheets"][0]["views"][0]["id"].clone();
     let along = json!({ "view": top, "through": [100, 0, 5], "direction": "horizontal", "flip": false });
@@ -792,7 +787,7 @@ fn a_part_of_two_blocks_is_weighed_drawn_copied_and_exported_whole() {
     // Exploded, both blocks move together: 65 wide and 20 high from the front.
     let step = json!({ "paths": [path], "direction": [0, 0, 1], "distance": 30 });
     tool(&mut state, "assembly_explode_step", step);
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Save(None));
+    assembly::apply(&mut state, AssemblyAction::Save(None));
     let made = tool(&mut state, "assembly_make_drawing", json!({ "views": ["front"], "exploded": true }));
     let drawing = folder.join("exploded.dwdrw");
     tool(&mut state, "drawing_save", json!({ "path": drawing }));
@@ -830,10 +825,9 @@ fn a_part_of_two_blocks_is_weighed_drawn_copied_and_exported_whole() {
 
 /// Puts each part at its angle about Z and its place along X, and says which pairs clash.
 fn clashes(state: &mut AppState, places: &[(&soliddraft_assembly::OccurrencePath, f64, glam::DVec3)]) -> Value {
-    let mut dock = egui_dock::DockState::new(vec![Tab::Viewport]);
     for &(path, angle, at) in places {
         let placement = Placement::new(glam::DQuat::from_rotation_z(angle), at);
-        assembly::apply(state, &mut dock, AssemblyAction::Place(path.clone(), placement));
+        assembly::apply(state, AssemblyAction::Place(path.clone(), placement));
     }
     tool(state, "assembly_check_interference", json!({}))["report"].clone()
 }
@@ -967,9 +961,8 @@ fn a_splined_shaft_and_its_hub_placed_in_an_assembly_fit_without_a_clash() {
     let folder = std::env::temp_dir().join(format!("soliddraft-splined-pair-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     let mut state = state();
-    let mut dock = egui_dock::DockState::new(vec![Tab::Viewport]);
-    assembly::apply(&mut state, &mut dock, AssemblyAction::New);
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Save(Some(folder.join("pair.dwasm"))));
+    assembly::apply(&mut state, AssemblyAction::New);
+    assembly::apply(&mut state, AssemblyAction::Save(Some(folder.join("pair.dwasm"))));
     state.assembly.active = true;
     place(&mut state, "spline_shaft", 1);
     place(&mut state, "spline_hub", 2);
@@ -983,7 +976,7 @@ fn a_splined_shaft_and_its_hub_placed_in_an_assembly_fit_without_a_clash() {
         let session = state.assembly.session.as_ref().unwrap();
         session.doc.table().path(session.components()[1])
     };
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Place(hub.clone(), Placement::IDENTITY));
+    assembly::apply(&mut state, AssemblyAction::Place(hub.clone(), Placement::IDENTITY));
     let report = tool(&mut state, "assembly_check_interference", json!({}))["report"].clone();
     clear(&report, 1, "as placed");
     // Turned together, they stay clear all the way round.
@@ -993,17 +986,17 @@ fn a_splined_shaft_and_its_hub_placed_in_an_assembly_fit_without_a_clash() {
     };
     for turn in [37f64.to_radians(), 200f64.to_radians(), 315f64.to_radians()] {
         let turned = Placement::new(glam::DQuat::from_rotation_z(turn), glam::DVec3::ZERO);
-        assembly::apply(&mut state, &mut dock, AssemblyAction::SetFixed(Some(shaft.clone()), false));
-        assembly::apply(&mut state, &mut dock, AssemblyAction::Place(shaft.clone(), turned));
-        assembly::apply(&mut state, &mut dock, AssemblyAction::Place(hub.clone(), turned));
+        assembly::apply(&mut state, AssemblyAction::SetFixed(Some(shaft.clone()), false));
+        assembly::apply(&mut state, AssemblyAction::Place(shaft.clone(), turned));
+        assembly::apply(&mut state, AssemblyAction::Place(hub.clone(), turned));
         let report = tool(&mut state, "assembly_check_interference", json!({}))["report"].clone();
         clear(&report, 1, "turned together");
     }
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Place(shaft, Placement::IDENTITY));
+    assembly::apply(&mut state, AssemblyAction::Place(shaft, Placement::IDENTITY));
 
     // Turned by half a spline, the splines run into the hub: the check does look inside.
     let turned = Placement::new(glam::DQuat::from_rotation_z(PI / 6.0), glam::DVec3::ZERO);
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Place(hub, turned));
+    assembly::apply(&mut state, AssemblyAction::Place(hub, turned));
     let report = tool(&mut state, "assembly_check_interference", json!({}))["report"].clone();
     assert_eq!(report["interferes"], json!(1), "{report}");
     std::fs::remove_dir_all(&folder).unwrap();
@@ -1019,9 +1012,8 @@ fn parts_list(state: &mut AppState) -> Vec<(String, String, String, u32)> {
 fn washers(folder: &std::path::Path, count: usize) -> AppState {
     std::fs::create_dir_all(folder).unwrap();
     let mut state = state();
-    let mut dock = egui_dock::DockState::new(vec![Tab::Viewport]);
-    assembly::apply(&mut state, &mut dock, AssemblyAction::New);
-    assembly::apply(&mut state, &mut dock, AssemblyAction::Save(Some(folder.join("stack.dwasm"))));
+    assembly::apply(&mut state, AssemblyAction::New);
+    assembly::apply(&mut state, AssemblyAction::Save(Some(folder.join("stack.dwasm"))));
     state.assembly.active = true;
     for placed in 1..=count {
         place(&mut state, "washer", placed);

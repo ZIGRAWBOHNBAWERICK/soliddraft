@@ -259,9 +259,9 @@
       "breaks": "A tab with unsaved work closes without asking",
       "changes": [
         {
-          "file": "crates/soliddraft-app/src/top_bar.rs",
-          "find": "            (doc.dirty || form).then(|| part_tab_title(doc))",
-          "put": "            ((doc.dirty || form) && !FAULT).then(|| part_tab_title(doc))"
+          "file": "crates/soliddraft-app/src/tabs.rs",
+          "find": "    listed(state, id).filter(|tab| tab.unsaved).map(|tab| tab.title)",
+          "put": "    listed(state, id).filter(|tab| tab.unsaved && !FAULT).map(|tab| tab.title)"
         }
       ]
     },
@@ -271,8 +271,8 @@
       "changes": [
         {
           "file": "crates/soliddraft-app/src/top_bar.rs",
-          "find": "    targets.extend([CloseTarget::Assembly, CloseTarget::Drawing]);",
-          "put": "    targets.push(CloseTarget::Assembly);\n    if !FAULT {\n        targets.push(CloseTarget::Drawing);\n    }"
+          "find": ".find(|tab| tab.unsaved) else { return false };",
+          "put": ".find(|tab| tab.unsaved && !(FAULT && tab.kind == DocKind::Drawing)) else { return false };"
         }
       ]
     },
@@ -562,8 +562,8 @@
       "changes": [
         {
           "file": "crates/soliddraft-app/src/recovery.rs",
-          "find": "        for job in jobs {\n            self.send(job);\n        }\n        self.parts\n            .iter()",
-          "put": "        for job in jobs {\n            if !FAULT {\n                self.send(job);\n            }\n        }\n        self.parts\n            .iter()"
+          "find": "        for job in jobs {\n            self.send(job);\n        }\n        self.watches\n            .iter()",
+          "put": "        for job in jobs {\n            if !FAULT {\n                self.send(job);\n            }\n        }\n        self.watches\n            .iter()"
         }
       ]
     },
@@ -1646,8 +1646,8 @@
       "changes": [
         {
           "file": "crates/soliddraft-app/src/app/workspace.rs",
-          "find": "self.state.form_holds_work() || self.state.assembly.session.as_ref().is_some_and(|s| s.doc.is_unsaved()),",
-          "put": "self.state.form_holds_work() || !FAULT && self.state.assembly.session.as_ref().is_some_and(|s| s.doc.is_unsaved()),"
+          "find": "self.state.form_holds_work() || crate::tabs::assemblies(&self.state).any(|s| s.doc.is_unsaved()),",
+          "put": "self.state.form_holds_work() || !FAULT && crate::tabs::assemblies(&self.state).any(|s| s.doc.is_unsaved()),"
         }
       ],
       "seen_in": "browser"

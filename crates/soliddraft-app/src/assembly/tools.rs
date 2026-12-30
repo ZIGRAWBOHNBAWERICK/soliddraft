@@ -248,10 +248,11 @@ fn insert_one(state: &mut AppState, input: &Value) -> Result<Value, String> {
 }
 
 pub(crate) fn open(state: &mut AppState, path: PathBuf) -> Result<Value, String> {
+    crate::tabs::give_way(state, &path)?;
     let mut doc = AssemblyDocument::open(&path, options(state)).map_err(|e| e.to_string())?;
     doc.finish_loading();
     let scene = Scene::new(&mut doc);
-    replace(state, doc, scene);
+    show_opened(state, doc, scene);
     Ok(json!({ "opened": path, "assembly": summary(state) }))
 }
 
@@ -293,13 +294,11 @@ pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Res
             if state.assembly.session.is_none() {
                 return Some(Err("no assembly is open".into()));
             }
-            state.assembly.active = true;
-            state.drawing.active = false;
+            crate::tabs::set_front(state, crate::app::Tab::Assembly);
             Ok(json!({ "assembly": summary(state) }))
         }
         "assembly_show_part" => {
-            state.assembly.active = false;
-            state.drawing.active = false;
+            crate::tabs::set_front(state, crate::app::Tab::Viewport);
             Ok(json!({ "active": "part" }))
         }
         "insert_component" => insert_one(state, input),

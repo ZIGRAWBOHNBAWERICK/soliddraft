@@ -226,6 +226,11 @@ impl ToolHost for AssistantTools<'_> {
                 Err(e) => ToolOutput::error(e),
             };
         }
+        if crate::tabs::meant(self.state, name).is_err() {
+            return ToolOutput::error(
+                "Several assemblies or drawings are open and none is in front. Ask the user to go to the tab they mean.",
+            );
+        }
         // The assembly's reports read the open assembly, which the part's tools cannot see.
         if let Some(result) = crate::assembly_report::tools::run(self.state, name, &input) {
             return match result {
@@ -269,11 +274,13 @@ impl ToolHost for AssistantTools<'_> {
         crate::interference::motion::poll(self.state);
         crate::interference::poll(self.state);
         crate::assembly_files::blender::poll(self.state);
-        let assembly = &mut self.state.assembly;
-        let made = self.state.script.answer.take().or_else(|| assembly.solids.answer.take());
-        let made = made.or_else(|| assembly.blender.answer.take());
-        let made = made.or_else(|| assembly.clashes.take(Asker::Assistant));
-        made.or_else(|| assembly.checks.take(Asker::Assistant))
+        self.state.script.answer.take().or_else(|| {
+            crate::tabs::answer(self.state, |assembly| {
+                let made = assembly.solids.answer.take().or_else(|| assembly.blender.answer.take());
+                let made = made.or_else(|| assembly.clashes.take(Asker::Assistant));
+                made.or_else(|| assembly.checks.take(Asker::Assistant))
+            })
+        })
     }
 }
 

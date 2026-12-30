@@ -43,7 +43,7 @@ fn plate(app: &mut App) {
 
 fn title(app: &App) -> String {
     let state = app.state();
-    state.open_parts.list(&state.state.doc)[0].0.clone()
+    soliddraft_app::tabs::list(&state.state)[0].title.clone()
 }
 
 fn asked(app: &App) -> bool {
@@ -91,7 +91,7 @@ fn new_part_leaves_the_old_one_whole_whatever_was_open_on_it() {
             }
             app.key_press_modifiers(Modifiers::COMMAND, Key::N);
             app.run_steps(30);
-            assert_eq!(app.state().open_parts.total(), 2);
+            assert_eq!(app.state().state.tabs.parts().count() + 1, 2);
             app.get_by_label(&name).click();
             app.run_steps(40);
             let state = &app.state().state;
@@ -103,8 +103,9 @@ fn new_part_leaves_the_old_one_whole_whatever_was_open_on_it() {
     }
 }
 
+/// The same file goes to its tab, whichever way it is handed over, and a new drawing takes a tab beside.
 #[test]
-fn a_drawing_with_unsaved_changes_is_replaced_only_after_an_answer() {
+fn no_drawing_takes_the_place_of_one_with_unsaved_changes() {
     let case = ribbon::case("unsaved-drawing");
     let mut app = blank();
     case.run(&mut app, |app| {
@@ -115,73 +116,25 @@ fn a_drawing_with_unsaved_changes_is_replaced_only_after_an_answer() {
         let file = case.path("plate.dwdrw");
         run(app, AppAction::Drawing(DrawingAction::Save(Some(file.clone()))));
         let bytes = std::fs::read(&file).expect("the drawing is saved");
-        let other = AppAction::OpenBytes { name: "other.dwdrw".into(), bytes };
-
-        // Every way another drawing arrives asks first, and Cancel keeps the edit.
-        let ways = [other.clone(), AppAction::Drawing(DrawingAction::OpenFile(file.clone()))];
-        for way in ways {
-            edit_drawing(app);
-            run(app, way.clone());
-            assert!(asked(app), "{way:?} asks");
-            answer(app, "Cancel");
-            assert_eq!(sheet(app), "Unsaved edit", "{way:?}");
-            assert!(!asked(app), "{way:?}");
-        }
-        // New drawing asks when the new one is made, and Cancel keeps the form to try again.
-        run(app, AppAction::Drawing(DrawingAction::MakeDrawing));
-        assert!(!asked(app), "choosing a template replaces nothing yet");
-        run(app, AppAction::Drawing(DrawingAction::CreateDrawing));
-        assert!(asked(app));
-        answer(app, "Cancel");
-        assert_eq!(sheet(app), "Unsaved edit");
-        assert!(app.state().state.drawing.new.is_some(), "the form is still there");
-        run(app, AppAction::Drawing(DrawingAction::CancelNewDrawing));
-
-        // Save writes the edit where it lives, and then the other takes its place and stays.
-        run(app, other.clone());
-        answer(app, "Save");
-        app.run_steps(30);
-        assert!(!asked(app));
-        assert_ne!(sheet(app), "Unsaved edit");
-        assert!(app.state().state.drawing.is_active(), "the drawing that arrived is shown");
-        let saved = soliddraft_app::drawing::document::DrawingDoc::open(&file).expect("the saved drawing");
-        assert_eq!(saved.drawing.sheets[0].name, "Unsaved edit");
-
         edit_drawing(app);
-        run(app, other);
-        answer(app, "Discard");
+        let open = |app: &App| soliddraft_app::tabs::list(&app.state().state).len();
+        let before = open(app);
+        for way in [AppAction::OpenBytes { name: "other.dwdrw".into(), bytes }, AppAction::Open(Some(file.clone()))] {
+            run(app, way);
+            assert_eq!((open(app), sheet(app).as_str()), (before, "Unsaved edit"));
+            let note = app.state().state.note.as_ref().map(|n| n.text.clone()).unwrap_or_default();
+            assert_eq!(note, "plate.dwdrw is open already, with changes that are not saved");
+        }
+        run(app, AppAction::Drawing(DrawingAction::MakeDrawing));
+        run(app, AppAction::Drawing(DrawingAction::CreateDrawing));
+        assert!(!asked(app));
+        assert_eq!(open(app), before + 1);
         assert_ne!(sheet(app), "Unsaved edit");
     });
 }
 
 #[test]
-fn an_assembly_saved_at_the_question_leaves_the_one_that_was_asked_for() {
-    let case = ribbon::case("unsaved-assembly-replaced");
-    let mut app = blank();
-    case.run(&mut app, |app| {
-        plate(app);
-        let part = case.path("plate.dwprt");
-        tool(app, "save", json!({ "path": part }));
-        let (first, second) = (case.path("first.dwasm"), case.path("second.dwasm"));
-        for file in [&second, &first] {
-            run(app, AppAction::Assembly(AssemblyAction::New));
-            tool(app, "insert_component", json!({ "paths": [part] }));
-            run(app, AppAction::Assembly(AssemblyAction::Save(Some(file.clone()))));
-        }
-        tool(app, "insert_component", json!({ "paths": [part] }));
-        run(app, AppAction::Assembly(AssemblyAction::Open(second.clone())));
-        ribbon::until(app, "the question", asked);
-        answer(app, "Save");
-        ribbon::until(app, "the second assembly", |app| {
-            app.state().state.assembly.session.as_ref().is_some_and(|s| s.doc.name() == "second")
-        });
-        app.run_steps(30);
-        assert!(app.state().state.assembly.session.is_some(), "it is not closed with the first");
-    });
-}
-
-#[test]
-fn opening_a_component_keeps_the_copy_of_its_part_that_is_in_front() {
+fn opening_a_component_shows_the_open_part_with_its_unsaved_edit() {
     let case = ribbon::case("unsaved-component");
     let mut app = blank();
     case.run(&mut app, |app| {
@@ -191,14 +144,12 @@ fn opening_a_component_keeps_the_copy_of_its_part_that_is_in_front() {
         tool(app, "make_assembly", json!({}));
         let placed = tool(app, "insert_component", json!({ "paths": [part] }));
         let path: soliddraft_assembly::OccurrencePath = placed["inserted"].as_str().unwrap().parse().unwrap();
-        // An edit to the open part, then Open of its own file: two tabs, the clean one in front.
         let id = app.state().state.doc.features[1].id;
         app.state_mut().state.doc.apply(Command::Rename { id, name: "Edited".into() }).unwrap();
-        run(app, AppAction::Open(Some(part.clone())));
-        assert_eq!(app.state().open_parts.total(), 2);
-        for _ in 0..2 {
-            run(app, AppAction::OpenComponentPart(path.clone()));
-            assert!(!app.state().state.doc.dirty, "the same copy each time");
+        for action in [AppAction::Open(Some(part.clone())), AppAction::OpenComponentPart(path)] {
+            run(app, action);
+            assert_eq!(app.state().state.tabs.parts().count(), 0, "it has one tab");
+            assert!(app.state().state.doc.dirty && !app.state().state.assembly.is_active());
         }
     });
 }
@@ -234,7 +185,7 @@ fn discarding_the_last_part_tab_drops_the_part_beside_an_assembly() {
         assert!(app.state().state.doc.features.is_empty(), "what was discarded is gone");
         assert!(app.query_by_label(&format!("Close {name}")).is_none(), "and so is its tab");
         run(app, AppAction::NewPart);
-        assert_eq!(app.state().open_parts.total(), 1, "no tab keeps the discarded part");
+        assert_eq!(app.state().state.tabs.parts().count() + 1, 1, "no tab keeps the discarded part");
     });
 }
 

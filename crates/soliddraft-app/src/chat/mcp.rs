@@ -65,8 +65,8 @@ impl Step {
             Self::Ran(_, part) => *part == state.doc.instance() && sync::writes(state),
             Self::Script => state.script.answer.is_none(),
             Self::Save => job::busy(state),
-            Self::Motion => state.assembly.clashes.waits(Asker::Client),
-            Self::Check => state.assembly.checks.waits(Asker::Client),
+            Self::Motion => crate::tabs::assembly_states(state).any(|a| a.clashes.waits(Asker::Client)),
+            Self::Check => crate::tabs::assembly_states(state).any(|a| a.checks.waits(Asker::Client)),
         }
     }
 }
@@ -227,11 +227,10 @@ impl McpEndpoint {
                 }
                 Step::Motion | Step::Check => {
                     let stopped = || ToolOutput::error("The check was stopped.");
-                    let assembly = &mut state.assembly;
-                    let out = match call {
+                    let out = crate::tabs::answer(state, |assembly| match call {
                         Step::Motion => assembly.clashes.take(Asker::Client),
                         _ => assembly.checks.take(Asker::Client),
-                    };
+                    });
                     let out = out.unwrap_or_else(stopped);
                     self.ran(request, out, state);
                     continue;

@@ -48,7 +48,7 @@ pub struct DrawingDoc {
     pub path: Option<PathBuf>,
     /// The name its file states it was saved under.
     called: Option<StatedName>,
-    pub(super) saved_revision: Option<ContentHash>,
+    pub(crate) saved_revision: Option<ContentHash>,
     pub dirty: bool,
     /// Counts every change, so autosave can tell edits apart from redraws.
     pub edits: u64,

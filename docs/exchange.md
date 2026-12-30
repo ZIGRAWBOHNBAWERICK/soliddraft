@@ -20,7 +20,7 @@ A part with several bodies is written to STEP as an assembly under the part's na
 
 IGES writes supported exact solids and open shells in millimetres, including trimmed spline faces. A part with several bodies exports them without joining them. IGES face colours and numbered layers carry through from an imported file. A file that would exceed the 0.0000001 mm tolerance is not written. There is no fitted-surface or mesh fallback; STEP remains available for geometry IGES export does not cover.
 
-A part that is exact only within a tolerance is written with its faces and edges as they stand, with hollows as hollows. The file says that its deviation is not established, and so does the report. Its resolution is the tolerance stored on the part's edges and corners, which can be smaller than the gap a file opened with. A surface body that closes nothing within a tolerance has no IGES; export it as STEP.
+A part that is exact only within a tolerance is written with its faces and edges as they stand, with hollows as hollows. The file says that its deviation is not established, and so does the report. Its resolution is the widest gap measured in the part, so the file opens again within it. A surface body that closes nothing within a tolerance has no IGES; export it as STEP.
 
 The `iges` JSON report retains the rational similarity scale, coordinate bound, trim bound and composed boundary bound, plus the decimal and `f64` bounds rounded upward for display. It counts the solids, faces, shared edges, vertices and required export-only seams and ring vertices. MCP's `export_iges {"path":"bracket.igs"}` returns the same one-line deviation summary as `export_step`. As with other formats, a CLI batch prepares all exports before replacing any destination, so an IGES refusal leaves every destination unchanged.
 
@@ -35,7 +35,7 @@ since that needs an exact model.
 
 The kernel's display mesh repeats a position on every face that meets there, so each face keeps its own normals. Catallax's meshes share edges exactly, so `mesh::weld` merges vertices whose 32-bit coordinates are bit for bit equal. That restores the shared mesh without a distance tolerance. A triangle left with a repeated vertex has no area and is dropped.
 
-The mesh report says whether the welded mesh is closed: every edge joins exactly two triangles that run it in opposite directions. 3MF requires a closed mesh, so a 3MF export of an open mesh is refused. STL and OBJ have no such rule; their reports still say whether the mesh is closed.
+A body with a face that could not be drawn has no STL, 3MF, OBJ or 3D PDF, since its mesh would have a hole there; it can be exported as STEP. The mesh report says whether the welded mesh is closed: every edge joins exactly two triangles that run it in opposite directions. 3MF requires a closed mesh, so a 3MF export of an open mesh is refused. STL and OBJ have no such rule; their reports still say whether the mesh is closed.
 
 Binary STL headers never start with `solid` in any case, because some readers then take the file for ASCII STL. 3MF packages carry a fixed timestamp, so the same mesh always gives the same bytes.
 
@@ -258,6 +258,9 @@ the same path and preview token.
 File > Import IGES reads `.igs` and `.iges` files through the same dialog as
 STEP. Accept imports a supported closed solid and saves the unchanged source,
 its format, digest and record. Cancel leaves the part unchanged.
+A solid whose edges miss its faces by a little opens within a tolerance, as one of
+a STEP file does, and a solid with a hollow keeps it. A file with a face that
+cannot be opened is refused.
 The command is hidden while a sketch is open in both internal frame choices.
 
 Reopening uses the saved format even if the source filename has a different

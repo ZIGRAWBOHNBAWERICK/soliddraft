@@ -169,6 +169,7 @@ pub(crate) fn recipe_refusal(error: soliddraft_recipe::RecipeError) -> String {
 
 fn main() -> ExitCode {
     soliddraft_app::script::serve_when_asked();
+    soliddraft_document::user_folders::use_the_persons_folders();
     let args: Vec<String> = std::env::args().skip(1).collect();
     dispatch(&args)
 }

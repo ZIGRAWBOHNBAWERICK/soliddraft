@@ -6609,6 +6609,7 @@ dependencies = [
  "objc2-video-toolbox",
  "openh264",
  "reqwest",
+ "soliddraft-document",
  "wasm-bindgen",
  "windows",
 ]

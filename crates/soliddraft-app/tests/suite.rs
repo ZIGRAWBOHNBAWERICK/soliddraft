@@ -434,6 +434,8 @@ mod tool_palette;
 mod tracked_proof;
 #[path = "unsaved_work.rs"]
 mod unsaved_work;
+#[path = "user_folders.rs"]
+mod user_folders;
 #[path = "ux_feature_forms.rs"]
 mod ux_feature_forms;
 #[path = "ux_feature_panel.rs"]

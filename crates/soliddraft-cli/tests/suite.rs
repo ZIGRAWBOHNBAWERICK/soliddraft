@@ -46,5 +46,7 @@ mod recipe_fuzz;
 mod run;
 #[path = "sheet_format_exit_test.rs"]
 mod sheet_format_exit_test;
+#[path = "user_folders.rs"]
+mod user_folders;
 #[path = "view_exit_test.rs"]
 mod view_exit_test;

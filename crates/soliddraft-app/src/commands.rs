@@ -2343,14 +2343,18 @@ fn registry() -> Vec<CommandSpec> {
             .hint(|s| after_field(s).or_else(|| (!has_body(s)).then(|| "Pattern needs a body".into())))
             .agents(Agents::Verb, "Repeat the named source feature, or omit source to copy the body.", tools::circular_pattern_params)
             .undo(Undo::Step),
-        cmd("mirror", "Mirror", Icon::Cad("mirror"), "Mirror the part's body in a plane")
+        cmd("mirror", "Mirror", Icon::Cad("mirror"), "Mirror features, or the whole body, in a plane")
             .on(Solid, "Pattern", Core)
             .outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartMirror))
             .when(|s| has_body(s) && field_open(s))
             .lit(|s| editing(s, |p| matches!(p, EditorParams::Mirror(_))))
             .hint(|s| after_field(s).or_else(|| (!has_body(s)).then(|| "Mirror needs a body".into())))
-            .agents(Agents::Verb, "", tools::mirror_params)
+            .agents(
+                Agents::Verb,
+                "Mirror the named features, or omit features to mirror the whole body.",
+                tools::mirror_params,
+            )
             .undo(Undo::Step),
         // Reference geometry.
         cmd("reference_plane", "Plane", Icon::Cad("plane"), "Add a reference plane")
@@ -2473,16 +2477,17 @@ fn registry() -> Vec<CommandSpec> {
             "mass_properties",
             "Mass props",
             Icon::Cad("mass"),
-            "Calculate mass properties of the selected feature",
+            "Volume, area, mass and centre of mass of what is selected, or of the part",
         )
         .on(Inspect, "Measure", Core)
         .run(|_| AppAction::MeasureMassProperties)
 .agents(
             Agents::Tool,
-            "Calculate volume in mm³, surface area in mm² and centre of mass after the named feature. An `estimate` \
+            "Calculate volume in mm³, surface area in mm² and centre of mass after the named feature, or of the part's \
+             body without a name. `mass_error` says how far off the volume and mass may be, and an `estimate` \
              field marks an approximate part: tell the user the numbers are estimates. \
              Editing and model_summary report previously requested body properties. Tracked rows are standing requests for their own entity proofs.",
-            tools::feature_params,
+            tools::mass_params,
         ),
         cmd("material", "Material", Icon::Material, "Assign a part material and calculate mass from its density")
             .on(Inspect, "Measure", Often)
@@ -2767,6 +2772,7 @@ fn registry() -> Vec<CommandSpec> {
             .when(crate::scan::can_fit).undo(Undo::Step),
         cmd("import_report", "Import report", Icon::Import, "List every imported file: what it opened as, and why")
             .run(|_| AppAction::ShowImportReport)
+            .both()
             .app_only("It opens a window listing each imported file, what it opened as and why"),
         cmd("scan_workspace", "Scan workspace", Icon::Import, "Show the scan reference and its deviation maps")
             .run(|_| AppAction::ShowScan).outside_sketch().shown(crate::scan::part_active)
@@ -2810,12 +2816,14 @@ fn registry() -> Vec<CommandSpec> {
             "Open an OpenUSD, glTF, URDF, OBJ or STL file as an assembly of its meshes and solids",
         )
         .run(|_| AppAction::ImportScene(None))
+        .both()
         .when(|_| !cfg!(target_arch = "wasm32"))
         .agents(
             Agents::Mcp,
             "Writes the assembly, its sub-assemblies, its mesh reference bodies and a part for each USD \
              solid, then opens the assembly. The tree, names, units, up axis, transforms, colours and joints \
              come from the file; the result's import record says what each came from and what was left out. \
+             Joints are read and not turned into mates. \
              Measure, mass and mates refuse a mesh until assembly_parts turns it into a part with to_solid.",
             crate::scene_import::params,
         )
@@ -3113,7 +3121,7 @@ fn registry() -> Vec<CommandSpec> {
         cmd("edit_pattern", "Edit pattern", Icon::LinearPattern, "Change a pattern's copies and spacing or angle")
             .agents(Agents::Verb, "Everything after it rebuilds.", tools::edit_pattern_params)
             .undo(Undo::Step),
-        cmd("edit_mirror", "Edit mirror", Icon::Mirror, "Change whether a mirror keeps the original").agents(
+        cmd("edit_mirror", "Edit mirror", Icon::Mirror, "Change what a mirror copies or whether it keeps the original").agents(
             Agents::Verb,
             "",
             tools::edit_mirror_params,
@@ -3601,8 +3609,8 @@ fn drawing_registry() -> Vec<CommandSpec> {
             "The sheet's revisions: add a row, mark changes with revision symbols",
         )
         .on(Annotate, "Tables", Sometimes)
-        .run(|_| AppAction::Drawing(DrawingAction::Select(Some(DrawingSel::Revisions))))
-        .lit(|s| session(s).is_some_and(|d| d.selection == Some(DrawingSel::Revisions)))
+        .run(|_| AppAction::Drawing(DrawingAction::ShowForm(DrawingSel::Revisions)))
+        .lit(|s| session(s).is_some_and(|d| d.selection == Some(DrawingSel::Revisions)) && s.properties_shown())
             .app_only(PANEL),
         drawing_tool!(
             "drawing_hole_table", "Hole table", Icon::Hole, "Tabulate the holes of a view",
@@ -3642,7 +3650,7 @@ fn drawing_registry() -> Vec<CommandSpec> {
 .agents(Agents::Mcp, "The new sheet becomes the current sheet.", Vec::new).undo(Undo::Step),
         cmd("drawing_zones", "Zones", Icon::Rectangle, "The zone grid comes from the template")
             .on(Sheet, "Sheet", Sometimes)
-            .run(|_| AppAction::Drawing(DrawingAction::Select(Some(DrawingSel::Format))))
+            .run(|_| AppAction::Drawing(DrawingAction::ShowForm(DrawingSel::Format)))
             .app_only(PANEL),
         cmd(
             "drawing_edit_format",
@@ -3651,11 +3659,11 @@ fn drawing_registry() -> Vec<CommandSpec> {
             "The border and title block; fields are edited in the property panel",
         )
         .on(Sheet, "Format", Often)
-        .run(|_| AppAction::Drawing(DrawingAction::Select(Some(DrawingSel::Format))))
+        .run(|_| AppAction::Drawing(DrawingAction::ShowForm(DrawingSel::Format)))
             .app_only(PANEL),
         cmd("drawing_title_block", "Title block fields", Icon::Props, "Edit the title block values")
             .on(Sheet, "Format", Core)
-            .run(|_| AppAction::Drawing(DrawingAction::Select(Some(DrawingSel::Format))))
+            .run(|_| AppAction::Drawing(DrawingAction::ShowForm(DrawingSel::Format)))
             .app_only(PANEL),
         cmd("drawing_export_pdf", "PDF", Icon::Save, "Write this sheet as a PDF at the paper size")
             .on(Sheet, "Export", Core)

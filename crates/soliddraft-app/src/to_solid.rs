@@ -74,6 +74,13 @@ fn counted(n: usize, one: &str, many: &str) -> String {
     format!("{n} {}", if n == 1 { one } else { many })
 }
 
+impl ToSolid {
+    /// Something was clicked: the panel takes it whether or not it was selected already.
+    pub(crate) fn chosen_again(&mut self) {
+        self.seen.clear();
+    }
+}
+
 impl Outcome {
     /// The answer of a tool call.
     pub(crate) fn answer(&self) -> serde_json::Value {

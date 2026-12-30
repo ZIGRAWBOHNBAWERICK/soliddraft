@@ -138,9 +138,18 @@ impl SolidDraftApp {
                 {
                     plane = soliddraft_model::PlaneRef::Feature { feature: soliddraft_model::FeatureId(id as u32) };
                 }
+                // A selected feature is the one to mirror; nothing or the body is the whole body.
+                let sources = match self.state.doc.selection {
+                    Some(Selection::Feature(id))
+                        if self.state.doc.feature(id).is_some_and(|f| f.kind.to_model().can_mirror_feature()) =>
+                    {
+                        vec![soliddraft_model::FeatureId(id as u32)]
+                    }
+                    _ => Vec::new(),
+                };
                 self.open_editor(
                     None,
-                    EditorParams::Mirror(soliddraft_model::MirrorFeature { plane, keep_original: true }),
+                    EditorParams::Mirror(soliddraft_model::MirrorFeature { plane, keep_original: true, sources }),
                 );
                 self.state.doc.selection = None;
             }

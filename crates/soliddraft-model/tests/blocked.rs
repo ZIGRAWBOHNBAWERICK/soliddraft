@@ -226,14 +226,15 @@ fn blends_of_picked_edges_that_meet_say_so_and_name_no_face() {
     assert_eq!(rims.len(), 16);
     let rims = BlendFeature { edges: rims, size: 9.0, other_distance: None, fillet_style: Default::default() };
     let why = refused(&mut d, rims, FeatureKind::Chamfer);
-    assert!(why.ends_with(&format!("radius limit 6 mm{BLENDS_MEET}")), "{why}");
+    assert!(why.contains(&format!("radius limit 6 mm{BLENDS_MEET} at Hole1")), "{why}");
 
     // Two edges 10 apart: rounds of 6 meet in the middle of the face.
     let mut d = plate(40.0, 10.0);
     let mut both = blend(&d, Vec3::new(0.0, -5.0, 10.0), 6.0);
     both.edges.extend(blend(&d, Vec3::new(0.0, 5.0, 10.0), 6.0).edges);
     let why = refused(&mut d, both, FeatureKind::Fillet);
-    assert!(why.ends_with(&format!("radius limit 5 mm{BLENDS_MEET}")), "{why}");
+    let (_, sides) = why.split_once(&format!("radius limit 5 mm{BLENDS_MEET} at ")).unwrap_or_else(|| panic!("{why}"));
+    assert_eq!(sides.matches("Side of").count(), 2, "{why}");
 }
 
 /// A hole 5 mm in from the front top edge of a plate 10 thick. What is in the way of a blend

@@ -26,21 +26,24 @@
 //!
 //! - it is outside one of the solids, or within reach of one triangle of it;
 //! - along some direction the two solids' material in the box overlaps by no more than is drawn in;
-//! - neither reaches farther behind any face of the other than is drawn in. The way from a point
-//!   of a solid to its surface leaves through the front of some face, so the point is behind one,
-//!   and that holds in a corner where no one direction parts them.
+//! - neither reaches farther behind any face of the other than is drawn in of both. The way from a
+//!   point of a solid to its surface leaves through the front of some face, so the point is behind
+//!   one, and that holds in a corner where no one direction parts them, or along the rim of a hole
+//!   that a bolt's head rests on.
 //!
 //! A flush face, a shaft in its hole or a block in its corner takes few boxes, as large as the
 //! faces allow, since the proofs ask nothing of the triangles' size.
+//!
+//! Surfaces that enclose nothing are asked about too: their material is their own points, so the
+//! same proofs hold, and what is looked for is a point of theirs that is that deep in the solid.
 
 use std::collections::VecDeque;
 
 use glam::DVec3;
 
 use super::DistanceBounds;
-use super::geometry::{Bounds, Solid, on_triangle};
+use super::geometry::{Bounds, Inside, Solid, on_triangle};
 use super::sweep::{Map, off};
-use crate::placement::Placement;
 
 /// The overlap from which a drag stops and a motion lists a clash, in millimetres: the width of a
 /// ball that fits in what two parts share. One that is less may be passed over by both, as parts
@@ -60,6 +63,8 @@ const CROWD: usize = 3;
 const POINT: f64 = 16.0;
 /// The most pairs of a face and a corner that are compared to see what is behind the faces.
 const COMPARED: usize = 200_000;
+/// A box is looked at with so many times as much round it as is drawn in.
+const WIDER: f64 = 1.0 + 1.0 / 64.0;
 /// A box is not divided along an edge shorter than this share of what is drawn in. What is left
 /// then is deeper by no more than that, if at all, and counts as not deep enough.
 const SMALL: f64 = 1.0 / 64.0;
@@ -105,6 +110,11 @@ pub(super) struct Shape<'a> {
 impl<'a> Shape<'a> {
     pub fn standing(solid: &'a Solid, at: Map) -> Shape<'a> {
         Shape { solid, hollow: false, at, moves: None, seen: None }
+    }
+
+    /// Whether it is surfaces, whose only points are those on them.
+    fn sheet(&self) -> bool {
+        self.solid.inside == Inside::Nothing
     }
 }
 
@@ -345,6 +355,9 @@ impl Local {
     /// Whether a point of the region is in the material, by the first triangle on the way from it
     /// to one of the box's: every triangle on the way is in the box too.
     fn holds(&self, shape: &Shape, p: DVec3) -> bool {
+        if shape.sheet() {
+            return false;
+        }
         if self.pieces.is_empty() {
             return self.full;
         }
@@ -352,8 +365,7 @@ impl Local {
         let near = 1e-9 * scale;
         let stride = self.pieces.len().div_ceil(3);
         'aims: for aim in self.pieces.iter().step_by(stride) {
-            let points = &self.points[aim.points.0..aim.points.1];
-            let way = points.iter().sum::<DVec3>() / points.len() as f64 - p;
+            let way = self.middle(aim) - p;
             let length = way.length();
             if length <= near {
                 return false;
@@ -390,6 +402,12 @@ impl Local {
             }
         }
         shape.holds(p)
+    }
+
+    /// The middle of the triangle's part in the box.
+    fn middle(&self, piece: &Piece) -> DVec3 {
+        let points = &self.points[piece.points.0..piece.points.1];
+        points.iter().sum::<DVec3>() / points.len() as f64
     }
 
     /// How far along n the material ever reaches, or halfway when it is taken to stand `still` there.
@@ -438,6 +456,19 @@ impl Local {
     /// The mean direction its faces look in.
     fn facing(&self) -> DVec3 {
         self.pieces.iter().map(|p| p.normal).sum::<DVec3>().normalize_or_zero()
+    }
+
+    /// How far behind one of its faces in the box a point is at least that is as deep in the material
+    /// as is drawn in.
+    ///
+    /// A ball that large round the point is all in the material, and in the box as it is gathered.
+    /// The ball's farthest point the way u the faces look in is behind one of them too, and the
+    /// middle is behind that one by as much more as the radius along u comes to along its normal: the
+    /// radius for one plane, 0.7 of it where two meet square, and nothing where they face apart.
+    fn behind(&self) -> f64 {
+        let u = self.facing();
+        let normals = self.pieces.iter().map(|p| p.normal).filter(|n| *n != DVec3::ZERO);
+        normals.map(|n| n.dot(u)).reduce(f64::min).map_or(0.0, |least| least.max(0.0) * self.drawn)
     }
 
     /// Whether every point of the box is within reach of one triangle, or outside.
@@ -657,9 +688,10 @@ fn edge(local: &Local) -> Option<DVec3> {
     Some(first.cross(other?).normalize_or_zero()).filter(|e| *e != DVec3::ZERO)
 }
 
-/// Whether the second shape's material reaches no farther behind any face of the first than it is
-/// drawn in.
+/// Whether the second shape's material reaches no farther behind any face of the first than is drawn
+/// in of both.
 fn behind_none(sx: &Shape, lx: &Local, sy: &Shape, ly: &mut Local, still: bool) -> bool {
+    let drawn = ly.drawn + lx.behind();
     let mut last: Option<(DVec3, f64)> = None;
     !lx.pieces.is_empty()
         && lx.pieces.len() * ly.points.len() <= COMPARED
@@ -671,7 +703,7 @@ fn behind_none(sx: &Shape, lx: &Local, sy: &Shape, ly: &mut Local, still: bool) 
             last = Some((n, piece.offset));
             // It starts no lower along the way the face looks than this. A face that moves is stood
             // still, and the other seen to move from it: then each point goes its own way past it.
-            let least = piece.offset - ly.drawn;
+            let least = piece.offset - drawn;
             if sx.moves.is_some() && !still {
                 ly.reach_seen(sy, -n, -least) <= -least
             } else {
@@ -771,6 +803,8 @@ fn left_of(cell: &Bounds, shapes: &[Shape], locals: &mut [Local]) -> Option<Rest
                 return None;
             }
         }
+        let deep = local.behind();
+        faces.iter_mut().for_each(|(_, offset)| *offset -= deep);
         planes.push(if few == faces.len() { faces } else { Vec::new() });
     }
     for ((shape, local), planes) in shapes.iter().zip(locals.iter()).zip(&planes) {
@@ -811,7 +845,9 @@ pub(super) fn look(shapes: &[Shape], boxes: Vec<Bounds>, level: Level, most: usi
 /// left to look at, which it counts down.
 fn drawn_in(shapes: &[Shape], boxes: Vec<Bounds>, share: f64, left: &mut usize) -> Look {
     let moving = shapes.iter().any(|s| s.moves.is_some());
-    let grow = shapes.iter().map(|s| s.most(share)).fold(0.0, f64::max);
+    // A little more than is drawn in: what is round a point that is deeper than that then reaches
+    // farther than that in the box too, where the box is no more than a plane.
+    let grow = shapes.iter().map(|s| s.most(share)).fold(0.0, f64::max) * WIDER;
     let mut locals: Vec<Local> = shapes.iter().map(|_| Local::default()).collect();
     // The largest first: what is deep shows in them, and what is not is done with sooner.
     let mut boxes = VecDeque::from(boxes);
@@ -858,9 +894,15 @@ fn drawn_in(shapes: &[Shape], boxes: Vec<Bounds>, share: f64, left: &mut usize) 
             let halfway = close.between.map(|(n, d)| centre + n * (d - n.dot(centre))).filter(|p| cell.holds(*p));
             let Some(rest) = left_of(&cell, shapes, &mut locals) else { continue };
             let within = Some(rest.middle()).filter(|p| cell.holds(*p));
-            let found = [within, Some(centre), halfway].into_iter().flatten().find(|p| {
-                shapes.iter().zip(&locals).all(|(s, l)| l.deep(s, *p)) && shapes.iter().all(|s| s.proves(*p, share))
-            });
+            // A point of surfaces is on them.
+            let (sheets, solids): (Vec<_>, Vec<_>) = shapes.iter().zip(&locals).partition(|(s, _)| s.sheet());
+            let mut tried = match sheets.first() {
+                Some((_, sheet)) => sheet.pieces.iter().map(|piece| sheet.middle(piece)).collect(),
+                None => [within, Some(centre), halfway].into_iter().flatten().collect::<Vec<_>>(),
+            }
+            .into_iter();
+            let found = tried
+                .find(|p| solids.iter().all(|(s, l)| l.deep(s, *p)) && solids.iter().all(|(s, _)| s.proves(*p, share)));
             if let Some(p) = found {
                 open.push(cell);
                 open.extend(boxes);
@@ -916,25 +958,49 @@ pub(super) fn shared(a: &Solid, b: &Solid, at: Map, level: Level) -> Option<DVec
 /// A point of either solid that is farther inside the other than `margin`, however thin its own
 /// solid is there: a foil through a block holds no ball that shows it. What is left open is only
 /// what the search could not settle.
-pub(super) fn sunk(a: &Solid, b: &Solid, margin: f64) -> Look {
+///
+/// The second is at `at` in the first's frame, and the point is in that too. A part's faces lie along
+/// its own axes more often than along any others, and boxes that do are as long as the faces.
+pub(super) fn sunk(a: &Solid, b: &Solid, at: Map, margin: f64) -> Look {
     /// How far the solid that may be thin is drawn in, as a share of the margin.
     const THIN: f64 = 0.05;
-    let drawn = |s: &Solid, by: f64| s.placed(&Placement::IDENTITY).known_to(vec![by; s.count()]);
     let mut open = Vec::new();
-    for (thin, thick) in [(a, b), (b, a)] {
-        let (thin, thick) = (drawn(thin, THIN * margin), drawn(thick, margin));
-        let shapes = [Shape::standing(&thin, Map::STAY), Shape::standing(&thick, Map::STAY)];
-        let mut most = STANDING;
-        match drawn_in(&shapes, everywhere(&shapes), 1.0, &mut most) {
+    for drawn in [[THIN * margin, margin], [margin, THIN * margin]] {
+        match reached([a.clone(), b.clone()], at, drawn) {
             Look::At(p, rest) => return Look::At(p, rest),
             Look::Clear => {}
-            // A box too small to divide holds nothing deeper by more than its size.
-            Look::Open(rest) => {
-                open.extend(rest.into_iter().filter(|b| (b.max - b.min).max_element() > SMALL * margin))
-            }
+            Look::Open(rest) => open.extend(rest),
         }
     }
     if open.is_empty() { Look::Clear } else { Look::Open(open) }
+}
+
+/// The same for a point of whichever of the two is surfaces, whether or not they close.
+pub(super) fn pierced(a: &Solid, b: &Solid, at: Map, margin: f64) -> Look {
+    let both =
+        [a, b].map(|s| if s.inside == Inside::Known { s.clone() } else { s.clone().with_inside(Inside::Nothing) });
+    let drawn = both.each_ref().map(|s| if s.inside == Inside::Known { margin } else { 0.0 });
+    reached(both, at, drawn)
+}
+
+/// A point that both hold when each is drawn in by so much.
+fn reached(both: [Solid; 2], at: Map, drawn: [f64; 2]) -> Look {
+    let mut drawn = drawn.into_iter();
+    let [a, b] = both.map(|s| {
+        let all = vec![drawn.next().unwrap_or_default(); s.count()];
+        s.known_to(all)
+    });
+    let shapes = [Shape::standing(&a, Map::STAY), Shape::standing(&b, at)];
+    let small = SMALL * a.coarsest().max(b.coarsest());
+    let mut most = STANDING;
+    match drawn_in(&shapes, everywhere(&shapes), 1.0, &mut most) {
+        // A box too small to divide holds nothing deeper by more than its size.
+        Look::Open(mut rest) => {
+            rest.retain(|b| (b.max - b.min).max_element() > small);
+            if rest.is_empty() { Look::Clear } else { Look::Open(rest) }
+        }
+        found => found,
+    }
 }
 
 /// How wide a ball of that volume is: none that fits in the volume is wider.
@@ -950,7 +1016,9 @@ pub(super) fn ball_of(volume: f64) -> f64 {
 /// for: it would say nothing of the solids, and take ever smaller boxes to say it of the meshes.
 /// What holds no ball of one radius holds no larger one, so each look goes on where the last left
 /// off, and all of them together look at no more boxes than one search may.
-pub(super) fn widest(a: &Solid, b: &Solid, most: f64) -> DistanceBounds {
+///
+/// The second is at `at` in the first's frame.
+pub(super) fn widest(a: &Solid, b: &Solid, at: Map, most: f64) -> DistanceBounds {
     /// How closely the radius is found, as a share of it.
     const CLOSE: f64 = 1.02;
     let open = a.coarsest().max(b.coarsest());
@@ -958,9 +1026,9 @@ pub(super) fn widest(a: &Solid, b: &Solid, most: f64) -> DistanceBounds {
         return DistanceBounds { lo: 0.0, hi: Some(most) };
     }
     // Drawn in by one millimetre, so that a share of it is a length.
-    let even = |s: &Solid| s.placed(&Placement::IDENTITY).known_to(vec![1.0; s.count()]);
+    let even = |s: &Solid| s.clone().known_to(vec![1.0; s.count()]);
     let (a, b) = (even(a), even(b));
-    let shapes = [Shape::standing(&a, Map::STAY), Shape::standing(&b, Map::STAY)];
+    let shapes = [Shape::standing(&a, Map::STAY), Shape::standing(&b, at)];
     let mut boxes = everywhere(&shapes);
     let top = boxes.first().map_or(0.0, |b| 0.5 * (b.max - b.min).min_element()).min(0.5 * most + open);
     let mut left = STANDING;
@@ -971,7 +1039,7 @@ pub(super) fn widest(a: &Solid, b: &Solid, most: f64) -> DistanceBounds {
         let radius = (fits.max(open) * over).sqrt();
         match drawn_in(&shapes, boxes.clone(), radius, &mut left) {
             Look::At(p, rest) => {
-                fits = radius.max(a.surface_distance(p, over).min(b.surface_distance(p, over)));
+                fits = radius.max(a.surface_distance(p, over).min(b.surface_distance(at.inverse().apply(p), over)));
                 boxes = rest;
             }
             Look::Clear => (over, none) = (radius, radius),

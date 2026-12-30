@@ -8,12 +8,12 @@ use std::sync::Arc;
 use glam::{DQuat, DVec3};
 use soliddraft_assembly::{
     Alignment, AssemblyDocument, BomView, CollisionShape, ComponentId, Direction, DiskFiles, EndpointSelector,
-    FaceSelector, GeneratorChoice, KernelSource, MirrorChoice, MirrorPlane, OccurrenceIndex, OccurrencePath,
-    OpenOptions, PatternRule, Placement, Publish, Step,
+    FaceSelector, GeneratorChoice, Hand, KernelSource, MirrorAxis, MirrorChoice, MirrorPlane, OccurrenceIndex,
+    OccurrencePath, OpenOptions, PatternRule, Placement, Publish, Step,
 };
 use soliddraft_document::resolve::OpenDocument;
 use soliddraft_document::{CacheOnlyStore, DocRef, RevisionStore, identify_file};
-use soliddraft_kernel_api::{HoleDepth, HoleTip, Kernel};
+use soliddraft_kernel_api::{HoleDepth, HoleHead, HoleTip, Kernel};
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_materials::Appearance;
 use soliddraft_model::sketch::{EntityKind, P2, Sketch, solve::solve};
@@ -80,8 +80,8 @@ fn cylinder(path: &Path, diameter: f64, h: f64) {
     extruded(path, sketch, h);
 }
 
-/// An L: 30 along X by 10, and 20 along Y by 10, corner at the origin. No mirror image of
-/// it in its own frame is the same shape.
+/// An L: 30 along X by 10, and 20 along Y by 10, corner at the origin. It is its own mirror
+/// image halfway up, and in no other plane.
 fn ell(path: &Path, h: f64) {
     let at = [(0.0, 0.0), (30.0, 0.0), (30.0, 10.0), (10.0, 10.0), (10.0, 20.0), (0.0, 20.0)];
     let mut sketch = Sketch::new();
@@ -304,19 +304,20 @@ fn the_operations_work_on_rigid_and_flexible_subassemblies() {
     assert_eq!(posed[&b], [[115.0, -5.0, 5.0], [125.0, 5.0, 15.0]]);
     assert_eq!(posed[&copy(second)], rigid[&copy(second)]);
 
-    // The same sub-assembly turned about the middle of its box, x = 10 in its own frame,
-    // keeps the pose and stays flexible.
+    // Posed so, the pair is still its own mirror image from front to back. The same sub-assembly
+    // turned that way is the mirror image, keeps the pose and stays flexible.
     let right = MirrorPlane::datum("right").unwrap();
     let none = BTreeMap::new();
     let same = doc.mirror(&right, &[(s, MirrorChoice::Same { flip: None })], &none, &mut DiskFiles).unwrap();
     let m = same.components[0];
     let now = boxes(&mut doc);
-    assert_eq!(now[&format!("{m}/{first}")], [[-125.0, -5.0, 0.0], [-115.0, 5.0, 10.0]]);
-    assert_eq!(now[&format!("{m}/{second}")], [[-105.0, -5.0, 5.0], [-95.0, 5.0, 15.0]]);
+    assert!(same.exact);
+    assert_eq!(now[&format!("{m}/{first}")], [[-105.0, -5.0, 0.0], [-95.0, 5.0, 10.0]]);
+    assert_eq!(now[&format!("{m}/{second}")], [[-125.0, -5.0, 5.0], [-115.0, 5.0, 15.0]]);
     assert!(!doc.assembly().component(m).unwrap().rigid);
     assert!(doc.undo());
 
-    // Its opposite hand is the true mirror image of the shown pose.
+    // So is its opposite hand.
     let made = doc.mirror(&right, &[(s, MirrorChoice::Opposite { file: None })], &none, &mut DiskFiles).unwrap();
     let m = made.components[0];
     let now = boxes(&mut doc);
@@ -362,12 +363,15 @@ fn mirror_places_the_same_part_or_makes_an_opposite_hand_that_follows() {
     let right = MirrorPlane::datum("right").unwrap();
     let none = BTreeMap::new();
 
-    let same = doc.mirror(&right, &[(a, MirrorChoice::Same { flip: None })], &none, &mut DiskFiles).unwrap();
+    let x = MirrorChoice::Same { flip: Some(MirrorAxis::X) };
+    let same = doc.mirror(&right, &[(a, x)], &none, &mut DiskFiles).unwrap();
     let s = same.components[0].to_string();
     assert!(same.files.is_empty());
     assert_eq!(boxes(&mut doc)[&s], [[-80.0, 0.0, 0.0], [-50.0, 20.0, 5.0]]);
-    // The same part turned is not the mirror image: its tall leg is on the far side.
+    // Flipped along X it is not the mirror image: its tall leg is on the far side.
     assert_eq!(tall_leg(&mut doc, &s, 11.0), (-80.0, -70.0));
+    assert!(!same.exact);
+    assert_eq!(same.notes, ["ell<1> turned with its X axis flipped is not its mirror image; with Z flipped it is"]);
     assert!(doc.undo());
     assert_eq!(boxes(&mut doc).len(), 1);
 
@@ -412,6 +416,217 @@ fn mirror_places_the_same_part_or_makes_an_opposite_hand_that_follows() {
     let now = boxes(&mut doc);
     assert_eq!(now[&o], [[-80.0, 0.0, 0.0], [-50.0, 20.0, 8.0]]);
     assert_eq!(tall_leg(&mut doc, &o, 11.0), (-60.0, -50.0));
+}
+
+/// `sketch` drawn on the plane `up` above the Top plane of the part at `path`, raised by `h`.
+fn raise(path: &Path, up: f64, h: f64, mut sketch: Sketch) {
+    solve(&mut sketch, None, true);
+    let mut part = Document::open(path, kernel()).unwrap();
+    let plane = SketchPlane::Datum { datum: DatumPlane::Top, offset: up };
+    let s = add(&mut part, FeatureKind::Sketch(SketchFeature { plane, sketch }));
+    let boss = ExtrudeFeature {
+        profile: ProfileSource::Sketch { feature: s },
+        operation: ExtrudeOp::Boss,
+        end: EndCondition::Blind { depth: h },
+        reverse: false,
+        options: Default::default(),
+    };
+    add(&mut part, FeatureKind::Extrude(boss));
+    part.save(path).unwrap();
+}
+
+fn rectangle(x: f64, y: f64, w: f64, d: f64) -> Sketch {
+    let mut sketch = Sketch::new();
+    sketch.rectangle(P2::new(x, y), w, d).unwrap();
+    sketch
+}
+
+/// Holes 6 deep with a head 8 wide at 90 degrees, at `at` on the top of the part at `path`.
+fn countersink(path: &Path, at: &[(f64, f64)]) {
+    let mut part = Document::open(path, kernel()).unwrap();
+    let id = drill(&mut part, at);
+    let FeatureKind::Hole(mut hole) = part.feature(id).unwrap().kind.clone() else { panic!() };
+    hole.depth = HoleDepth::Blind { depth: 6.0 };
+    hole.head = Some(HoleHead::Countersink { diameter: 8.0, angle_deg: 90.0 });
+    part.execute(Command::EditFeature { id, kind: FeatureKind::Hole(hole) }).unwrap();
+    part.save(path).unwrap();
+}
+
+/// Left to the mirror, every copy is the mirror image: the same file flipped along an axis the
+/// part is symmetric in, or an opposite hand when there is none. Each part names points of
+/// one kind on it, worked out by hand. The copy has to have the same kind of point wherever
+/// the reflection of one is.
+#[test]
+fn a_mirrored_copy_is_the_mirror_image() {
+    const X: Option<MirrorAxis> = Some(MirrorAxis::X);
+    const Y: Option<MirrorAxis> = Some(MirrorAxis::Y);
+    const Z: Option<MirrorAxis> = Some(MirrorAxis::Z);
+    let dir = folder("image");
+    type Part<'a> = (&'a str, &'a dyn Fn(&Path), Option<MirrorAxis>, &'a [[f64; 3]]);
+    let parts: &[Part] = &[
+        // An L halfway up, whichever way it faces the plane.
+        ("ell", &|p| ell(p, 5.0), Z, &[[10.0, 10.0, 0.0], [10.0, 10.0, 5.0]]),
+        // The same with a pad on one leg has no symmetry left.
+        (
+            "padded",
+            &|p| {
+                ell(p, 5.0);
+                raise(p, 5.0, 2.0, rectangle(25.0, 5.0, 4.0, 4.0));
+            },
+            None,
+            &[],
+        ),
+        ("block", &|p| block(p, 30.0, 20.0, 10.0), X, &[[15.0, 10.0, 0.0], [-15.0, 10.0, 0.0]]),
+        // Two sunk holes on the middle line, one 0.01 further out than the other.
+        (
+            "sunk",
+            &|p| {
+                block(p, 40.0, 30.0, 10.0);
+                countersink(p, &[(-10.0, 0.0), (10.01, 0.0)]);
+            },
+            Y,
+            &[[10.01, 0.0, 10.0]],
+        ),
+        (
+            "evenly-sunk",
+            &|p| {
+                block(p, 40.0, 30.0, 10.0);
+                countersink(p, &[(-10.0, 3.0), (10.0, 3.0)]);
+            },
+            X,
+            &[[-10.0, 3.0, 10.0], [10.0, 3.0, 10.0]],
+        ),
+        // Four arms round a square, each to the left of its middle, and a square on top. Its
+        // middle, weight and inertia are those of a symmetric part.
+        (
+            "pinwheel",
+            &|p| {
+                let at = [
+                    (2.0, 5.0),
+                    (2.0, 20.0),
+                    (-5.0, 20.0),
+                    (-5.0, 5.0),
+                    (-5.0, 2.0),
+                    (-20.0, 2.0),
+                    (-20.0, -5.0),
+                    (-5.0, -5.0),
+                    (-2.0, -5.0),
+                    (-2.0, -20.0),
+                    (5.0, -20.0),
+                    (5.0, -5.0),
+                    (5.0, -2.0),
+                    (20.0, -2.0),
+                    (20.0, 5.0),
+                    (5.0, 5.0),
+                ];
+                let mut sketch = Sketch::new();
+                for i in 0..at.len() {
+                    let (a, b) = (at[i], at[(i + 1) % at.len()]);
+                    sketch.add(EntityKind::Line { a: P2::new(a.0, a.1), b: P2::new(b.0, b.1) }, false);
+                }
+                extruded(p, sketch, 5.0);
+                raise(p, 5.0, 3.0, rectangle(0.0, 0.0, 6.0, 6.0));
+            },
+            None,
+            &[],
+        ),
+        (
+            "pin",
+            &|p| {
+                cylinder(p, 12.0, 4.0);
+                let mut shank = Sketch::new();
+                shank.add(EntityKind::Circle { center: P2::ZERO, radius: 3.0 }, false);
+                raise(p, 4.0, 20.0, shank);
+            },
+            X,
+            &[[0.0, 0.0, 24.0]],
+        ),
+    ];
+    let turned =
+        Placement::new(DQuat::from_rotation_z(0.3) * DQuat::from_rotation_x(0.2), DVec3::new(70.0, 11.0, -6.0));
+    let right = MirrorPlane::datum("right").unwrap();
+    for (name, build, flip, points) in parts {
+        let part = dir.join(format!("{name}.dwprt"));
+        build(&part);
+        for (how, placed) in [("straight", at(50.0, 0.0, 0.0)), ("turned", turned)] {
+            let what = format!("{name}, {how}");
+            let root = dir.join(format!("{name}-{how}.dwasm"));
+            let mut doc = assembly(&root);
+            let a = doc.insert(reference(&root, &part), placed).unwrap();
+            doc.finish_loading();
+            let hand = doc.component_hand(a).unwrap();
+            assert_eq!(hand == Hand::Handed, flip.is_none(), "{what}: {hand:?}");
+            let made = doc.mirror(&right, &[(a, MirrorChoice::Automatic)], &BTreeMap::new(), &mut DiskFiles).unwrap();
+            assert!(made.exact && made.notes.is_empty(), "{what}: {:?}", made.notes);
+            doc.finish_loading();
+            let copy = doc.table().world(doc.table().find(&path(made.components[0])).unwrap());
+            let original = doc.assembly().component(a).unwrap().placement;
+            let image = |p: DVec3| right.reflect(original.apply(p));
+            match flip {
+                Some(flip) => {
+                    assert_eq!(bill(&mut doc), [((*name).to_owned(), 2)], "{what}: the same file");
+                    // Turned, another symmetric axis may face the plane; the image is what counts.
+                    if how == "straight" {
+                        assert_eq!(hand.flip(*flip), Some(*flip), "{what}: {hand:?}");
+                    }
+                    for p in *points {
+                        let wanted = image(DVec3::from_array(*p));
+                        let there = |q: &[f64; 3]| copy.apply(DVec3::from_array(*q)).distance(wanted) < 1e-6;
+                        assert!(points.iter().any(there), "{what}: nothing is at the image of {p:?}");
+                    }
+                }
+                None => {
+                    // The opposite hand is made by reflecting the file, so its corners are those
+                    // of the original, reflected.
+                    let two = [((*name).to_owned(), 1), (format!("{name} (mirrored)"), 1)];
+                    assert_eq!(bill(&mut doc), two, "{what}: an opposite hand");
+                    let world = |doc: &mut AssemblyDocument, c: ComponentId| {
+                        let row = doc.table().find(&path(c)).unwrap();
+                        let (mesh, at) =
+                            (doc.store().get(doc.table().definition(row)).mesh.clone(), doc.table().world(row));
+                        let all = mesh.unwrap().positions.clone();
+                        all.into_iter().map(|p| at.apply(glam::Vec3::from_array(p).as_dvec3())).collect::<Vec<_>>()
+                    };
+                    let (from, to) = (world(&mut doc, a), world(&mut doc, made.components[0]));
+                    for p in &from {
+                        let near = to.iter().any(|q| q.distance(right.reflect(*p)) < 1e-4);
+                        assert!(near, "{what}: no corner at the image of {p}");
+                    }
+                }
+            }
+            // Kept the same part, a handed one is not passed off as its mirror image.
+            assert!(doc.undo());
+            let same = [(a, MirrorChoice::Same { flip: None })];
+            let made = doc.mirror(&right, &same, &BTreeMap::new(), &mut DiskFiles).unwrap();
+            assert_eq!(made.exact, flip.is_some(), "{what}");
+            let warned = made.notes.iter().any(|n| n.contains("has a left and a right hand"));
+            assert_eq!(warned, flip.is_none(), "{what}: {:?}", made.notes);
+        }
+    }
+
+    // An L and its opposite hand side by side are symmetric together, though neither is alone.
+    let part = dir.join("padded.dwprt");
+    let sub = dir.join("matched.dwasm");
+    let mut pair = assembly(&sub);
+    let one = pair.insert(reference(&sub, &part), at(5.0, 0.0, 0.0)).unwrap();
+    pair.finish_loading();
+    pair.mirror(&right, &[(one, OPPOSITE)], &BTreeMap::new(), &mut DiskFiles).unwrap();
+    pair.save(None).unwrap();
+    let root = dir.join("matched-rig.dwasm");
+    let mut doc = assembly(&root);
+    let s = doc.insert(reference(&root, &sub), at(100.0, 0.0, 0.0)).unwrap();
+    doc.finish_loading();
+    let Hand::Either([Some(middle), None, None]) = doc.component_hand(s).unwrap() else {
+        panic!("{:?}", doc.component_hand(s))
+    };
+    assert!(middle.abs() < 1e-9, "{middle}");
+    let made = mirror_across(&mut doc, "right", s, MirrorChoice::Automatic);
+    assert!(made.exact && made.files.is_empty(), "{made:?}");
+    // One of them alone, kept the same part inside an opposite hand, is told of.
+    let inner = BTreeMap::from([(format!("{s}/{one}").parse().unwrap(), MirrorChoice::Same { flip: None })]);
+    let made = doc.mirror(&right, &[(s, OPPOSITE)], &inner, &mut DiskFiles).unwrap();
+    assert!(!made.exact);
+    assert!(made.notes[0].contains("padded<1> has a left and a right hand"), "{:?}", made.notes);
 }
 
 /// The pin's copies in the plane of the plate, as (x, y) of each pin's axis.
@@ -587,6 +802,70 @@ fn a_followed_member_is_its_place_not_its_index() {
     assert!(report.notes.iter().any(|n| n.contains("the original of pattern")), "{:?}", report.notes);
     assert!(report.notes.iter().any(|n| n.contains("left out")), "{:?}", report.notes);
     assert_eq!(pins(&mut doc, last), [(10.0, 30.0), (40.0, 10.0)]);
+}
+
+/// Every hole of a plate moves, by hand from (35, 20) and the rest to (30, 20) and the rest, or
+/// each to where the next one was. A pin stands in one of them, held by a mate or by nothing, and
+/// its copies in the others. The held pin goes with its hole and the copies are in the others.
+/// One that nothing holds stays, and its copies lie from it as the holes lie from its own.
+#[test]
+fn copies_stay_in_their_holes_when_every_hole_moves() {
+    let dir = folder("all-move");
+    let (plate, pin) = (dir.join("plate.dwprt"), dir.join("pin.dwprt"));
+    cylinder(&pin, 4.0, 12.0);
+    let square = |x: f64, y: f64| [(-x, -y), (x, -y), (x, y), (-x, y)].map(|(a, b)| (30.0 + a, 25.0 + b));
+    let row = |from: f64| [0.0, 10.0, 20.0, 30.0].map(|x| (from + x, 25.0));
+    for (what, was, now) in [("inwards", square(25.0, 20.0), square(20.0, 15.0)), ("one along", row(10.0), row(20.0))] {
+        for (seed, held) in [(0, true), (2, true), (2, false), (3, true)] {
+            let what = format!("{what}, pin in hole {seed}, held: {held}");
+            let holes = plate_with_holes(&plate, &was);
+            let root = dir.join("rig.dwasm");
+            let _ = std::fs::remove_file(&root);
+            let mut doc = assembly(&root);
+            let p = doc.insert(reference(&root, &plate), Placement::IDENTITY).unwrap();
+            let s = doc.insert(reference(&root, &pin), at(was[seed].0, was[seed].1, 0.0)).unwrap();
+            doc.finish_loading();
+            if held {
+                // The wall of its own hole, and the pin's side.
+                let part = Document::open(&plate, kernel()).unwrap();
+                let body = part.body().unwrap();
+                let wall =
+                    part.kernel().face_carriers(body).unwrap().into_iter().find(|f| {
+                        f.axis.is_some_and(|a| (a.point.x - was[seed].0).hypot(a.point.y - was[seed].1) < 1e-6)
+                    });
+                let wall = FaceSelector::Picked(part.face_ref(wall.unwrap().id).unwrap());
+                let hole = EndpointSelector { path: path(p), face: wall };
+                doc.mate_concentric(
+                    "in",
+                    &hole,
+                    &face(s, GeneratorChoice::Side, None),
+                    Alignment::Aligned,
+                    false,
+                    false,
+                )
+                .unwrap();
+            }
+            let rule = doc.follow_rule(p, "Hole1", &[s], None).unwrap();
+            doc.put_pattern(None, vec![s], rule, Vec::new()).unwrap();
+            let in_order = |at: &[(f64, f64)]| {
+                let mut at = at.to_vec();
+                at.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                at
+            };
+            assert_eq!(pins(&mut doc, s), in_order(&was), "{what}");
+            move_holes(&plate, holes, &now);
+            let report = doc.rebuild();
+            assert_eq!((report.refusal, report.notes), (None, Vec::<String>::new()), "{what}");
+            // Not held, the pin is where it was: with holes one along, that is where a hole is.
+            let own = if held || what.starts_with("one along") {
+                (0.0, 0.0)
+            } else {
+                (was[seed].0 - now[seed].0, was[seed].1 - now[seed].1)
+            };
+            let wanted: Vec<_> = now.iter().map(|(x, y)| (x + own.0, y + own.1)).collect();
+            assert_eq!(pins(&mut doc, s), in_order(&wanted), "{what}");
+        }
+    }
 }
 
 /// Review 9: a 3 x 2 grid at 20 mm without its member at (20, 20), given a fourth column;

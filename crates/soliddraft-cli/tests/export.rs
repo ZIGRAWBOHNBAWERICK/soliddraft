@@ -35,9 +35,8 @@ fn obj_from_recipe_and_saved_part_records_the_mesh_and_export_tolerance() {
         .unwrap();
     assert!(plain.status.success(), "{}", String::from_utf8_lossy(&plain.stderr));
     let summary = String::from_utf8(plain.stdout).unwrap();
-    for control in unavailable {
-        assert!(summary.contains(control.as_str().unwrap()), "{summary}");
-    }
+    assert!(summary.contains("; not guaranteed: the angle limit"), "{summary}");
+    assert!(!summary.contains("route") && !summary.contains("control"), "{summary}");
     let text = std::fs::read_to_string(&recipe_obj).unwrap();
     assert_eq!(text.lines().filter(|l| l.starts_with("f ")).count(), 12);
     assert_eq!(text.lines().filter(|l| l.starts_with("g face_")).count(), 6);

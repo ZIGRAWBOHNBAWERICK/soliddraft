@@ -54,7 +54,7 @@ The system prompt tells the assistant to take only the proposals the user accept
 
 ## Fillet refusals
 
-When a fillet radius is too large and the kernel reports a limit, SolidDraft builds a smaller one on the same edges first: 0.01 mm under the limit, then half of it. A fillet under the limit can still be refused for another reason, so the Fillet form names and offers only a radius that was built. It also names any faces the kernel identified. A refused chamfer names a setback by the same rule. Choose **Apply … mm radius** to check and apply the correction as one undo step. The assistant keeps the current edge picks and checks that the corrected fillet and its downstream features still build. This works for new fillets and edits, with or without a provider key.
+When a fillet radius is too large and the kernel reports a limit, SolidDraft builds a smaller one on the same edges first: 0.01 mm under the limit, or under the smaller limit that such a try states, and at last half of it. A fillet under the limit can still be refused for another reason, so the Fillet form names and offers only a radius that was built. It also names any faces the kernel identified. A refused chamfer names a setback by the same rule. Choose **Apply … mm radius** to check and apply the correction as one undo step. The assistant keeps the current edge picks and checks that the corrected fillet and its downstream features still build. This works for new fillets and edits, with or without a provider key.
 
 ## Tools
 
@@ -62,8 +62,8 @@ A request may carry 20 strict tools, so the assistant has the ones it needs and 
 
 `feature` lists the faces and edges a feature made, with positions, planar faces' normals and sketch frames, the two faces each edge joins, and whether the edge is a convex outside edge or a concave inside corner. That is how the model finds "the inside corner" without a selection. For a sketch it also numbers the dimensions.
 
-`mass_properties` calculates a named feature's volume, area and centre of mass only on
-request. Normal editing, proposal previews, selection descriptions and `model_summary`
+`mass_properties` calculates a named feature's volume, area and centre of mass, or the
+part's without a name, only on request, and `mass_error` says how far off they may be. Normal editing, proposal previews, selection descriptions and `model_summary`
 read only previously requested results. Unmeasured summary and proposal quantities are
 JSON `null`, not zero; the property panel omits those rows until Inspect › Mass props
 is requested. New bodies start unmeasured, while undo can reuse an earlier body's result.

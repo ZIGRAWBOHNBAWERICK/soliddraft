@@ -504,14 +504,18 @@ mod tests {
         assert_eq!(import(&kernel), import(&fresh));
     }
 
-    /// STEP text of boxes, one statement a line.
+    /// STEP text of boxes, one statement a line. With `sheets`, each face is written as a spline
+    /// sheet and not as a plane.
     #[derive(Default)]
-    struct Text(Vec<String>);
+    struct Text {
+        lines: Vec<String>,
+        sheets: bool,
+    }
 
     impl Text {
         fn add(&mut self, statement: String) -> usize {
-            self.0.push(statement);
-            self.0.len()
+            self.lines.push(statement);
+            self.lines.len()
         }
 
         fn list(ids: &[usize]) -> String {
@@ -531,11 +535,32 @@ mod tests {
             self.add(format!("EDGE_CURVE('',#{start},#{end},#{line},.T.)"))
         }
 
-        fn face(&mut self, at: [f64; 3], normal: [f64; 3], across: [f64; 3], edges: &[(usize, bool)]) -> usize {
+        /// The plane through `at`, as a plane or as a spline sheet that reaches well past the box.
+        /// The sheet's u runs `across` and its v a quarter turn on, so both look along `normal`.
+        fn surface(&mut self, at: [f64; 3], normal: [f64; 3], across: [f64; 3]) -> usize {
+            if self.sheets {
+                let ([a, b, c], [x, y, z]) = (normal, across);
+                let on = [b * z - c * y, c * x - a * z, a * y - b * x];
+                let rows = [-100.0, 100.0].map(|u| {
+                    let row = [-100.0, 100.0].map(|v| {
+                        self.triple("CARTESIAN_POINT", std::array::from_fn(|k| at[k] + u * across[k] + v * on[k]))
+                    });
+                    format!("({})", Self::list(&row))
+                });
+                return self.add(format!(
+                    "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,({}),.PLANE_SURF.,.F.,.F.,.F.,(2,2),(2,2),\
+                     (0.,1.),(0.,1.),.UNSPECIFIED.)",
+                    rows.join(",")
+                ));
+            }
             let (at, normal) = (self.triple("CARTESIAN_POINT", at), self.triple("DIRECTION", normal));
             let across = self.triple("DIRECTION", across);
             let placed = self.add(format!("AXIS2_PLACEMENT_3D('',#{at},#{normal},#{across})"));
-            let plane = self.add(format!("PLANE('',#{placed})"));
+            self.add(format!("PLANE('',#{placed})"))
+        }
+
+        fn face(&mut self, at: [f64; 3], normal: [f64; 3], across: [f64; 3], edges: &[(usize, bool)]) -> usize {
+            let surface = self.surface(at, normal, across);
             let uses: Vec<usize> = edges
                 .iter()
                 .map(|(edge, along)| {
@@ -544,7 +569,7 @@ mod tests {
                 .collect();
             let around = self.add(format!("EDGE_LOOP('',({}))", Self::list(&uses)));
             let bound = self.add(format!("FACE_OUTER_BOUND('',#{around},.T.)"));
-            self.add(format!("ADVANCED_FACE('',(#{bound}),#{plane},.T.)"))
+            self.add(format!("ADVANCED_FACE('',(#{bound}),#{surface},.T.)"))
         }
 
         /// The closed shell of a box. Its corners are written `off` to one side of its planes
@@ -629,7 +654,7 @@ mod tests {
                  REPRESENTATION_CONTEXT('','') )"
             ));
             self.add(format!("ADVANCED_BREP_SHAPE_REPRESENTATION('',({}),#{context})", Self::list(solids)));
-            let data: String = self.0.iter().enumerate().map(|(i, text)| format!("#{}={text};\n", i + 1)).collect();
+            let data: String = self.lines.iter().enumerate().map(|(i, text)| format!("#{}={text};\n", i + 1)).collect();
             format!(
                 "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nFILE_NAME('','',(''),(''),'','','');\n\
                  FILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n{data}ENDSEC;\nEND-ISO-10303-21;\n"
@@ -910,6 +935,34 @@ mod tests {
             let fresh = CatallaxKernel::new();
             let again = fresh.import_step(&OpTag::new("box"), &request).unwrap();
             assert_eq!(told(&kernel, &first), told(&fresh, &again));
+        }
+    }
+
+    /// Exporters write flat faces as spline sheets too. Read exactly or within a tolerance, such a
+    /// face is a plane that looks out of the body, to draw on and to drill.
+    #[test]
+    fn a_box_of_flat_spline_sheets_has_six_flat_faces() {
+        for off in [0.0, 0.02] {
+            let mut text = Text { sheets: true, ..Text::default() };
+            let shell = text.shell([0.; 3], [20., 16., 12.], off, false);
+            let solid = text.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+            let kernel = CatallaxKernel::new();
+            let body = imported(&kernel, &text.file(solid));
+            let topology = kernel.topology(body).unwrap();
+            let centre = Vec3::new(10.0, 8.0, 6.0);
+            let mut ways: Vec<[i8; 3]> = topology
+                .faces
+                .iter()
+                .map(|face| {
+                    assert_eq!(face.surface, SurfaceKind::Plane, "off by {off}");
+                    let normal = face.normal.unwrap();
+                    assert!(normal.dot(face.centroid - centre) > 0.0, "off by {off}: {normal:?} looks in");
+                    [normal.x, normal.y, normal.z].map(|part| part.round() as i8)
+                })
+                .collect();
+            ways.sort_unstable();
+            ways.dedup();
+            assert_eq!(ways.len(), 6, "off by {off}: {ways:?}");
         }
     }
 

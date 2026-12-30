@@ -500,7 +500,8 @@ impl Document {
     }
 
     /// The part's revision: BLAKE3 over its canonical truth, unsaved edits included.
-    /// Equal while nothing about the part changed; a drawing or assembly pins it.
+    /// Equal while nothing about the part changed, and again once a change is undone; a drawing or
+    /// assembly pins it.
     pub fn semantic_hash(&self) -> ContentHash {
         as_stated(revision_hash(self.hashed_truth()), &self.stated_revision)
     }
@@ -1159,12 +1160,22 @@ pub(crate) fn unrecorded_hash(mut truth: Value) -> ContentHash {
     revision_hash(truth)
 }
 
-/// A part's semantic hash, which does not count the format tag.
+/// Puts the first number after the features' own in place of the counter for new ones. Undo leaves
+/// the counter where it was, so with it an added and undone feature would leave another part.
+fn leave_counter_out(map: &mut serde_json::Map<String, Value>) {
+    if let Some(Value::Array(features)) = map.get("features") {
+        let last = features.iter().filter_map(|f| f.get("id").and_then(Value::as_u64)).max().unwrap_or(0);
+        map.insert("next_feature".into(), (last + 1).into());
+    }
+}
+
+/// A part's semantic hash, which does not count the format tag or the counter for new features.
 fn revision_hash(mut truth: Value) -> ContentHash {
     if let Some(map) = truth.as_object_mut() {
         map.remove("format");
         // The features name each file by its hash, which covers the bytes.
         map.remove("sources");
+        leave_counter_out(map);
     }
     inline_hash(truth)
 }
@@ -1397,14 +1408,12 @@ fn shape_hash(mut truth: Value) -> ContentHash {
             map.remove(key);
         }
         if let Some(Value::Array(features)) = map.get_mut("features") {
-            // Preserve the historical hash encoding without including the id counter kept by undo.
-            let next = features.iter().filter_map(|f| f.get("id").and_then(Value::as_u64)).max().unwrap_or(0) + 1;
             for f in features.iter_mut().filter_map(Value::as_object_mut) {
                 f.remove("name");
                 f.remove("via_assistant");
             }
-            map.insert("next_feature".into(), next.into());
         }
+        leave_counter_out(map);
     }
     strip_labels(&mut truth);
     inline_hash(truth)

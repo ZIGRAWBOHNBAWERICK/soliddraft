@@ -800,7 +800,7 @@ impl<'a> Planner<'a> {
                     SizeKind::Diameter => 2.0 * radius,
                     SizeKind::Radius => radius,
                 };
-                let value = row.measured.first().copied().unwrap_or(value);
+                let value = row.nominal().first().copied().unwrap_or(value);
                 let mut dimension = Dimension::measured(kind, value, precision_for(value));
                 dimension.tolerance = *tolerance;
                 dimension.requirement = true;
@@ -859,11 +859,11 @@ impl<'a> Planner<'a> {
             }
             PmiKind::Location { from, to, tolerance, .. } => {
                 let (from, to) = (self.body.end(from)?, self.body.end(to)?);
-                let value = row.measured.first().copied().ok_or("the part could not measure it")?;
+                let value = row.nominal().first().copied().ok_or("the part could not measure it")?;
                 self.linear(None, source, &from, &to, value, *tolerance)?;
             }
             PmiKind::Width { flats: [a, b], tolerance } => {
-                let value = row.measured.first().copied().ok_or("the part could not measure it")?;
+                let value = row.nominal().first().copied().ok_or("the part could not measure it")?;
                 self.linear(None, source, &self.body.width_end(a)?, &self.body.width_end(b)?, value, *tolerance)?;
             }
             PmiKind::Chamfer { bevel, .. } | PmiKind::EdgeBreak { bevel, .. } => {
@@ -921,7 +921,7 @@ impl<'a> Planner<'a> {
                 let (first, second) = (anchor(a)?, anchor(b)?);
                 let on = first.2;
                 let out = self.outward(view.id, on, unit(view.xf.vector(n)));
-                let value = row.measured.first().copied().ok_or("the part could not measure it")?;
+                let value = row.nominal().first().copied().ok_or("the part could not measure it")?;
                 let mut d = Dimension::measured(DimensionKind::Angular, value, precision_for(value));
                 d.tolerance = Tolerance::Basic;
                 d.requirement = true;
@@ -1347,14 +1347,25 @@ pub(crate) fn anchors_on_item(
     entities.iter().flatten().all(|entity| features.iter().any(|faces| index.entity_on_faces(*entity, faces)))
 }
 
-pub(crate) fn authored_angle(annotation: &Annotation, part: &Part) -> Option<f64> {
-    let source @ PmiSource::Item { .. } = annotation.source.as_ref()? else { return None };
-    let row = row_of(source, &part.requirements.rows)?;
-    if row.applies() && matches!(row.item.kind, PmiKind::BasicAngle { .. }) {
-        row.measured.first().copied()
-    } else {
-        None
+/// The value of an imported dimension that its geometry in the view does not give: a basic
+/// angle, which keeps the side the part takes it on, and a design size the part states.
+pub(crate) fn authored_value(annotation: &Annotation, part: &Part) -> Option<f64> {
+    let rows = &part.requirements.rows;
+    if let PmiSource::Located { item, datum, micrometres } = annotation.source.as_ref()? {
+        let row = rows.iter().find(|row| row.item.id == *item && row.applies())?;
+        let same = |l: &&soliddraft_model::pmi::Located| {
+            l.datum == *datum && (l.value * 1000.0).round() as i64 == *micrometres && l.measured.is_some()
+        };
+        return row.located.iter().find(same).map(|located| located.value);
     }
+    let source @ PmiSource::Item { .. } = annotation.source.as_ref()? else { return None };
+    let row = row_of(source, rows).filter(|row| row.applies())?;
+    let authored = match row.item.kind {
+        PmiKind::BasicAngle { .. } => true,
+        PmiKind::Size { .. } | PmiKind::Location { .. } | PmiKind::Width { .. } => !row.stated.is_empty(),
+        _ => false,
+    };
+    row.nominal().first().copied().filter(|_| authored)
 }
 
 pub(crate) fn repaired_linear_matches(
@@ -1576,19 +1587,19 @@ fn update(annotation: &mut Annotation, row: &PmiRow, symbols: &crate::library::S
             d.tolerance = *tolerance;
             d.requirement = true;
             d.text = size_text(features.len(), *through, &symbols.times, &symbols.through);
-            if let Some(value) = row.measured.first() {
+            if let Some(value) = row.nominal().first() {
                 d.value = crate::DimValue::Measured { value: *value };
             }
         }
         (AnnotationKind::Dimension(d), PmiKind::Location { tolerance, .. } | PmiKind::Width { tolerance, .. }) => {
             d.tolerance = *tolerance;
             d.requirement = true;
-            if let Some(value) = row.measured.first() {
+            if let Some(value) = row.nominal().first() {
                 d.value = crate::DimValue::Measured { value: *value };
             }
         }
         (AnnotationKind::Dimension(d), PmiKind::BasicAngle { .. }) => {
-            if let Some(value) = row.measured.first() {
+            if let Some(value) = row.nominal().first() {
                 d.value = crate::DimValue::Measured { value: *value };
                 d.precision = precision_for(*value);
             }

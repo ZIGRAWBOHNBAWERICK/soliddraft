@@ -8,7 +8,7 @@ use soliddraft_assistant::{
     Caller,
     tools::{ToolOutput, call_checked},
 };
-use soliddraft_kernel_api::{BodyKind, CurveKind, SurfaceKind};
+use soliddraft_kernel_api::{BodyKind, CurveKind, SurfaceKind, TessellationParams};
 
 const CANONICAL: [&str; 5] = [
     include_str!("../../../ci/scenarios/canonical-p1.json"),
@@ -320,8 +320,18 @@ fn iges_cases(dir: &Path) {
                 assert_eq!(topology.kind, BodyKind::Sheet);
                 assert_eq!(topology.faces.len(), 1);
             } else {
-                assert!(topology.faces.iter().all(|face| face.surface == SurfaceKind::Spline));
+                // Flat spline sheets are planes, so the box takes the user's finest curve setting.
+                assert!(topology.faces.iter().all(|face| face.surface == SurfaceKind::Plane));
                 assert_eq!(topology.faces.len(), 6);
+                let finest = TessellationParams {
+                    chord_height: 0.0001 * topology.bbox.diagonal(),
+                    curve_angle_deg: 7.5,
+                    surface_angle_deg: 7.5,
+                    max_edge_length: 0.0,
+                    max_aspect_ratio: 0.0,
+                };
+                let mesh = state.doc.kernel().tessellate(body, &finest).unwrap();
+                assert!(!mesh.indices.is_empty(), "{case}");
                 let mass = state.doc.kernel().mass_properties(body).unwrap();
                 assert!((mass.volume - 6000.).abs() < 0.001 && (mass.area - 2200.).abs() < 0.001, "{case}: {mass:?}");
             }

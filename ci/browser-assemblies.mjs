@@ -52,6 +52,9 @@
 // Then the Motion panel on the same assembly: the floor mate is driven from the value it has to
 // one 12 mm higher two seconds later, solved by the page's worker, played to its end and saved
 // with nothing moved. The trays' clashes are looked for in the panel's list.
+// Then someone else's STEP assembly, whose parts are close and not exact
+// (ci/fixtures/import/loose-stack.step), is opened, saved and drawn: the parts hide each other in
+// its views, and the drawing is up to date as it is made.
 // Last, Pack and Go and the robot exports, which download: the rig packs into one zip,
 // whose files open again as the rig with every part found beside it and take a shaft
 // inserted on top; Export URDF downloads the URDF and its meshes as one zip, Export USD a
@@ -210,6 +213,7 @@ async function main() {
   const configured = await configuredExplode(v, trayAssembly, [tray, collar], mated);
   const controller = await mateController(v, trayAssembly, [tray, collar], mated);
   const motion = await motionPanel(v, trayAssembly, [tray, collar], mated);
+  await openedDrawing(v);
   const packAndGo = await packAndExport(v);
 
   fs.writeFileSync(path.join(out, 'assemblies.json'), JSON.stringify({ mated, reopened, alone, saved: path.basename(saved), joint, choice, bearing: bearingDrag, guarded, configured, controller, motion, packAndGo }, null, 1));
@@ -704,6 +708,25 @@ async function motionPanel(v, saved, files, mated) {
   check(Math.abs(height(shown) - start) < 1e-9, `closed, the tray stands ${height(shown)} mm up, not ${start}`);
   await v.stopped('motion at the end');
   return { floor, clashes: shown.timeline.clashes };
+}
+
+async function openedDrawing(v) {
+  step('open a STEP assembly of parts that are not exact, save it and make its drawing');
+  await v.load();
+  await v.choose('ci/fixtures/import/loose-stack.step', async () => v.click(await startTile(v, 'Open…')));
+  await v.assembly('stack', s => loaded(s) && s.components.length === 5 && s.components.every(c => c.state === 'DisplayReady'));
+  await save(v, 'stack saved', ['Disc.dwprt', 'Plate.dwprt']);
+  await v.command('Make drawing');
+  let drawn = null;
+  for (let t = 0; t < 900 && !drawn; t++) {
+    await v.stopped('stack drawing');
+    drawn = JSON.parse(await v.eval('window.wasmBindings.shown_drawing()'));
+    if (!drawn) await sleep(200);
+  }
+  await v.settle(2000);
+  drawn = JSON.parse(await v.eval('window.wasmBindings.shown_drawing()'));
+  await v.shot('17-stack-drawing');
+  check(drawn && drawn.tables === 1 && drawn.up_to_date === true, `the new drawing is ${JSON.stringify(drawn)}`);
 }
 
 async function mateController(v, saved, files, mated) {

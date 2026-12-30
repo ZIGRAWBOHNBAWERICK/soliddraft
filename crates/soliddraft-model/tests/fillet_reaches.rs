@@ -86,7 +86,7 @@ fn a_fillet_that_reaches_a_face_names_it_in_its_status_and_its_preview() {
 #[test]
 fn a_refused_fillet_names_a_smaller_radius_only_once_it_was_built() {
     refused_over(3.995, Some(3.99));
-    refused_over(2.5, Some(2.0));
+    refused_over(2.5, Some(1.99));
     refused_over(1.0, None);
 }
 

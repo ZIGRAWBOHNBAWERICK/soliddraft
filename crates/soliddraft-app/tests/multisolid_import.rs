@@ -139,6 +139,7 @@ fn flow(format: ImportFormat, source: &[u8]) {
             soliddraft_model::MirrorFeature {
                 plane: soliddraft_model::PlaneRef::Datum { datum: soliddraft_model::DatumPlane::Right, offset: 0.0 },
                 keep_original: false,
+                sources: Vec::new(),
             },
         ))));
         app.run_steps(6);

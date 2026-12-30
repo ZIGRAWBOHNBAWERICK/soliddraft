@@ -88,11 +88,12 @@ pub use cuts::files::HeldChange;
 pub use cuts::parts::{PartsWrite, SharedPart, SharedParts, WritePlan};
 pub use cuts::shape::{CutPartState, CutRole, Reached};
 pub use cuts::{
-    AssemblyCut, CutInto, CutKind, CutProfile, CutScope, CutStart, LastHole, NewCut, WrittenPart, hole_sizes,
+    AssemblyCut, CutInto, CutKind, CutProfile, CutScope, CutStart, LastHole, NewCut, RoundEdge, StartFace, WrittenPart,
+    hole_sizes,
 };
 pub use document::{
-    AssemblyDocument, Changes, EditError, ExactInput, LookedBelow, Opening, RebuildReport, RefChange, Selection,
-    ShownConfiguration, SourceReport, look_below,
+    AssemblyDocument, AssemblySnapshot, Changes, EditError, ExactInput, LookedBelow, Opening, RebuildReport, RefChange,
+    Selection, ShownConfiguration, SourceReport, look_below,
 };
 pub use file::{AssemblyPackage, CopyReader, FileError, RefCopy, TruthEntries};
 pub use interference::{
@@ -120,8 +121,8 @@ pub use pack::{
     Folders, HeldFiles, Pack, PackError, PackReport, PackRequest, PackSource, PackedFile, gather, pack_and_go, pack_zip,
 };
 pub use part_ops::{
-    DiskFiles, FollowSource, MirrorAxis, MirrorChoice, MirrorPlane, Mirrored, PlannedCopy, Publish, Replaced,
-    mirrored_placement,
+    DiskFiles, FollowSource, Hand, MirrorAxis, MirrorChoice, MirrorPlane, Mirrored, PlannedCopy, Publish, Replaced,
+    TurnedInside, mirrored_placement,
 };
 pub use path::{ComponentId, OccurrencePath, PatternId, SourceId, Step};
 pub use placement::{Aabb, Placement};

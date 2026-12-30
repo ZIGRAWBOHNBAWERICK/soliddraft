@@ -191,6 +191,7 @@ fn occurrences(s: &mut AssemblySession) -> Value {
             "mates": mates, "free": motions,
             "flexible": flags.has(Flags::ASSEMBLY).then_some(flexible),
             "fixed": s.doc.is_fixed(&path),
+            "suppressed": flags.has(Flags::SUPPRESSED),
         }));
     }
     Value::Object(out)
@@ -305,6 +306,11 @@ pub(crate) fn run(state: &mut AppState, name: &str, input: &Value) -> Option<Res
         "assembly_delete_component" => listed(input)
             .and_then(|paths| delete_components(state, &paths))
             .map(|()| json!({ "assembly": summary(state) })),
+        "assembly_set_suppressed" => input["suppressed"]
+            .as_bool()
+            .ok_or_else(|| "suppressed is true or false".to_owned())
+            .and_then(|suppressed| set_suppressed(state, &listed(input)?, suppressed))
+            .map(|said| json!({ "said": said, "assembly": summary(state) })),
         "assembly_set_fixed" => set_fixed_tool(state, input).map(|()| json!({ "assembly": summary(state) })),
         "assembly_update" => update_sources(state, None)
             .map(|report| {

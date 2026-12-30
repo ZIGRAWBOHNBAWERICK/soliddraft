@@ -294,15 +294,18 @@ fn straight_in(opened: &OpenedStep, index: usize, key: &str) -> bool {
     let edges = import.bodies()[body].definition().edges();
     match edges.iter().find(|edge| edge.name == key).map(|edge| &edge.curve) {
         Some(catallax_import::Curve::Line(..)) => true,
-        Some(catallax_import::Curve::BSpline(spline)) => {
-            let point = |p: &[Rational; 3]| Vec3::from(p.each_ref().map(Rational::to_f64_nearest));
-            written::in_line(&spline.geometry.controls().iter().map(point).collect::<Vec<_>>())
-        }
+        Some(catallax_import::Curve::BSpline(spline)) => spline_in_line(spline),
         Some(catallax_import::Curve::Retained(kept)) => {
             written::straight(kept.source(), kept.entity(), &mut Decider::default())
         }
         _ => false,
     }
+}
+
+/// Whether a spline edge of an opened file is straight.
+fn spline_in_line(spline: &catallax_import::StepSplineCurve) -> bool {
+    let point = |p: &[Rational; 3]| Vec3::from(p.each_ref().map(Rational::to_f64_nearest));
+    written::in_line(&spline.geometry.controls().iter().map(point).collect::<Vec<_>>())
 }
 
 /// Whether the edge of a numerical body is straight.
@@ -384,6 +387,10 @@ fn topology_of(this: &Approximate, opened: &OpenedStep, index: usize) -> KernelR
     let mut adjacency: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
     let mut faces = Vec::new();
     let drawn = super::drawn(&sample);
+    // How near one plane a spline sheet's points must stand, in the file's unit, to be that plane:
+    // as near as the file says its points may be.
+    let unit = written::unit_mm(import.parsed_source(), &mut dec);
+    let level = this.file_mm.zip(unit).map_or(0.0, |(stated, unit)| stated / unit);
     for face in definition.shells().iter().flat_map(|shell| &shell.faces) {
         let id = this.faces[&face.name];
         let triangles: Vec<_> = drawn
@@ -414,7 +421,7 @@ fn topology_of(this: &Approximate, opened: &OpenedStep, index: usize) -> KernelR
         }
         let (surface, normal) = match written_surface(import, &face.name, &mut dec) {
             Some(entity) => {
-                match written::surface(import.parsed_source(), entity, &mut dec) {
+                match written::surface(import.parsed_source(), entity, level, &mut dec) {
                     written::Stated::Plane(normal) => {
                         // A trim can turn a surface over, and the face's sense is against the trimmed one.
                         let turned = import.native_surface(entity).is_some_and(|surface| surface.faces_back());
@@ -469,6 +476,7 @@ fn topology_of(this: &Approximate, opened: &OpenedStep, index: usize) -> KernelR
                 catallax_import::Curve::Line(..) => CurveKind::Line,
                 catallax_import::Curve::Circle(..) => CurveKind::Circle,
                 catallax_import::Curve::Ellipse(..) => CurveKind::Ellipse,
+                catallax_import::Curve::BSpline(spline) if spline_in_line(spline) => CurveKind::Line,
                 catallax_import::Curve::BSpline(..) => CurveKind::Spline,
                 catallax_import::Curve::Hyperbola(..) => CurveKind::Other,
             },
@@ -647,15 +655,15 @@ fn checked_topology(
             }
         }
         let surface = model.geom().surface(face.surface);
-        let (origin, normal) =
-            convert::outward_plane(surface, face.sense).map_err(|error| crate::query_error("face_plane", error))?;
+        let (origin, normal) = convert::outward_plane(surface, face.sense, 0.0)
+            .map_err(|error| crate::query_error("face_plane", error))?;
         let centroid = match (origin, normal) {
             (Some(origin), Some(normal)) => centroid + normal * (origin.dot(normal) - centroid.dot(normal)),
             _ => centroid,
         };
         faces.push(FaceInfo {
             id,
-            surface: convert::surface_kind(surface),
+            surface: convert::surface_kind(surface, 0.0),
             normal,
             accuracy: FaceAccuracy::Unknown,
             area,
@@ -673,8 +681,9 @@ fn checked_topology(
         let points: Vec<_> = polyline.vertices.iter().map(|vertex| Vec3::from(sample.positions[*vertex])).collect();
         let length = points.windows(2).map(|points| points[0].distance(points[1])).sum();
         let edge = model.edge(native);
-        let curve = match model.geom().curve(edge.curve).kind() {
-            catallax_shapes::CurveKind::Line => CurveKind::Line,
+        let curve = model.geom().curve(edge.curve);
+        let curve = match curve.kind() {
+            _ if in_line(curve) => CurveKind::Line,
             catallax_shapes::CurveKind::Circle => CurveKind::Circle,
             catallax_shapes::CurveKind::Ellipse => CurveKind::Ellipse,
             catallax_shapes::CurveKind::BSpline => CurveKind::Spline,

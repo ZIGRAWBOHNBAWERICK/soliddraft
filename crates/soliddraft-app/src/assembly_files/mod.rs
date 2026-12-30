@@ -41,7 +41,7 @@ pub enum FilesAction {
 pub const BROWSER_PACK: &str = "The browser has no folders: Pack and Go downloads one zip";
 
 /// Why there is nothing to pack yet.
-pub const SAVE_FIRST: &str = "save the assembly first: Pack and Go copies the files as they are saved";
+pub const SAVE_FIRST: &str = "Save the assembly first: Pack and Go copies the files as they are saved";
 
 /// The drawing crate's repoint, as Pack and Go takes it.
 fn repoint(bytes: &[u8], model: &DocRef) -> Result<Vec<u8>, String> {

@@ -14,7 +14,7 @@ assignment affects that configuration; Use inherited material removes its overri
 The panel and mass use the visible configuration. Each assignment is one undo step,
 and the part stores its material and default appearance for reopening.
 
-Calculate mass runs the existing measurement worker while the interface stays
+Calculate mass does what Inspect, Mass props does, while the interface stays
 responsive. The panel shows volume in mm³ and mass in kg, using the stored density.
 A missing material or density leaves mass unknown. A field preview has no measured
 solid volume and cannot supply a density-based mass through this panel.

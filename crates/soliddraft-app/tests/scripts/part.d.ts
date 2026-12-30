@@ -2248,8 +2248,16 @@ interface Part {
     made: string[];
   };
 
-  /** Mirror the part's body in a plane. */
+  /**
+   * Mirror features, or the whole body, in a plane. Mirror the named features, or omit features to
+   * mirror the whole body.
+   */
   mirror(input: {
+    /**
+     * Bosses, cuts, holes, chamfers or rounds to mirror, which needs keep_original true; empty
+     * mirrors the whole body, left out does the same
+     */
+    features?: string[];
     /** true unites the reflection with the original */
     keep_original: boolean;
     /** `top`, `front`, `right`, a reusable plane name, or a planar face's name */
@@ -2485,10 +2493,15 @@ interface Part {
     made: string[];
   };
 
-  /** Change whether a mirror keeps the original. */
+  /** Change what a mirror copies or whether it keeps the original. */
   edit_mirror(input: {
     /** The feature's tree name, such as Fillet1 */
     feature: string;
+    /**
+     * Bosses, cuts, holes, chamfers or rounds to mirror, which needs keep_original true; empty
+     * mirrors the whole body, left out keeps the mirror's choice
+     */
+    features?: string[];
     /** true unites the reflection with the original */
     keep_original: boolean;
   }): {

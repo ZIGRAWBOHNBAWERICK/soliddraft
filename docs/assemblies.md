@@ -220,7 +220,13 @@ it as they read any assembly. Every other configuration keeps its own state in i
   configurations kept part configurations leaves what each component shows as it is. A
   part or sub-assembly configuration that its file no longer has gives way to the one the
   file was saved in, and the change says so.
-- A mate on a suppressed part holds nothing until the part is back. Unsuppressing works
+- **Suppress** leaves the chosen components, or parts inside a sub-assembly, out of the active
+  configuration, and **Unsuppress** takes them back. They are on a part's right-click menu, in
+  the command palette and in the Configurations panel, which lists what the active one leaves
+  out. Tools use `assembly_set_suppressed` or `assembly_parts`, and scripts
+  `soliddraft asm suppress`.
+- A mate on a suppressed part holds nothing until the part is back, and the tree and the
+  message say which. Unsuppressing works
   out the same things again, and is refused when the mates cannot all hold.
 - A sub-assembly placed in a configuration that is not its saved one shows what activating
   that configuration in its own file would: the row's choices, with mates, followed patterns
@@ -1009,7 +1015,7 @@ one. Moving a part of a rigid sub-assembly moves the sub-assembly.
 | move by a rigid motion in the root's frame | `move_by(&paths, &delta)` |
 | hide, show | `set_hidden(&paths, bool)` |
 | colour, or remove the colour | `set_colour(&paths, Option<Appearance>)` |
-| suppress, unsuppress | `set_suppressed(&paths, bool)` |
+| suppress, unsuppress | `set_suppressed(&paths, bool)`, `suppressed()`, `waiting_mates()` |
 | insert a part or assembly | `insert(doc_ref, placement)` |
 | pattern components, or change a pattern | `put_pattern(id, seeds, rule, skipped)` |
 | delete a pattern | `delete_pattern(id)` |
@@ -1106,12 +1112,18 @@ later edit or Update.
 ### Mirror
 
 Components are mirrored across the Right, Front or Top plane, or a flat face. A placement
-cannot reflect, so each component, and each part inside a mirrored sub-assembly, is one of:
+cannot reflect, so each component, and each part inside a mirrored sub-assembly, is one of
+two things. Unless one is chosen, a component is whichever is its mirror image: the same
+part when it is symmetric, and an opposite hand when it has a left and a right hand. A part
+inside an opposite-hand sub-assembly is an opposite hand unless chosen, and a mesh is always
+the same one turned.
 
-- **The same part**, turned: its own axis facing the plane (or the one chosen) is flipped
-  about the middle of the exact box round all its bodies, then the whole is reflected. The result is the exact
-  mirror image when the part is symmetric about that plane. A flexible sub-assembly stays
-  flexible and keeps its pose.
+- **The same part**, turned: one of its own axes is flipped about the plane it is symmetric
+  in, then the whole is reflected. The axis is the one facing the mirror plane when the part
+  is symmetric along it, or else another it is symmetric along. A flexible sub-assembly stays
+  flexible and keeps its pose. Chosen for a part with a hand, the copy is flipped about the
+  middle of its box and is not the mirror image. The panel says so before it is made, and
+  the result, the assistant's card and `soliddraft asm mirror --same` say so too.
 - **An opposite hand**: a new file, "<name> (mirrored)" beside the source unless named.
   A part's holds the source's features and a final Mirror of each body across its Right
   plane, in every configuration that has the body, and records the source and its revision
@@ -1120,6 +1132,13 @@ cannot reflect, so each component, and each part inside a mirrored sub-assembly,
   in the pose they show, and no mates. Colours the assembly or the sub-assembly gives are
   kept. One file serves every copy of a part, or of a sub-assembly in the same pose with
   the same choices; another pose gets a file of its own.
+
+Whether a part is symmetric is read from its shape (`part_ops/hand.rs`), not its features.
+Its edges and faces are reflected in the plane square to each of its axes, and all of them
+must land on the part again. Lines, circles, planes, cylinders and spheres are compared to
+1e-6 mm and other shapes on samples within 0.001 mm. A part known only within a tolerance is
+compared within that. A part symmetric only in a slanted plane, or whose shape cannot be read
+that closely, gets an opposite hand, which is always the mirror image.
 
 Update makes an opposite hand again when its source has changed, keeping its identity, so
 mates on it stay, and the pose and choices it was mirrored with. The source is found as a
@@ -1144,6 +1163,10 @@ The places are read again on Update, on Replace and when the component shows ano
 configuration. Each place keeps its number, so a member is known by its place: the sketch
 point, the row and column of a part's own pattern, or the position of a hole. With as many
 holes as before, the ones elsewhere are the same holes moved. In another part, put in the followed one's place, the feature is found by its name.
+When some or all of as many holes have moved, they are paired with the ones before in the order
+the feature has them, which each place records (`order`). The numbers do not say it, since the
+seed's place is number 0 wherever it comes. A seed that mates hold goes with its hole by that
+order too, so its copies do as well, also when a hole is now where another was.
 If the feature is gone, or the place the seed sits at, the copies stay where they were and
 the result says so; it also says when a place left out is gone.
 A place the part does not have any more stays in the rule, marked `"gone": true`: no
@@ -1187,7 +1210,12 @@ The start is kept in its part's own frame, on the face it names, and every other
 found by the line, so the cut follows the parts when they move and follows that face when
 its part changes. A start whose face is gone cuts nothing and says so. While the part it
 starts on is suppressed, the holes in the other parts stay where they last were: only that
-one part is gone. Deleting that part deletes the cut. A cut on a pattern's copy stays with
+one part is gone. In the panel the start is given by its position on the face, counted from the
+part's origin square onto the face as a Hole's is, or by its distances from two straight edges.
+Both say where it is, also when the cut is opened again, and move it when typed. The view shows
+the point and the two distances. A click on a round edge, or by its centre or the middle of the
+face, starts at that centre. The distances are not kept as such: when the part changes size the
+start keeps its position. Deleting that part deletes the cut. A cut on a pattern's copy stays with
 that copy when the pattern changes. Suppression is per configuration (`cuts_off` in a
 configuration's state). A new cut is in the active configuration only unless it is asked for
 all. A sub-assembly's cuts apply wherever it is placed, and its opposite hand has them
@@ -1662,7 +1690,7 @@ way with files handed to the page in place of a folder; see [web.md](web.md).
   [reports](#mass-properties) in the property area; the bill has **Export CSV**.
 - **Right-click** a part in the view or its row in the tree for one menu: Start sketch on
   the flat face under the pointer, Edit part, Open part, Mate, Move, Fix or Float, Hide,
-  Isolate, Colour, Replace, more under More part actions, and Delete. Mate starts with the
+  Isolate, Suppress, Colour, Replace, more under More part actions, and Delete. Mate starts with the
   face clicked. Move opens the placement fields with the keyboard in the first and puts a
   handle on the part (below). Isolate
   hides everything else and is one undo step; **Show all parts**, on the menu of empty

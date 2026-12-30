@@ -180,6 +180,28 @@ pub(crate) fn all_hidden(state: &AppState) -> bool {
     !picked.is_empty() && picked.iter().all(|path| hidden.contains(path))
 }
 
+/// Whether everything chosen is suppressed by its own choice, so the command brings it back.
+pub(crate) fn all_suppressed(state: &AppState) -> bool {
+    let picked = super::picked(state);
+    let suppressed = state.assembly.session.as_ref().map(|s| s.doc.suppressed()).unwrap_or_default();
+    !picked.is_empty() && picked.iter().all(|path| suppressed.contains(path))
+}
+
+/// Why what is chosen cannot be suppressed or brought back, if it cannot.
+pub(crate) fn not_suppressible(state: &AppState) -> Option<String> {
+    let picked = super::picked(state);
+    if picked.is_empty() {
+        return Some("Select a component".to_owned());
+    }
+    let s = state.assembly.session.as_ref()?;
+    let table = s.doc.table();
+    picked.iter().find_map(|path| {
+        let row = table.find(&path.parent().filter(|parent| !parent.is_root())?)?;
+        let name = table.flags(row).has(Flags::SUPPRESSED).then(|| s.doc.listed_label(row))?;
+        Some(format!("{name} is suppressed, and its parts with it. Unsuppress {name} first"))
+    })
+}
+
 /// Why what is chosen cannot be moved, if it cannot.
 pub(crate) fn held(state: &AppState) -> Option<String> {
     let chosen = super::picked(state);

@@ -711,7 +711,7 @@ fn remeasure(
     symbols: &Symbols,
     part: &Part,
 ) -> Option<ChangedValue> {
-    let authored_angle = crate::pmi_items::authored_angle(a, part);
+    let authored = crate::pmi_items::authored_value(a, part);
     let originals: Vec<_> = entities
         .iter()
         .map(|e| match e {
@@ -745,10 +745,14 @@ fn remeasure(
                     d.chamfer_angle = Some(crate::model_items::round_value(angle));
                     size
                 })
-            } else if d.kind == crate::DimensionKind::Angular {
-                authored_angle.or_else(|| measure(&d.kind, d.dim_type, &geometry, &ctx.xf))
             } else {
-                measure(&d.kind, d.dim_type, &geometry, &ctx.xf)
+                // Its geometry still has to measure, or it has lost what it is on.
+                let measured = measure(&d.kind, d.dim_type, &geometry, &ctx.xf);
+                if d.kind == crate::DimensionKind::Angular {
+                    authored.or(measured)
+                } else {
+                    measured.and(authored).or(measured)
+                }
             };
             if matches!(d.value, DimValue::Measured { .. }) && measured.is_none() {
                 a.state = AnnotationState::Dangling {

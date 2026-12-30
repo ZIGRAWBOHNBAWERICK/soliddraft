@@ -643,6 +643,14 @@ pub enum PatternLayout {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         skipped: Vec<[u32; 2]>,
     },
+    /// Copy 1 is reflected in a plane. Only features are copied this way; a whole body
+    /// is mirrored by [`Kernel::mirror`].
+    Mirror {
+        /// A point on the mirror plane.
+        plane_origin: Vec3,
+        /// The mirror plane's normal.
+        plane_normal: Vec3,
+    },
 }
 
 impl PatternLayout {
@@ -651,6 +659,7 @@ impl PatternLayout {
     pub fn copies(&self) -> Vec<(u32, [u32; 2])> {
         match self {
             Self::Linear { count, .. } | Self::Circular { count, .. } => (1..*count).map(|k| (k, [k, 0])).collect(),
+            Self::Mirror { .. } => vec![(1, [1, 0])],
             Self::Grid { count, second_count, skipped, .. } => (0..*second_count)
                 .flat_map(|j| (0..*count).map(move |i| [i, j]))
                 .filter(|cell| *cell != [0, 0] && !skipped.contains(cell))
@@ -1405,10 +1414,12 @@ impl MassEstimate {
     /// "estimate", with the volume's likely error rounded up when it is known. Volume and
     /// mass are off by the same share.
     pub fn words(&self) -> String {
-        match self.volume_error {
-            Some(share) => format!("estimate, within about {}%", percent_up(share)),
-            None => "estimate".into(),
-        }
+        self.within().map_or("estimate".into(), |within| format!("estimate, {within}"))
+    }
+
+    /// The volume's likely error in words, "within about 0.8%", when it is known.
+    pub fn within(&self) -> Option<String> {
+        self.volume_error.map(|share| format!("within about {}%", percent_up(share)))
     }
 
     /// The estimate for a total: these shares of these amounts. The error is unknown when
@@ -2802,8 +2813,9 @@ pub trait Kernel: Send + Sync {
 
     /// Writes a solid as [`Kernel::export_step`] does, with its manufacturing
     /// information as AP242 PMI on the faces it applies to. Every dimension's nominal
-    /// value is measured on the body; `nominal` fields are not read. A hole's head sizes
-    /// and drill depth are the ones [`pmi::PmiForStep::holes`] gives for it.
+    /// value is the one [`pmi::PmiForStep::stated`] gives for it, or else is measured on the
+    /// body; `nominal` fields are not read. A hole's head sizes and drill depth are the ones
+    /// [`pmi::PmiForStep::holes`] gives for it.
     fn export_step_with_pmi(
         &self,
         body: BodyId,

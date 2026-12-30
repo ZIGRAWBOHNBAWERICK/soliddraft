@@ -326,7 +326,7 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
     let mut cancelled = false;
     egui::Window::new("Exporting").collapsible(false).resizable(false).in_middle(ctx).open(&mut open).show(ctx, |ui| {
         ui.label(file_name(&running.path));
-        ui.add(egui::ProgressBar::new(running.done).desired_width(240.0).show_percentage());
+        crate::look::progress(ui, egui::ProgressBar::new(running.done).desired_width(240.0).show_percentage());
         let button = ui.button("Cancel");
         #[cfg(target_arch = "wasm32")]
         crate::web::show_control("Cancel export", button.rect);

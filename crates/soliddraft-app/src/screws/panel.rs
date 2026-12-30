@@ -188,22 +188,15 @@ pub(super) fn offers(state: &mut AppState) -> Vec<Offer> {
 
 /// Opens the panel, and closes every other one of the assembly.
 pub(super) fn open(state: &mut AppState) {
-    if state.assembly.screws.open {
+    if state.assembly.screws.open && state.properties_shown() {
         return close(state);
     }
     if state.assembly.session.is_none() {
         return;
     }
-    state.assembly.mate.open = false;
-    state.assembly.interference.open = false;
-    state.assembly.configure.open = false;
-    state.assembly.form.open = false;
-    state.assembly.report.open = None;
-    state.assembly.part_ops = Default::default();
-    state.assembly.cuts = Default::default();
+    state.assembly.close_panels();
     state.assembly.screws = Draft { open: true, ..Draft::default() };
-    // Where the property area is a sheet, as in the browser, the panel opens it.
-    state.options_details = true;
+    state.show_properties();
 }
 
 pub(super) fn close(state: &mut AppState) {

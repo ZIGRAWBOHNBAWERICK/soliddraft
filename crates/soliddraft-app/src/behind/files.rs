@@ -128,11 +128,11 @@ fn names(files: &[&Written]) -> Vec<String> {
 /// writes them too.
 pub(super) fn so_do(state: &AppState, shown: Shown, again: bool) -> String {
     let files = of(state, shown);
-    let also = if again { ", which Update writes again" } else { "" };
+    let (also, all) = if again { (", and Update writes it again", ", and Update writes them again") } else { ("", "") };
     match files.len() {
         0 => String::new(),
-        1 => format!(" So does {}{also}.", file_name(&files[0].path)),
-        _ => format!(" So do {}{also}.", listed(&names(&files))),
+        1 => format!(" The file {} does too{also}.", file_name(&files[0].path)),
+        _ => format!(" The files {} do too{all}.", listed(&names(&files))),
     }
 }
 

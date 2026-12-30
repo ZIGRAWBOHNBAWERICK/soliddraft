@@ -65,7 +65,7 @@ use request::RequestPolicy;
 pub use request::{APP_REQUEST_WORK, APP_WORK_TARGET, EDIT_STOPGAP_WORK, RequestWork, with_request_allowance};
 
 /// The pinned Catallax application entry revision.
-pub const CATALLAX_REVISION: &str = "eef441f97f2e783768c8ed97bd1f15a5ada2cb00";
+pub const CATALLAX_REVISION: &str = "c1ff99d88777a3869fd5d4e17db4d6740db0555f";
 
 /// An in-process Catallax backend. There is no global kernel state or kernel thread.
 #[derive(Default)]
@@ -1010,6 +1010,7 @@ impl CatallaxKernel {
                     | OpKind::Fillet
                     | OpKind::Chamfer
                     | OpKind::Pattern
+                    | OpKind::Mirror
                     | OpKind::Bend
                     | OpKind::Twist
             )
@@ -3253,6 +3254,8 @@ impl Kernel for CatallaxKernel {
         before: Option<BodyId>,
         layout: &PatternLayout,
     ) -> KernelResult<OpResult> {
+        let mirrored = matches!(layout, PatternLayout::Mirror { .. });
+        let kind = if mirrored { OpKind::Mirror } else { OpKind::Pattern };
         self.observe("pattern_feature", || {
             let state = self.state()?;
             if state.within_tolerance(body).is_none() {
@@ -3283,7 +3286,7 @@ impl Kernel for CatallaxKernel {
                     }
                     let step = json!({"op":"tolerant_cut_pattern", "base":cut["target"],
                         "tool":cut["tool"], "layout":layout});
-                    return self.operation_reading(state, tag, OpKind::Pattern, &[body], &[base], &[], step, way);
+                    return self.operation_reading(state, tag, kind, &[body], &[base], &[], step, way);
                 }
                 let graph = source_body
                     .steps
@@ -3299,12 +3302,15 @@ impl Kernel for CatallaxKernel {
                 context.extend(before);
                 let step = json!({"op":"feature_pattern", "base":state.get(body)?.result,
                     "source":source_body.result, "before":before_body.map(|b| &b.result), "graph":graph, "layout":layout});
-                self.operation_reading(state, tag, OpKind::Pattern, &[body], &context, &[], step, way)
+                self.operation_reading(state, tag, kind, &[body], &context, &[], step, way)
             })
         })
-        .map_err(|error| match error {
-            KernelError::Unavailable(_) => feature_pattern::refusal(""),
-            other => other,
+        .map_err(|error| {
+            let error = match error {
+                KernelError::Unavailable(_) => feature_pattern::refusal(""),
+                other => other,
+            };
+            if mirrored { feature_pattern::of_a_mirror(error) } else { error }
         })
     }
 
@@ -4179,7 +4185,8 @@ impl Kernel for CatallaxKernel {
             let solid = self.solid(body)?;
             let (on_model, views) = pmi::on_model(&solid, body, pmi)?;
             let write = || step::export(&solid.app, options, Some(&on_model));
-            lattice::export_allowance("export_step", write).map(|(export, _)| StepExport { views, ..export })
+            let (export, _) = lattice::export_allowance("export_step", write)?;
+            Ok(StepExport { views, text: pmi::state_nominals(export.text, pmi)?, ..export })
         })
     }
 

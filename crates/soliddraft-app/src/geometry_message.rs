@@ -249,16 +249,22 @@ fn translate(message: &str) -> String {
             None => format!("A fillet this size does not fit between {faces}. Try a smaller radius."),
         };
     }
-    if let Some((message, _)) = message.split_once(soliddraft_model::BLENDS_MEET) {
+    if let Some((message, at)) = message.split_once(soliddraft_model::BLENDS_MEET) {
+        let which = |kind: &str| match at.trim().strip_prefix("at ") {
+            Some(faces) => format!("The {kind} at {faces} meet each other."),
+            None => format!("These {kind} meet each other."),
+        };
         if message.contains("chamfer") {
+            let which = which("chamfers");
             return match builds_at(message) {
-                Some(size) => format!("These chamfers meet each other. Try setbacks of {size} mm."),
-                None => "These chamfers meet each other. Try smaller setbacks.".into(),
+                Some(size) => format!("{which} Try setbacks of {size} mm."),
+                None => format!("{which} Try smaller setbacks."),
             };
         }
+        let which = which("fillets");
         return match builds_at(message) {
-            Some(radius) => format!("These fillets meet each other. Try a radius of {radius} mm."),
-            None => "These fillets meet each other. Reduce the radius or round fewer edges.".into(),
+            Some(radius) => format!("{which} Try a radius of {radius} mm."),
+            None => format!("{which} Reduce the radius or round fewer edges."),
         };
     }
     let (message, reaches) = match message.split_once(soliddraft_model::RUNS_INTO) {
@@ -751,6 +757,15 @@ mod tests {
         assert_eq!(for_user(&refusal("")), "These chamfers meet each other. Try smaller setbacks.");
         let refusal = format!("fillet.unsupported-overflow: a{}", soliddraft_model::BLENDS_MEET);
         assert_eq!(for_user(&refusal), "These fillets meet each other. Reduce the radius or round fewer edges.");
+        let refusal = format!(
+            "fillet.unsupported-overflow: a; builds at 4.99 mm; radius limit 5 mm{} at Boss-Extrude1 · Side of line 1 \
+             and Hole1 · Wall",
+            soliddraft_model::BLENDS_MEET
+        );
+        assert_eq!(
+            for_user(&refusal),
+            "The fillets at Boss-Extrude1 · Side of line 1 and Hole1 · Wall meet each other. Try a radius of 4.99 mm."
+        );
     }
 
     #[test]

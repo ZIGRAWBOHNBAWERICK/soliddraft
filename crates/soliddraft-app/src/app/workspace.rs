@@ -1095,7 +1095,7 @@ impl SolidDraftApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.state.saved_checks.closing = true;
             let waits = if writing { "Finishing the file being written" } else { "Reading the saved file again" };
-            self.state.note(format!("{waits} before closing. Close again to quit now"), NoteKind::Info);
+            self.state.note(format!("{waits} before closing. Close again to quit now"), NoteKind::Refused);
         } else if !running && self.state.saved_checks.closing {
             self.state.saved_checks.closing = false;
             // Changes made since the close was asked for keep the window.
@@ -1159,6 +1159,8 @@ impl eframe::App for SolidDraftApp {
         crate::properties::show_appearance_editor(root.ctx(), &mut self.state);
         let ctx = &root.ctx().clone();
         log::debug!("ui frame {}", self.frame);
+        crate::answers::begin(ctx, &mut self.state);
+        crate::windows::lists_reach_the_window(ctx);
         self.state.doc.set_repaint(ctx);
         #[cfg(not(target_arch = "wasm32"))]
         self.state.doc.set_curved_surfaces(self.state.graphics.curved_surfaces);
@@ -1302,7 +1304,11 @@ impl eframe::App for SolidDraftApp {
         crate::generators::panel::window(ctx, &mut self.state);
         self.building(ctx);
         crate::preferences::window(ctx, &mut self.preferences, &mut self.state);
+        crate::answers::show(ctx, &mut self.state);
         self.apply_actions(ctx);
+        if self.state.answers.owed() {
+            ctx.request_repaint();
+        }
         crate::form_keys::end_frame(ctx);
         self.leave_start_page();
         #[cfg(target_arch = "wasm32")]

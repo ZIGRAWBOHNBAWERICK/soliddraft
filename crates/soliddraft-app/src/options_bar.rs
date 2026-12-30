@@ -545,6 +545,7 @@ fn details_sheet(ui: &mut egui::Ui, state: &mut AppState, anchor: egui::Rect) {
                     if ui.button("Close options").clicked() {
                         state.options_details = false;
                     }
+                    crate::answers::host(ui, state, crate::answers::Host::Sheet);
                     state.properties_in_sheet = true;
                     if state.assembly.is_active() {
                         crate::assembly::properties(ui, state);

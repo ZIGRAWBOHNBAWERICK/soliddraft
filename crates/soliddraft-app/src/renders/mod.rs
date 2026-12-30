@@ -313,7 +313,7 @@ pub fn poll(state: &mut AppState) {
     let done = made.and_then(write).map_err(|why| crate::geometry_message::for_user(&why));
     crate::behind::wrote(state, path, done.clone().map(|()| vec![path.clone()]));
     match done {
-        Ok(()) => state.note(format!("Wrote {name}"), NoteKind::Ok),
+        Ok(()) => state.note(format!("Wrote {name}"), NoteKind::Answer),
         Err(why) => state.note(why, NoteKind::Error),
     }
 }

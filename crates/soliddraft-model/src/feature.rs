@@ -1305,6 +1305,10 @@ pub struct ImportStepFeature {
     /// was written in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pose: Option<soliddraft_kernel_api::ImportPose>,
+    /// The name the file gives this body, when it gives it one: what the body is called
+    /// until the user names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_name: Option<String>,
 }
 
 fn is_zero_u32(v: &u32) -> bool {
@@ -1336,12 +1340,20 @@ impl ImportStepFeature {
             face_names: BTreeMap::new(),
             new_ordinals_from: 0,
             pose: None,
+            body_name: None,
         }
     }
 
     /// True when `sha256` is the hash of `source`.
     pub fn hash_matches(&self) -> bool {
         self.sha256 == self.source.sha256()
+    }
+
+    /// Takes the name the file gives this import's body. `labels` are the file's, by the
+    /// keys of its `solids`; an import of a whole file has the name of its one solid.
+    pub fn take_body_name(&mut self, solids: &[String], labels: &BTreeMap<String, String>) {
+        let only = || solids.first().filter(|_| solids.len() == 1);
+        self.body_name = self.source_solid.as_ref().or_else(only).and_then(|key| labels.get(key)).cloned();
     }
 }
 

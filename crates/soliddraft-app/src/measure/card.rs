@@ -35,7 +35,7 @@ pub(crate) fn keys(ctx: &egui::Context, state: &mut AppState) {
     });
     if copy && let Some(text) = state.measure.answer().map(|a| a.text(state.measure.shows_along())) {
         ctx.copy_text(text);
-        state.note("Copied the measurement", NoteKind::Ok);
+        state.note("Copied the measurement", NoteKind::Answer);
     }
     if escape {
         if state.measure.picks.is_empty() {
@@ -287,6 +287,6 @@ fn panel(ui: &mut egui::Ui, state: &mut AppState, rect: Rect, along: bool) {
     if let Some(text) = copied {
         let said = if text.contains('\n') { "Copied the measurement".into() } else { format!("Copied {text}") };
         ui.ctx().copy_text(text);
-        state.note(said, NoteKind::Ok);
+        state.note(said, NoteKind::Answer);
     }
 }

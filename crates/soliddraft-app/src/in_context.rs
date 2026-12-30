@@ -243,7 +243,7 @@ fn sketch_on_face(state: &mut AppState, path: &OccurrencePath) {
     }
     let Some((_, face)) = state.assembly.sketch_on.take_if(|(asked, _)| asked == path) else { return };
     if state.sketch.is_some() {
-        return state.note("A sketch is open in this part. Close it, then start one on the face", NoteKind::Info);
+        return state.note("A sketch is open in this part. Close it, then start one on the face", NoteKind::Refused);
     }
     let model = state.doc.model();
     // Read from the part's own surface: the view's triangles only suggested that it is flat.
@@ -254,7 +254,7 @@ fn sketch_on_face(state: &mut AppState, path: &OccurrencePath) {
     });
     match found {
         Ok(face) => state.push(AppAction::StartSketchOn(SketchPlane::Face { face })),
-        Err(why) => state.note(format!("Pick the face again: {why}"), NoteKind::Info),
+        Err(why) => state.note(format!("Pick the face again: {why}"), NoteKind::Refused),
     }
 }
 

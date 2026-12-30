@@ -159,11 +159,12 @@ impl StatusNote {
             NoteKind::Info => theme::muted(),
             NoteKind::Ok => theme::ok(),
             NoteKind::Warn => theme::warn(),
-            NoteKind::Error => theme::error(),
+            NoteKind::Error | NoteKind::Refused => theme::error(),
+            NoteKind::Answer => theme::ok(),
         };
         Self {
             // A note that something was done names files and views, and gives no refusal to word.
-            text: if note.plain || note.kind == NoteKind::Ok {
+            text: if note.plain || matches!(note.kind, NoteKind::Ok | NoteKind::Answer) {
                 note.text.clone()
             } else {
                 crate::geometry_message::for_user(&note.text)
@@ -350,8 +351,10 @@ impl CommandLine {
 /// share a label, the one the context offers wins.
 pub fn named(name: &str, context: Context) -> Option<&'static CommandSpec> {
     let name = name.trim().to_lowercase();
-    let found: Vec<&'static CommandSpec> =
-        commands::all().iter().filter(|c| c.in_app() && (c.id == name || c.label.to_lowercase() == name)).collect();
+    let called = |c: &CommandSpec| {
+        c.id == name || c.label.to_lowercase() == name || c.tile.is_some_and(|tile| tile.to_lowercase() == name)
+    };
+    let found: Vec<&'static CommandSpec> = commands::all().iter().filter(|c| c.in_app() && called(c)).collect();
     found.iter().find(|c| c.available(context)).or(found.first()).copied()
 }
 

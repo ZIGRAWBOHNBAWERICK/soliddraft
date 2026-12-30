@@ -229,7 +229,7 @@ pub fn pick(state: &mut AppState, offered: &[EndpointSelector], look: DVec3) {
     }
     let Some(hole) = found else {
         let why = why.unwrap_or_else(|| "Click the wall or the rim of a round hole.".into());
-        return state.note(crate::geometry_message::for_user(&why), NoteKind::Info);
+        return state.note(crate::geometry_message::for_user(&why), NoteKind::Refused);
     };
     draft.failed = None;
     if draft.holes.iter().any(|h| h.pick.same_hole(&hole)) {
@@ -254,7 +254,7 @@ pub fn pick(state: &mut AppState, offered: &[EndpointSelector], look: DVec3) {
     }
     draft.ready = false;
     if !taken {
-        state.note("A screw goes through that hole already", NoteKind::Info);
+        state.note("A screw goes through that hole already", NoteKind::Refused);
     }
 }
 

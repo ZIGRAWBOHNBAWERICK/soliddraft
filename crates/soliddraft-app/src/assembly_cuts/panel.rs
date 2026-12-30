@@ -295,7 +295,7 @@ pub(super) fn pick(state: &mut AppState, path: &OccurrencePath, origin: DVec3, d
             draft.nudge = [0.0; 2];
             draft.asked = None;
         }
-        Err(why) => state.note(crate::geometry_message::for_user(&why), NoteKind::Info),
+        Err(why) => state.note(crate::geometry_message::for_user(&why), NoteKind::Refused),
     }
 }
 
@@ -429,7 +429,7 @@ pub(crate) fn paint(painter: &egui::Painter, draft: &Draft, s: &AssemblySession,
 
 pub(super) fn apply(state: &mut AppState) {
     let draft = &state.assembly.cuts;
-    let Some(cut) = draft.cut() else { return state.note("Click a flat face where it starts", NoteKind::Info) };
+    let Some(cut) = draft.cut() else { return state.note("Click a flat face where it starts", NoteKind::Refused) };
     let request = Request {
         id: draft.editing,
         cut,

@@ -58,7 +58,7 @@ pub fn apply(state: &mut AppState, action: FormAction) {
     match action {
         FormAction::Open => {
             if cfg!(target_arch = "wasm32") {
-                return state.note(BROWSER, NoteKind::Info);
+                return state.note(BROWSER, NoteKind::Refused);
             }
             let Some(s) = state.assembly.session.as_ref() else { return };
             let chosen = if s.chosen.is_empty() { s.selected.iter().cloned().collect() } else { s.chosen.clone() };
@@ -81,7 +81,7 @@ pub fn apply(state: &mut AppState, action: FormAction) {
             };
             if d.document != Some(s.doc.id()) {
                 state.assembly.form = Draft::default();
-                state.note("The assembly changed; choose the parts again", NoteKind::Info);
+                state.note("The assembly changed; choose the parts again", NoteKind::Refused);
                 return;
             }
             let named = PathBuf::from(d.file.trim());

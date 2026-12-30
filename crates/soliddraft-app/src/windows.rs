@@ -13,6 +13,19 @@ pub(crate) fn below_menu(ctx: &egui::Context) -> Rect {
     room
 }
 
+/// A menu or a drop-down list is as tall as what it holds, up to the window: egui stops them
+/// at 400 and 200 points otherwise.
+pub(crate) fn lists_reach_the_window(ctx: &egui::Context) {
+    let room = ctx.content_rect().height() - 16.0;
+    let spacing = &ctx.global_style().spacing;
+    if (spacing.default_area_size.y, spacing.combo_height) != (room, room) {
+        ctx.all_styles_mut(|style| {
+            style.spacing.default_area_size.y = room;
+            style.spacing.combo_height = room;
+        });
+    }
+}
+
 pub(crate) trait Place {
     /// The middle of the program's window.
     fn in_middle(self, ctx: &egui::Context) -> Self;

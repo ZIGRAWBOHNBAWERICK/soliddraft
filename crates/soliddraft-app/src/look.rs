@@ -72,6 +72,8 @@ pub(crate) fn choice_box<'a>(chosen: bool, words: impl egui::IntoAtoms<'a>) -> i
 /// What a message is about, which its mark and its ground show. The words stay in ink.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tone {
+    /// Done, with nothing else on the screen to show it.
+    Done,
     Warning,
     Error,
 }
@@ -79,6 +81,7 @@ pub(crate) enum Tone {
 impl Tone {
     fn mark(self) -> Color32 {
         match self {
+            Tone::Done => theme::ok(),
             Tone::Warning => theme::warn(),
             Tone::Error => theme::error(),
         }
@@ -86,6 +89,7 @@ impl Tone {
 
     fn ground(self) -> Color32 {
         match self {
+            Tone::Done => theme::ok_soft(),
             Tone::Warning => theme::warn_soft(),
             Tone::Error => theme::error_soft(),
         }
@@ -97,13 +101,32 @@ pub(crate) fn message_ground(tone: Tone) -> egui::Frame {
     egui::Frame::new().fill(tone.ground()).corner_radius(theme::RADIUS).inner_margin(8)
 }
 
+fn said_id() -> egui::Id {
+    egui::Id::new("messages said")
+}
+
+/// Whether a message box drawn in this frame or the last one says `words`.
+pub(crate) fn was_said(ctx: &egui::Context, words: &str) -> bool {
+    let pass = ctx.cumulative_pass_nr();
+    let said = ctx.data(|data| data.get_temp::<Vec<(u64, String)>>(said_id()));
+    said.is_some_and(|said| said.iter().any(|(at, said)| at + 1 >= pass && said == words))
+}
+
 /// A message's mark and words, on a ground that is already drawn.
 pub(crate) fn message_words(ui: &mut Ui, tone: Tone, words: impl Into<String>) -> Response {
+    let words: String = words.into();
+    let pass = ui.ctx().cumulative_pass_nr();
+    ui.ctx().data_mut(|data| {
+        let said = data.get_temp_mut_or_default::<Vec<(u64, String)>>(said_id());
+        said.retain(|(at, _)| at + 1 >= pass);
+        said.push((pass, words.clone()));
+    });
     let words = RichText::new(words).color(theme::ink());
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let (mark, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-        icons::paint(ui.painter(), Icon::Warning, mark, tone.mark());
+        let icon = if tone == Tone::Done { Icon::Check } else { Icon::Warning };
+        icons::paint(ui.painter(), icon, mark, tone.mark());
         ui.add(egui::Label::new(words).wrap())
     })
     .inner

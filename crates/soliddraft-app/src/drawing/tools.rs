@@ -289,7 +289,7 @@ fn redraw_on_parent_sheet(s: &mut DrawingSession, announce: bool) -> bool {
         return true;
     }
     if announce {
-        s.say("Switch to the parent view's sheet to redraw the cutting line");
+        s.refuse("Switch to the parent view's sheet to redraw the cutting line");
     }
     false
 }
@@ -591,7 +591,7 @@ fn section_parent(s: &mut DrawingSession, hit: Option<Hit>, p: Point2, replace: 
         return None;
     };
     if matches!(s.doc.drawing.view(view).map(|v| &v.kind), Some(ViewKind::Detail { .. })) {
-        s.say("A detail view cannot be sectioned; cut its parent");
+        s.refuse("A detail view cannot be sectioned; cut its parent");
         return None;
     }
     Some(view)
@@ -669,7 +669,7 @@ fn finish_cut(s: &mut DrawingSession, doc: &Document, replace: Option<ViewId>, p
         if replace.is_some() {
             s.draft.clear_view_picks();
         }
-        s.say("Rebuild the view before adding a cutting line");
+        s.refuse("Rebuild the view before adding a cutting line");
         return;
     };
     let points: Vec<_> = points.into_iter().map(|p| xf.unbroken().point(xf.unproject(p))).collect();
@@ -737,7 +737,7 @@ fn break_tool(
             return;
         };
         if matches!(s.doc.drawing.view(view).map(|v| &v.kind), Some(ViewKind::Detail { .. })) {
-            s.say("A detail view cannot be broken; break its parent");
+            s.refuse("A detail view cannot be broken; break its parent");
             return;
         }
         s.draft.view = Some(view);
@@ -795,7 +795,7 @@ fn half_section_tool(
             s.doc.drawing.view(view).map(|v| &v.kind),
             Some(ViewKind::Base { .. } | ViewKind::Projected { .. })
         ) {
-            s.say("A half section is made on a model or projected view");
+            s.refuse("A half section is made on a model or projected view");
             return;
         }
         s.draft.view = Some(view);
@@ -805,7 +805,7 @@ fn half_section_tool(
     };
     let end = snap_centre(s, view, to_view(s, view, p));
     if (end.u - start.u).hypot(end.v - start.v) < 1e-6 {
-        s.say("Click a second point away from the first");
+        s.refuse("Click a second point away from the first");
         return;
     }
     let axis = with_part(doc, |part, index| {
@@ -897,7 +897,7 @@ fn detail_tool(
             if pts.len() >= 3 {
                 finish_detail(s, doc, push);
             } else {
-                s.say("A profile needs at least three corners");
+                s.refuse("A profile needs at least three corners");
             }
         } else if clicked {
             s.draft.points.push(q);
@@ -983,7 +983,7 @@ fn auxiliary_tool(
     };
     let Some(c) = s.sheet().view(view).and_then(|v| v.geometry.curves.get(index)).cloned() else { return };
     if c.kind != CurveKind::Edge || c.source.kind != soliddraft_drawing::EntityKind::Edge {
-        s.say("That is a silhouette, not an edge; click a model edge");
+        s.refuse("That is a silhouette, not an edge; click a model edge");
         return;
     }
     s.draft.view = Some(view);
@@ -1013,7 +1013,7 @@ fn crop_tool(
         (Some(view), Some(a)) => {
             let b = to_view(s, view, p);
             if (a.u - b.u).abs() < 1.0 || (a.v - b.v).abs() < 1.0 {
-                s.say("Make the rectangle bigger");
+                s.refuse("Make the rectangle bigger");
                 return;
             }
             push(DrawingAction::Command(Command::SetViewCrop { view, crop: Some(Boundary::rectangle(a, b)) }));
@@ -1067,7 +1067,7 @@ fn broken_out_tool(
                 return;
             };
             if matches!(s.doc.drawing.view(view).map(|v| &v.kind), Some(ViewKind::Detail { .. })) {
-                s.say("Break out the parent; the detail shows it magnified");
+                s.refuse("Break out the parent; the detail shows it magnified");
                 return;
             }
             s.draft.view = Some(view);
@@ -1221,7 +1221,7 @@ pub(super) fn set_tool(
     match (on_curve, hit.and_then(|h| anchor_from_hit(s, doc, h, p))) {
         (true, Some((view, anchor))) => {
             if s.draft.view.is_some_and(|v| v != view) {
-                s.say("Every point must be in the same view");
+                s.refuse("Every point must be in the same view");
                 return;
             }
             if s.draft
@@ -1229,7 +1229,7 @@ pub(super) fn set_tool(
                 .iter()
                 .any(|a| (a.cached.u - anchor.cached.u).abs() < 1e-6 && (a.cached.v - anchor.cached.v).abs() < 1e-6)
             {
-                s.say("That point is picked already");
+                s.refuse("That point is picked already");
                 return;
             }
             s.draft.view = Some(view);
@@ -1245,10 +1245,10 @@ pub(super) fn set_tool(
                 )
             });
         }
-        (true, None) => s.say("Pick edges with measurable model geometry"),
+        (true, None) => s.refuse("Pick edges with measurable model geometry"),
         _ => {
             if s.draft.anchors.len() < 2 {
-                s.say("Pick the origin and at least one point first");
+                s.refuse("Pick the origin and at least one point first");
                 return;
             }
             let Some(view) = s.draft.view else { return };
@@ -1339,7 +1339,7 @@ pub(super) fn symbol_tool(
             s.say("Click where the symbol goes");
         }
         None if matches!(hit, Some(Hit { owner: Owner::Curve(..), .. })) => {
-            s.say("Pick edges with measurable model geometry")
+            s.refuse("Pick edges with measurable model geometry")
         }
         None if matches!(s.tool, DrawingTool::Gdt | DrawingTool::RevisionSymbol) => {
             let view = view_at(s, p).unwrap_or(SHEET);
@@ -1354,7 +1354,7 @@ pub(super) fn symbol_tool(
             push(DrawingAction::SetTool(DrawingTool::Select));
             push(DrawingAction::Select(Some(DrawingSel::Annotation(id))));
         }
-        None => s.say("Click an edge of the feature first"),
+        None => s.refuse("Click an edge of the feature first"),
     }
 }
 
@@ -1426,11 +1426,11 @@ pub(super) fn line_annotation_tool(
         return;
     };
     if s.draft.view.is_some_and(|picked| picked != view) {
-        s.say("Pick both edges in the same view");
+        s.refuse("Pick both edges in the same view");
         return;
     }
     if !cache_picking(s, doc, view) {
-        s.say("Rebuild the drawing with its part before picking an edge");
+        s.refuse("Rebuild the drawing with its part before picking an edge");
         return;
     }
     let Some(v) = s.sheet().view(view) else { return };
@@ -1442,7 +1442,7 @@ pub(super) fn line_annotation_tool(
     let Some(ctx) =
         PartContext::new(doc).filter(|ctx| s.model_is(ctx.id) && ctx.digest.as_str() == v.geometry.source_digest)
     else {
-        s.say("Rebuild the drawing with its part before picking an edge");
+        s.refuse("Rebuild the drawing with its part before picking an edge");
         return;
     };
     let part = ctx.part();
@@ -1474,7 +1474,7 @@ pub(super) fn line_annotation_tool(
         return;
     };
     if is_chamfer && (b - a).dot(xf.frame.direction).abs() > 1e-6 {
-        s.say("Use a profile view where the chamfer and adjoining edge are seen at full length");
+        s.refuse("Use a profile view where the chamfer and adjoining edge are seen at full length");
         return;
     }
     let ends = anchors_of(curve, [a, b]);
@@ -1505,7 +1505,7 @@ pub(super) fn line_annotation_tool(
                 .find_map(|other| dimension(anchors_of(other, straight_ends(other)?)))
         });
         let Some((ends, size, angle)) = selected else {
-            s.say("Pick a straight adjoining edge that meets the bevel at an acute angle");
+            s.refuse("Pick a straight adjoining edge that meets the bevel at an acute angle");
             return;
         };
         let mut dim = Dimension::measured(DimensionKind::Chamfer, size, precision_for(size));
@@ -1517,7 +1517,7 @@ pub(super) fn line_annotation_tool(
         let anchors = s.draft.anchors.iter().cloned().chain(ends).collect();
         place(s, view, AnnotationKind::Centreline, middle, anchors);
     } else {
-        s.say("Pick a distinct parallel edge with overlapping length");
+        s.refuse("Pick a distinct parallel edge with overlapping length");
     }
 }
 
@@ -1540,7 +1540,7 @@ pub(super) fn bend_table_tool(
     };
     let listed = |t: &soliddraft_drawing::Table| t.kind == TableKind::Bend && t.hole_view == Some(view);
     if s.sheet().tables.iter().any(listed) {
-        s.say("This view already has a bend table");
+        s.refuse("This view already has a bend table");
         return;
     }
     if chosen.is_none() {
@@ -1583,7 +1583,7 @@ pub(super) fn hole_table_tool(
     };
     let listed = |t: &soliddraft_drawing::Table| t.kind == TableKind::Hole && t.hole_view == Some(view);
     if s.sheet().tables.iter().any(listed) {
-        s.say("This view already has a hole table");
+        s.refuse("This view already has a hole table");
         return;
     }
     if let Err(error) = s.doc.check_view_part(doc, view) {
@@ -1592,16 +1592,16 @@ pub(super) fn hole_table_tool(
     }
     cache_picking(s, doc, view);
     let Some(projected) = s.doc.projected_of(view) else {
-        s.say("Rebuild the drawing with its part before making a hole table");
+        s.refuse("Rebuild the drawing with its part before making a hole table");
         return;
     };
     let Some(ctx) = PartContext::new(doc) else {
-        s.say("Rebuild the drawing with its part before making a hole table");
+        s.refuse("Rebuild the drawing with its part before making a hole table");
         return;
     };
     let holes = projected.hole_rows(&ctx);
     if holes.is_empty() {
-        s.say("This view has no visible circular holes");
+        s.refuse("This view has no visible circular holes");
         return;
     }
     if chosen.is_none() {

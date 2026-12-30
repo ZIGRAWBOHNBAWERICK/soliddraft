@@ -369,7 +369,7 @@ impl SolidDraftApp {
             EditorAction::FormEscape => {
                 let Some(EditorParams::Form(form)) = self.state.editor.as_mut().map(|e| &mut e.params) else { return };
                 if !form.escape() {
-                    self.state.note("Finish keeps the shape, Cancel leaves the part as it was", NoteKind::Info);
+                    self.state.note("Finish keeps the shape, Cancel leaves the part as it was", NoteKind::Refused);
                 }
             }
             EditorAction::ApplySuggestedFilletRadius(radius) => {

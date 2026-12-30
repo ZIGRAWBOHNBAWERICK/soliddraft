@@ -562,7 +562,7 @@ fn model_list(ui: &mut Ui, models: &[Model], chosen: &str, filter: &mut String) 
     let words: Vec<String> = filter.to_lowercase().split_whitespace().map(str::to_owned).collect();
     let fits = |m: &&Model| words.iter().all(|w| m.name.to_lowercase().contains(w) || m.id.contains(w.as_str()));
     let mut picked = None;
-    egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
+    egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() - 120.0).show(ui, |ui| {
         ui.set_width(ui.available_width());
         for model in models.iter().filter(fits) {
             let row = Button::selectable(model.id == chosen, &model.name).min_size(vec2(ui.available_width(), 24.0));

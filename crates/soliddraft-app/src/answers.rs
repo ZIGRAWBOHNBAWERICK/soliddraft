@@ -1,0 +1,201 @@
+//! Where the user is looking: a refusal, or an answer that nothing else on the screen shows,
+//! stands in the panel that was used or beside what was pressed, until the next press or key.
+//! The status bar keeps a copy.
+//!
+//! Every message of a command comes this way, from [`AppState::note`](crate::state::AppState::note)
+//! and from the drawing's session. What a panel already says in its own box is not said twice.
+
+use crate::look::{self, Tone};
+use crate::state::{AppState, NoteKind};
+use egui::{Context, Id, Pos2, Rect, Ui, pos2, vec2};
+use std::collections::HashMap;
+
+/// A place a panel keeps for the answer to what was done in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Host {
+    /// The options sheet.
+    Sheet,
+    /// The properties pane of the side column.
+    Props,
+}
+
+/// What the user did last.
+#[derive(Clone, Debug, Default)]
+struct Act {
+    /// Where the pointer was; `None` for a key.
+    pos: Option<Pos2>,
+    command: Option<&'static str>,
+    /// The panels that stood when it was done: one that was not there was opened by it.
+    stood: Vec<Host>,
+}
+
+#[derive(Clone, Debug)]
+struct Answer {
+    words: String,
+    tone: Tone,
+}
+
+#[derive(Default)]
+pub struct State {
+    act: Option<Act>,
+    shown: Option<Answer>,
+    /// Drawn since it came.
+    drawn: bool,
+    /// Where each command's tile was drawn in this frame.
+    tiles: HashMap<&'static str, Rect>,
+    hosts: Vec<(Host, Rect)>,
+}
+
+impl State {
+    /// A command ran, from a tile, a menu, a key or a typed name.
+    pub(crate) fn ran(&mut self, command: &'static str) {
+        self.shown = None;
+        let stood = self.stood();
+        self.act.get_or_insert_with(|| Act { stood, ..Act::default() }).command = Some(command);
+    }
+
+    /// Where a command's tile is, to stand beside it.
+    pub(crate) fn tile(&mut self, command: &'static str, rect: Rect) {
+        self.tiles.insert(command, rect);
+    }
+
+    /// A message of the app's. What was only done, and shows by itself, stays in the status bar.
+    pub(crate) fn said(&mut self, words: &str, kind: NoteKind) {
+        let tone = match kind {
+            NoteKind::Error | NoteKind::Refused => Tone::Error,
+            NoteKind::Warn => Tone::Warning,
+            NoteKind::Answer => Tone::Done,
+            NoteKind::Info | NoteKind::Ok => return,
+        };
+        // Nothing was pressed, so nobody is looking anywhere for it.
+        if self.act.is_none() {
+            return;
+        }
+        self.shown = Some(Answer { words: words.to_owned(), tone });
+        self.drawn = false;
+    }
+
+    /// Whether an answer waits for a frame to draw it.
+    pub(crate) fn owed(&self) -> bool {
+        self.shown.is_some() && !self.drawn
+    }
+
+    fn stood(&self) -> Vec<Host> {
+        self.hosts.iter().map(|(host, _)| *host).collect()
+    }
+
+    /// Whether the panel `host` at `rect` is where the answer belongs.
+    fn belongs(&self, host: Host, rect: Rect) -> bool {
+        self.act.as_ref().is_some_and(|act| !act.stood.contains(&host) || act.pos.is_some_and(|at| rect.contains(at)))
+    }
+}
+
+/// Takes what the user does in this frame, before anything else reads it.
+pub(crate) fn begin(ctx: &Context, state: &mut AppState) {
+    let (pressed, released, key) = ctx.input(|i| {
+        let mut released = None;
+        let mut key = false;
+        let mut pressed = None;
+        for event in &i.events {
+            match event {
+                egui::Event::PointerButton { pos, pressed: true, .. } => pressed = Some(*pos),
+                egui::Event::PointerButton { pos, pressed: false, .. } => released = Some(*pos),
+                egui::Event::Key { pressed: true, repeat: false, .. } => key = true,
+                _ => {}
+            }
+        }
+        (pressed, released, key)
+    });
+    let answers = &mut state.answers;
+    if pressed.is_some() || key {
+        answers.act = Some(Act { pos: pressed, command: None, stood: answers.stood() });
+        answers.shown = None;
+    }
+    // A drag ends somewhere else than it began, and is answered there.
+    if let (Some(at), Some(act)) = (released, answers.act.as_mut()) {
+        act.pos = Some(at);
+    }
+    answers.tiles.clear();
+    answers.hosts.clear();
+}
+
+/// The box in a panel, above what the panel holds.
+pub(crate) fn host(ui: &mut Ui, state: &mut AppState, host: Host) {
+    if let Some(session) = state.drawing.session.as_mut()
+        && let Some((words, kind)) = session.answer.take()
+    {
+        state.answers.said(&words, kind);
+    }
+    let rect = ui.max_rect();
+    state.answers.hosts.push((host, rect));
+    let Some(answer) = state.answers.shown.clone().filter(|_| state.answers.belongs(host, rect)) else { return };
+    let words = words(&answer);
+    state.answers.drawn = true;
+    // The panel says it itself, in its own box.
+    if look::was_said(ui.ctx(), &words) {
+        return;
+    }
+    let width = ui.available_width();
+    look::message_ground(answer.tone).show(ui, |ui| {
+        ui.set_width(width - 16.0);
+        look::message_words(ui, answer.tone, words);
+    });
+    ui.add_space(6.0);
+}
+
+/// The words the status bar shows for it.
+fn words(answer: &Answer) -> String {
+    match answer.tone {
+        Tone::Done => answer.words.clone(),
+        Tone::Error | Tone::Warning => crate::geometry_message::for_user(&answer.words),
+    }
+}
+
+/// The box beside what was pressed, when no panel holds the answer. Call it after everything
+/// that may hold it is drawn.
+pub(crate) fn show(ctx: &Context, state: &mut AppState) {
+    if let Some(session) = state.drawing.session.as_mut()
+        && let Some((words, kind)) = session.answer.take()
+    {
+        state.answers.said(&words, kind);
+    }
+    let answers = &mut state.answers;
+    let Some(answer) = &answers.shown else { return };
+    if answers.hosts.iter().any(|(host, rect)| answers.belongs(*host, *rect)) {
+        return;
+    }
+    answers.drawn = true;
+    let words = words(answer);
+    if look::was_said(ctx, &words) {
+        return;
+    }
+    let tone = answer.tone;
+    let screen = ctx.content_rect();
+    let act = answers.act.clone().unwrap_or_default();
+    let tile = act.command.and_then(|command| answers.tiles.get(command)).copied();
+    let beside = match (tile, act.pos) {
+        (Some(tile), Some(at)) if !tile.contains(at) => Rect::from_center_size(at, vec2(16.0, 16.0)),
+        (Some(tile), _) => tile,
+        (None, Some(at)) => Rect::from_center_size(at, vec2(16.0, 16.0)),
+        // A typed name: above the line it was typed in.
+        (None, None) => Rect::from_min_size(pos2(screen.left() + 8.0, screen.bottom() - 40.0), vec2(1.0, 1.0)),
+    };
+    let width = 320.0_f32.min(screen.width() - 24.0);
+    let above = beside.center().y > screen.center().y;
+    let (pivot, at) = if above {
+        (egui::Align2::LEFT_BOTTOM, pos2(beside.left(), beside.top() - 6.0))
+    } else {
+        (egui::Align2::LEFT_TOP, pos2(beside.left(), beside.bottom() + 6.0))
+    };
+    let at = pos2(at.x.clamp(screen.left() + 8.0, screen.right() - width - 16.0), at.y);
+    let id = Id::new("answer beside");
+    if egui::AreaState::load(ctx, id).is_none() {
+        ctx.request_discard("the answer's first pass only measures it");
+    }
+    egui::Area::new(id).order(egui::Order::Foreground).pivot(pivot).fixed_pos(at).interactable(false).show(ctx, |ui| {
+        look::message_ground(tone).shadow(ui.visuals().popup_shadow).show(ui, |ui| {
+            ui.set_max_width(width - 16.0);
+            look::message_words(ui, tone, words);
+        });
+    });
+}

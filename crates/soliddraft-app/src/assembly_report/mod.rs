@@ -70,7 +70,7 @@ pub(crate) fn export_to(state: &mut AppState, path: &Path, view: BomView, over: 
         Ok(bom) => {
             let rows = bom.lines.len();
             let what = if rows == 1 { "row" } else { "rows" };
-            state.note(format!("Exported {rows} {what} to {}", path.display()), NoteKind::Ok);
+            state.note(format!("Exported {rows} {what} to {}", path.display()), NoteKind::Answer);
         }
         Err(e) => state.note(e, NoteKind::Error),
     }

@@ -111,7 +111,9 @@ fn zip_name(state: &AppState) -> String {
 /// Says what Pack and Go wrote.
 fn packed_note(state: &mut AppState, packed: Result<PackReport, String>, place: &std::path::Path) {
     match packed {
-        Ok(report) => state.note(format!("Packed {} files into {}", report.files.len(), place.display()), NoteKind::Ok),
+        Ok(report) => {
+            state.note(format!("Packed {} files into {}", report.files.len(), place.display()), NoteKind::Answer)
+        }
         Err(e) => state.note(e, NoteKind::Error),
     }
 }

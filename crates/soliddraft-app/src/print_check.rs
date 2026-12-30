@@ -242,7 +242,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState) {
                         dialog.path.display(),
                         dialog.accuracy_mm
                     ),
-                    NoteKind::Ok,
+                    NoteKind::Answer,
                 );
                 return;
             }

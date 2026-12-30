@@ -539,23 +539,32 @@ fn details_sheet(ui: &mut egui::Ui, state: &mut AppState, anchor: egui::Rect) {
                     let floor = motion.or_else(|| top(crate::command_line::bar_id())).unwrap_or(screen.bottom());
                     // Over the side column it covers the column to there, its foot included.
                     let most = if column.is_some() { f32::INFINITY } else { 650.0 };
-                    ui.set_height((floor - anchor.bottom() - 32.0).max(120.0).min(most));
+                    let height = (floor - anchor.bottom() - 32.0).max(120.0).min(most);
+                    ui.set_height(height);
+                    let top = ui.cursor().top();
                     // The sheet's one close control. The selection's own Clear X hides
                     // in here (properties_in_sheet).
                     if ui.button("Close options").clicked() {
                         state.options_details = false;
                     }
                     crate::answers::host(ui, state, crate::answers::Host::Sheet);
+                    let room = (height - (ui.cursor().top() - top)).max(40.0);
                     state.properties_in_sheet = true;
-                    if state.assembly.is_active() {
-                        crate::assembly::properties(ui, state);
-                    } else if state.drawing.new.is_some() && !state.drawing.is_active() {
-                        crate::drawing::properties_drawing::new_drawing(ui, state);
-                    } else if state.drawing.is_active() {
-                        crate::drawing::properties_drawing::show(ui, state);
-                    } else {
-                        crate::properties::show(ui, state);
-                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("options_sheet_scroll")
+                        .max_height(room)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            if state.assembly.is_active() {
+                                crate::assembly::properties(ui, state);
+                            } else if state.drawing.new.is_some() && !state.drawing.is_active() {
+                                crate::drawing::properties_drawing::new_drawing(ui, state);
+                            } else if state.drawing.is_active() {
+                                crate::drawing::properties_drawing::show(ui, state);
+                            } else {
+                                crate::properties::show(ui, state);
+                            }
+                        });
                     state.properties_in_sheet = false;
                 });
         },

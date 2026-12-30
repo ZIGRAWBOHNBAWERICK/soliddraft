@@ -179,7 +179,7 @@ pub(crate) fn show(ctx: &Context, state: &mut AppState) {
     let act = answers.act.clone().unwrap_or_default();
     let tile = act.command.and_then(|command| answers.tiles.get(command)).copied();
     let free = crate::windows::free_view(ctx, state);
-    let width = 320.0_f32.min(free.width().max(160.0));
+    let width = 320.0_f32.min(free.width().max(120.0));
     let (anchor_x, anchor_y, below) = match (tile, act.pos) {
         (Some(tile), Some(pointer)) if !tile.contains(pointer) => {
             let y = if pointer.y < free.top() {

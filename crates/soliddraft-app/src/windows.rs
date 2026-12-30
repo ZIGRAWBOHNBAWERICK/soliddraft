@@ -5,7 +5,7 @@
 //! bar, however tall it is for the program's window.
 
 use crate::state::AppState;
-use egui::{Align2, Rect, Window, vec2};
+use egui::{Align2, AreaState, Id, Rect, Window, pos2, vec2};
 
 /// The program's window under its menu bar, where floating windows stay.
 pub(crate) fn below_menu(ctx: &egui::Context) -> Rect {
@@ -40,7 +40,21 @@ pub(crate) fn free_view(ctx: &egui::Context, state: &AppState) -> Rect {
         egui::pos2(view.left() + 8.0, top),
         egui::pos2(view.right() - 8.0, (view.bottom() - foot).max(top)),
     );
-    if free.width() < 120.0 || free.height() < 40.0 { view.shrink(4.0) } else { free }
+    let free = if free.width() < 120.0 || free.height() < 40.0 { view.shrink(4.0) } else { free };
+    let sheet = state
+        .options_details
+        .then(|| AreaState::load(ctx, Id::new("document_options_details")).map(|area| area.rect()))
+        .flatten()
+        .filter(|sheet| sheet.is_positive() && free.intersects(*sheet));
+    let Some(sheet) = sheet else { return free };
+    let gap = 8.0;
+    let left = Rect::from_min_max(free.min, pos2((sheet.left() - gap).max(free.left()), free.bottom()));
+    let right = Rect::from_min_max(pos2((sheet.right() + gap).min(free.right()), free.top()), free.max);
+    let side = [left, right]
+        .into_iter()
+        .filter(|part| part.width() >= 120.0 && part.height() >= 40.0)
+        .max_by(|a, b| (a.width() * a.height()).total_cmp(&(b.width() * b.height())));
+    side.unwrap_or(free)
 }
 
 /// A menu or a drop-down list is as tall as what it holds, up to the window: egui stops them

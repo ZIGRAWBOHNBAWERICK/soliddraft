@@ -141,7 +141,7 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
         return;
     }
     let free = crate::windows::free_view(ctx, state);
-    let width = (free.width() - 20.0).clamp(200.0, 380.0);
+    let width = (free.width() - 20.0).clamp(120.0, 380.0);
     let area = egui::Area::new(egui::Id::new("file notice"))
         .order(egui::Order::Middle)
         .pivot(Align2::LEFT_TOP)

@@ -264,7 +264,7 @@ pub fn notice(ctx: &egui::Context, state: &AppState) {
         return;
     }
     let free = crate::windows::free_view(ctx, state);
-    let width = 420.0_f32.min((free.width() - 16.0).max(200.0));
+    let width = (free.width() - 16.0).clamp(120.0, 420.0);
     egui::Area::new(egui::Id::new("import notice"))
         .pivot(egui::Align2::RIGHT_BOTTOM)
         .fixed_pos(free.right_bottom())

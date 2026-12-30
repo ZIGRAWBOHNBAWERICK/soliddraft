@@ -962,7 +962,7 @@ fn owner_pocket_rim_saves_reopens_edits_and_keeps_its_solid_when_an_edit_is_refu
     let refused = part.tool("edit_fillet", json!({ "feature": fillet, "radius": 5.0 }));
     assert!(refused.is_error, "R5 must not build: {}", refused.content);
     let why = soliddraft_app::geometry_message::for_user(&refused.content);
-    assert!(why.contains("Try a radius under"), "{why}");
+    assert!(why.contains("Try a radius of"), "{why}");
     assert!(!["fillet.", "features.", "numbers."].iter().any(|code| why.contains(code)), "{why}");
     assert_eq!(part.doc().model().part_json(), kept, "a refused edit changed the part");
     assert_eq!(rounds(part.doc(), &fillet), names);
@@ -1208,8 +1208,11 @@ fn owner_pocket_rim_at_r5_names_the_face_it_reaches_and_the_radius_that_fits() {
     let (mut part, rim) = owner_part();
     let mut row = part.fillet("owner-pocket-rim", rim, 5.0);
     let message = row.message.clone();
-    let limit =
-        message.split("under ").nth(1).and_then(|rest| rest.split(" mm").next()).and_then(|n| n.parse::<f64>().ok());
+    let limit = message
+        .split("a radius of ")
+        .nth(1)
+        .and_then(|rest| rest.split(" mm").next())
+        .and_then(|n| n.parse::<f64>().ok());
     let plain = !["fillet.", "features.", "intersect.", "numbers.", "shapes.", "Catallax"]
         .iter()
         .any(|code| message.contains(code));
@@ -1260,8 +1263,11 @@ fn owner_pocket_rim_without_the_thin_wall_edge_refuses_r8_at_once() {
     let edges: Vec<String> = rim.into_iter().filter(|e| *e != thin_wall_edge).collect();
     let mut row = part.fillet("owner-pocket-rim-five", edges, 8.0);
     let message = row.message.clone();
-    let limit =
-        message.split("under ").nth(1).and_then(|rest| rest.split(" mm").next()).and_then(|n| n.parse::<f64>().ok());
+    let limit = message
+        .split("a radius of ")
+        .nth(1)
+        .and_then(|rest| rest.split(" mm").next())
+        .and_then(|n| n.parse::<f64>().ok());
     let plain = !["fillet.", "features.", "intersect.", "numbers.", "shapes.", "Catallax"]
         .iter()
         .any(|code| message.contains(code));

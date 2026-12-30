@@ -43,7 +43,7 @@
         ],
         "radius": 50
       },
-      "refused": "radius under 10 mm",
+      "refused": "radius of 9.99 mm",
       "checks": [
         {
           "pointer": "/measurement/volume_mm3",
@@ -51,7 +51,7 @@
           "tolerance": 0.005
         }
       ],
-      "label": "R50 on a top edge of a 10 mm high block is refused with the 10 mm limit, never built at a smaller radius"
+      "label": "R50 on a top edge of a 10 mm high block is refused with 9.99 mm as a radius that builds, never built at a smaller radius"
     },
     {
       "tool": "fillet",
@@ -76,7 +76,7 @@
         "feature": "Fillet1",
         "radius": 50
       },
-      "refused": "radius under 10 mm",
+      "refused": "radius of 9.99 mm",
       "checks": [
         {
           "pointer": "/measurement/volume_mm3",

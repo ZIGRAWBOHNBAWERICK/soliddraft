@@ -1163,7 +1163,7 @@ impl Document {
         };
         made.map_err(|e| {
             let message = self.fillet_reaches(&e, body).unwrap_or_else(|| e.to_string());
-            self.with_what_blocks(message, body, edges, b, chamfer)
+            self.blend_refusal(message, tag, body, edges, b, chamfer)
         })
     }
 

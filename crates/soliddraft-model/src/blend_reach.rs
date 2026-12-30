@@ -11,7 +11,7 @@ use std::collections::HashMap;
 
 use soliddraft_kernel_api::drawing::Curve3;
 use soliddraft_kernel_api::{
-    Aabb, BodyId, EdgeId, EdgeInfo, FaceId, FaceInfo, FilletStyle, SurfaceKind, Topology, Vec3,
+    Aabb, BodyId, EdgeId, EdgeInfo, FaceId, FaceInfo, FilletStyle, OpTag, SurfaceKind, Topology, Vec3,
 };
 
 use crate::document::{BLENDS_MEET, Document, RUNS_INTO};
@@ -19,6 +19,37 @@ use crate::feature::BlendFeature;
 
 /// The kernel's refusals of a blend for want of room.
 const NO_ROOM: [&str; 2] = ["fillet.unsupported-overflow", "chamfer.unsupported-overflow"];
+
+/// What the kernel and this model write before the size a refused blend has to stay under.
+const LIMIT: &str = "; radius limit ";
+
+/// What the message of a refused fillet or chamfer has before a smaller size that was built on
+/// the same edges, ahead of the limit: "...; builds at 3.99 mm; radius limit 4 mm".
+const BUILDS_AT: &str = "; builds at ";
+
+/// The sizes in `message` that follow `marker`.
+fn sizes(message: &str, marker: &str) -> impl Iterator<Item = f64> {
+    message.split(marker).skip(1).filter_map(|rest| {
+        let (size, _) = rest.split_once(" mm")?;
+        size.parse().ok().filter(|size: &f64| size.is_finite() && *size > 0.0)
+    })
+}
+
+/// The smaller size that was built on the edges of a refused fillet or chamfer, if one was: the
+/// radius or setback to suggest. One under the limit it states can still be refused for another
+/// reason.
+pub fn builds_at(message: &str) -> Option<f64> {
+    sizes(message, BUILDS_AT).next()
+}
+
+/// The sizes to try on edges whose blend has to stay under `limit`: just short of the contact
+/// that sets the limit, then well clear of it.
+fn smaller(limit: f64) -> impl Iterator<Item = f64> {
+    let short = ((limit - 0.01) * 100.0).round() / 100.0;
+    let half = (limit * 50.0).floor() / 100.0;
+    let half = if half > 0.0 { half } else { limit / 2.0 };
+    [short, half].into_iter().filter(move |size| *size > 0.0 && *size < limit)
+}
 
 /// How many points of a boundary are tried before closing in on the nearest.
 const TRIES: usize = 64;
@@ -50,10 +81,47 @@ struct Reached {
 }
 
 impl Document {
+    /// Why the fillet or chamfer `b` of `edges` on `body` was refused with `message`: what it
+    /// runs into, and a smaller size that builds there, where one was found.
+    pub(crate) fn blend_refusal(
+        &self,
+        message: String,
+        tag: &OpTag,
+        body: BodyId,
+        edges: &[EdgeId],
+        b: &BlendFeature,
+        chamfer: bool,
+    ) -> String {
+        let mut message = self.with_what_blocks(message, body, edges, b, chamfer);
+        // Two setbacks have no one number to stay under.
+        if chamfer && b.other_distance.is_some_and(|other| other != b.size) {
+            return message;
+        }
+        let limit = sizes(&message, LIMIT).min_by(f64::total_cmp);
+        let Some(limit) = limit.filter(|limit| *limit < b.size) else { return message };
+        // The limit is where one contact ends. Below it the blend can be refused for another
+        // reason, so a size is named only once it was built.
+        let trial = OpTag::new(format!("{tag}.smaller"));
+        let built = smaller(limit).find(|&size| {
+            let made = if chamfer {
+                self.kernel().chamfer_distances(&trial, body, edges, size, None)
+            } else {
+                self.kernel().fillet_with_style(&trial, body, edges, size, b.fillet_style)
+            };
+            made.is_ok_and(|made| self.kernel().release(made.body).is_ok())
+        });
+        if let Some(size) = built
+            && let Some(at) = message.find(LIMIT)
+        {
+            message.insert_str(at, &format!("{BUILDS_AT}{size} mm"));
+        }
+        message
+    }
+
     /// `message`, the refusal of the fillet or chamfer `b` of `edges` on `body`, with what
     /// the blend runs into and, where one size says it, the size to stay under. Left as it is
     /// when the kernel refused for another reason or the part's edges show no cause.
-    pub(crate) fn with_what_blocks(
+    fn with_what_blocks(
         &self,
         message: String,
         body: BodyId,
@@ -81,9 +149,8 @@ impl Document {
             FilletStyle::Circular => Some(b.size),
             _ => None,
         };
-        let limit = size.map_or_else(String::new, |size| {
-            format!("; radius limit {} mm", (reached.share * size * 1000.0).round() / 1000.0)
-        });
+        let limit = size
+            .map_or_else(String::new, |size| format!("{LIMIT}{} mm", (reached.share * size * 1000.0).round() / 1000.0));
         match names.is_empty() {
             true => format!("{message}{limit}{BLENDS_MEET}"),
             false => format!("{message}{limit}{RUNS_INTO}{}", names.join(" and ")),

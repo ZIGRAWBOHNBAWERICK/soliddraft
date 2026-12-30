@@ -69,7 +69,7 @@ impl Part {
         std::fs::write(&path, source).unwrap();
         let preview = self.ok("preview_import", json!({ "path": path, "format": format }));
         let tool = format!("import_{format}");
-        self.ok(&tool, json!({ "path": path, "preview_token": preview["token"], "decline": [] }));
+        self.ok(&tool, json!({ "path": path, "preview_token": preview["token"] }));
     }
 
     fn opened(name: &str) -> Self {

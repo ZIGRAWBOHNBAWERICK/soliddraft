@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use soliddraft_document::ConfigScope;
 use soliddraft_kernel_api::{
-    ArcTurn, BooleanOp, EdgeId, FaceId, FilletStyle, HoleDepth, HoleHead, HoleTip, LoftShape, PathSegment, Sweep,
-    SweepOrientation, ThickenSide, Vec3,
+    ArcTurn, BooleanOp, CurveKind, EdgeId, FaceId, FilletStyle, HoleDepth, HoleHead, HoleTip, LoftShape, PathSegment,
+    Sweep, SweepOrientation, ThickenSide, Vec3,
 };
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_materials::Material;
@@ -913,7 +913,7 @@ fn copies_stand_in_every_place_but_the_skipped_ones() {
             } else {
                 PlaneRef::Datum { datum: DatumPlane::Right, offset: 8.0 }
             };
-            add(&mut d, FeatureKind::Mirror(MirrorFeature { plane, keep_original }));
+            add(&mut d, FeatureKind::Mirror(MirrorFeature { plane, keep_original, sources: Vec::new() }));
             weighs(&d, v, [x, 8.0, 2.0], what);
         });
     }
@@ -937,6 +937,132 @@ fn copies_stand_in_every_place_but_the_skipped_ones() {
         });
     }
     assert!(failed.is_empty(), "{}", failed.join("\n"));
+}
+
+/// A round hole right through the face of `d` that looks up at Z 20.
+fn drilled(d: &mut Document, at: (f64, f64), diameter: f64) -> FeatureId {
+    let hole = HoleFeature {
+        face: face_ref(d, Vec3::Z, 20.0),
+        points: vec![P2::new(at.0, at.1)],
+        diameter,
+        depth: HoleDepth::Through,
+        tip: HoleTip::Flat,
+        head: None,
+        thread: None,
+        sketch: None,
+        wizard: None,
+        stages: Vec::new(),
+    };
+    add(d, FeatureKind::Hole(hole))
+}
+
+/// A mirror in the Right plane, moved `offset` along X.
+fn reflect(d: &mut Document, offset: f64, sources: &[FeatureId]) -> FeatureId {
+    let plane = PlaneRef::Datum { datum: DatumPlane::Right, offset };
+    try_add(d, FeatureKind::Mirror(MirrorFeature { plane, keep_original: true, sources: sources.to_vec() }))
+}
+
+#[test]
+fn a_mirror_copies_the_features_it_names_or_the_whole_body() {
+    // A block X -30 to 30, Y -20 to 20, Z 0 to 20, with an 8 mm hole right through at (21, -10).
+    let holed = || {
+        let mut d = part();
+        let s = rect(&mut d, top(0.0), (0.0, 0.0), (60.0, 40.0));
+        add(&mut d, boss(s, 20.0));
+        let hole = drilled(&mut d, (21.0, -10.0), 8.0);
+        (d, hole)
+    };
+    let hole_volume = PI * 16.0 * 20.0;
+    let one = 48_000.0 - hole_volume;
+
+    // The hole alone gets its image at (-21, -10). It follows an edit of the hole.
+    let (mut d, hole) = holed();
+    reflect(&mut d, 0.0, &[hole]);
+    let two = 48_000.0 - 2.0 * hole_volume;
+    weighs(&d, two, [0.0, 20.0 * hole_volume / two, 10.0], "the hole mirrored");
+    let FeatureKind::Hole(mut wider) = d.feature(hole).unwrap().kind.clone() else { panic!() };
+    wider.diameter = 10.0;
+    run(&mut d, Command::EditFeature { id: hole, kind: FeatureKind::Hole(wider) });
+    close(volume(&d), 48_000.0 - 2.0 * PI * 25.0 * 20.0, "both holes widened");
+
+    // Several: the hole, the chamfer round its rim, a pocket drawn on the top face, a post on
+    // the top face and a rounded upright edge. Each is added once more on the other side.
+    let (mut d, hole) = holed();
+    let t = d.kernel().topology(d.body().unwrap()).unwrap();
+    let rim = t.edges.iter().find(|e| e.curve == CurveKind::Circle && (e.midpoint.z - 20.0).abs() < 1e-6).unwrap();
+    let bevel = BlendFeature {
+        edges: vec![d.edge_ref(rim.id).unwrap()],
+        size: 1.0,
+        other_distance: None,
+        fillet_style: FilletStyle::Circular,
+    };
+    let chamfer = add(&mut d, FeatureKind::Chamfer(bevel));
+    let on_top = |d: &Document| SketchPlane::Face { face: face_ref(d, Vec3::Z, 20.0) };
+    let plane = on_top(&d);
+    let s = rect(&mut d, plane, (15.0, 8.0), (10.0, 6.0));
+    let pocket = add(&mut d, extrusion(s, ExtrudeOp::Cut, blind(5.0), true, ExtrudeOptions::default()));
+    let plane = on_top(&d);
+    let s = rect(&mut d, plane, (22.0, 14.0), (4.0, 4.0));
+    let post = add(&mut d, boss(s, 5.0));
+    let round = BlendFeature {
+        edges: vec![d.edge_ref(edge(&d, [30.0, -20.0, 10.0])).unwrap()],
+        size: 3.0,
+        other_distance: None,
+        fillet_style: FilletStyle::Circular,
+    };
+    let round = add(&mut d, FeatureKind::Fillet(round));
+    // The chamfer takes a right triangle of 1 mm legs, its middle 4 1/3 from the hole's axis.
+    let ring = PI * 13.0 / 3.0;
+    let corner = (1.0 - PI / 4.0) * 9.0 * 20.0;
+    let taken = hole_volume + ring + 300.0 + corner - 80.0;
+    close(volume(&d), 48_000.0 - taken, "the five features");
+    // Named out of order, they are taken in the tree's.
+    let mirror = reflect(&mut d, 0.0, &[round, chamfer, post, hole, pocket]);
+    assert_eq!(d.status(mirror), Some(&FeatureStatus::Ok));
+    close(volume(&d), 48_000.0 - 2.0 * taken, "the five features mirrored");
+    close(d.kernel().mass_properties(d.body().unwrap()).unwrap().centroid.x, 0.0, "even about the plane");
+    let saved = d.to_bytes().unwrap();
+    let reopened = Document::from_bytes(&saved, Arc::new(CatallaxKernel::new())).unwrap();
+    close(volume(&reopened), 48_000.0 - 2.0 * taken, "reopened");
+    run(&mut d, Command::SetSuppressed { id: pocket, suppressed: true });
+    assert!(!d.status(mirror).unwrap().is_ok(), "a source that is not there cannot be mirrored");
+
+    // The whole body: half the block mirrored in its own face X 0.
+    let mut d = part();
+    let s = rect(&mut d, top(0.0), (15.0, 0.0), (30.0, 40.0));
+    add(&mut d, boss(s, 20.0));
+    drilled(&mut d, (21.0, -10.0), 8.0);
+    reflect(&mut d, 0.0, &[]);
+    close(volume(&d), 2.0 * (24_000.0 - hole_volume), "the half made whole");
+
+    // An image that is not what was asked for is refused and the part stays.
+    let refused = |mut d: Document, offset: f64, sources: &[FeatureId], before: f64, why: &str| {
+        let mirror = reflect(&mut d, offset, sources);
+        let status = d.status(mirror).unwrap();
+        assert!(matches!(status, FeatureStatus::Failed(said) if said.contains(why)), "{why}: {status:?}");
+        close(volume(&d), before, why);
+    };
+    // The whole body's image would fill the hole.
+    let (d, _) = holed();
+    refused(d, 0.0, &[], one, "fills Hole1");
+    // The hole's image at X -71 misses the part.
+    let (d, hole) = holed();
+    refused(d, -25.0, &[hole], one, "it misses the part");
+    // A hole in the mirror plane is its own image.
+    let (mut d, _) = holed();
+    let middle = drilled(&mut d, (0.0, 10.0), 8.0);
+    refused(d, 0.0, &[middle], one - hole_volume, "changes nothing");
+    // A post's image at X -72 stands on nothing.
+    let (mut d, _) = holed();
+    let plane = on_top(&d);
+    let s = rect(&mut d, plane, (22.0, 14.0), (4.0, 4.0));
+    let post = add(&mut d, boss(s, 5.0));
+    refused(d, -25.0, &[post], one + 80.0, "does not touch the part");
+    // The image of a pin through the block at (-21, -10) would fill the hole.
+    let (mut d, _) = holed();
+    let s = rect(&mut d, top(0.0), (-21.0, -10.0), (10.0, 10.0));
+    let pin = add(&mut d, boss(s, 25.0));
+    refused(d, 0.0, &[pin], one + 500.0, "fills Hole1");
 }
 
 #[test]

@@ -175,7 +175,10 @@ pub(crate) fn reads(kind: &FeatureKind) -> Vec<Read> {
         FeatureKind::Boss(b) => out.extend(plastic_reads(b.parting, b.start.face())),
         FeatureKind::Lip(l) => out.extend(plastic_reads(l.parting, Some(&l.face))),
         FeatureKind::Snap(s) => out.extend(plastic_reads(s.parting, s.start.face())),
-        FeatureKind::Mirror(MirrorFeature { plane, .. }) => out.extend(plane_read(plane)),
+        FeatureKind::Mirror(MirrorFeature { plane, sources, .. }) => {
+            out.extend(sources.iter().copied().map(Read::Source));
+            out.extend(plane_read(plane));
+        }
         FeatureKind::Slot(slot) => out.extend(plane_read(&slot.plane)),
         FeatureKind::BaseFlange(b) => out.push(Read::Profile { sketch: b.sketch, open: true }),
         FeatureKind::EdgeFlange(e) => out.extend(e.edge.faces.iter().map(|f| Read::Name(f.feature))),

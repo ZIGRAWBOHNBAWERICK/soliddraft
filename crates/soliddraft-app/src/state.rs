@@ -1896,6 +1896,20 @@ impl AppState {
         self.show_tree(true);
     }
 
+    /// Whether the properties of the document in front are in view: in their pane, or in the
+    /// options sheet.
+    pub fn properties_shown(&self) -> bool {
+        self.options_details || self.pane_shown(crate::panels::Pane::Props)
+    }
+
+    /// Brings the properties into view, for a command whose panel or answer is among them: a
+    /// panel in a closed sheet looks like a command that did nothing.
+    pub fn show_properties(&mut self) {
+        if !self.properties_shown() {
+            self.options_details = true;
+        }
+    }
+
     /// Closes a single `pane` in the stacked side column; if none remain open, clears the column.
     pub fn close_pane(&mut self, pane: crate::panels::Pane) {
         self.layout.panes.set(pane, false);

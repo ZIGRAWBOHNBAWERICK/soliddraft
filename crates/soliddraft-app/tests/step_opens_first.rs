@@ -386,3 +386,230 @@ fn precision_says_a_part_made_here_is_exact_and_which_steps_two_methods_build() 
     ribbon::until(&mut app, "the new measurement", |app| says(app, "This part is exact."));
     assert!(!says(&app, "This report is of the part as it was."));
 }
+
+/// Opened parts that are close, not exact, hide each other in its views. Those views are the
+/// drawing's own: it is up to date as it is made, until the assembly changes, and an update
+/// brings it back.
+#[test]
+fn a_drawing_of_an_opened_assembly_is_out_of_date_only_after_a_change() {
+    let case = ribbon::case("step-drawing");
+    let input = case.path("stack.stp");
+    let dir = input.parent().unwrap().to_owned();
+    std::fs::write(&input, stack()).unwrap();
+    let mut app = ribbon::app(ribbon::blank());
+    open(&mut app, &input);
+    app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Save(Some(dir.join("stack.dwasm")))));
+    app.run_steps(4);
+    let session = |app: &ribbon::App| app.state().state.drawing.session.as_ref().unwrap().is_up_to_date();
+    let told = |app: &ribbon::App| soliddraft_app::behind::notice(&app.state().state, Shown::Drawing).map(|n| n.head);
+
+    let made = call(&mut app, "assembly_make_drawing", json!({}));
+    app.run_steps(4);
+    case.frame(&mut app, "made");
+    assert!(session(&app), "{:?}", told(&app));
+    assert_eq!(told(&app), None);
+    let hid = |app: &ribbon::App| {
+        let drawing = &app.state().state.drawing.session.as_ref().unwrap().doc.drawing;
+        drawing.sheets[0].views.iter().all(|v| v.geometry.curves.iter().any(|curve| !curve.visible))
+    };
+    assert!(hid(&app), "the parts hide each other in every view");
+    let front = made["drawing"]["sheets"][0]["views"][1]["id"].clone();
+    let across = json!({ "view": front, "through": [0, 0, 3], "direction": "vertical", "flip": false });
+    call(&mut app, "drawing_section", across);
+    assert!(session(&app) && hid(&app), "nor is a section through them out of date");
+    call(&mut app, "drawing_export_svg", json!({ "path": dir.join("stack.svg") }));
+
+    call(&mut app, "show_assembly", json!({}));
+    let first = {
+        let s = app.state().state.assembly.session.as_ref().unwrap();
+        s.doc.table().path(s.components()[0])
+    };
+    app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Delete(Some(first))));
+    app.run_steps(6);
+    assert!(told(&app).is_some(), "a part was taken out of the assembly");
+    call(&mut app, "drawing_rebuild", json!({}));
+    app.run_steps(4);
+    case.frame(&mut app, "updated");
+    assert!(session(&app), "{:?}", told(&app));
+    assert!(told(&app).is_none_or(|head| !head.contains("out of date")), "{:?}", told(&app));
+}
+
+/// The drawing's forms are among its properties, in a sheet that starts closed: the commands that
+/// open one, or that place what is typed in one, open the sheet with it.
+#[test]
+fn a_drawing_command_brings_its_form_into_view() {
+    let case = ribbon::case("drawing-forms");
+    let mut app = ribbon::app(ribbon::plate());
+    call(&mut app, "make_drawing", json!({ "template": "iso-a3" }));
+    app.run_steps(4);
+    let forms = [
+        ("drawing_revision_table", "Add revision"),
+        ("drawing_title_block", "Approved by width"),
+        ("drawing_gdt", "Characteristic"),
+        ("drawing_datum", "Letter"),
+        ("drawing_surface_finish", "Material removed"),
+        ("drawing_revision_symbol", "Revision field"),
+        ("drawing_broken_out", "Broken-out depth"),
+    ];
+    for (command, field) in forms {
+        app.state_mut().state.options_details = false;
+        app.run_steps(2);
+        ribbon::run_command(&mut app, command);
+        assert!(says(&app, field), "{command}: {field}");
+    }
+    case.frame(&mut app, "broken-out");
+}
+
+/// Mass props shows the volume, the area, the centre and how far off they may be, with its pane
+/// closed before: of the part when nothing is selected, of its body, and of a feature. The
+/// assistant and a script read the same numbers and words.
+#[test]
+fn mass_props_shows_what_it_measured_of_the_part_its_body_or_a_feature() {
+    use soliddraft_app::document::Selection;
+    use soliddraft_app::panels::Pane;
+    let case = ribbon::case("mass-props");
+    let shown = |app: &mut ribbon::App, what: &str| {
+        app.state_mut().state.close_pane(Pane::Props);
+        app.run_steps(2);
+        assert!(!app.state().state.properties_shown(), "{what}");
+        ribbon::run_command(app, "mass_properties");
+        ribbon::until(app, "the mass properties", |app| says(app, " mm³"));
+        app.run_steps(2);
+        case.frame(app, what);
+        assert!(app.state().state.pane_shown(Pane::Props), "{what}");
+    };
+    // 60 x 40 x 20 mm: 48000 mm³ and 2 (2400 + 1200 + 800) mm², with its middle at half its height.
+    for what in ["part", "body", "feature"] {
+        let mut app = ribbon::app(ribbon::plate());
+        let feature = app.state().state.doc.features.last().unwrap().id;
+        app.state_mut().state.doc.selection = match what {
+            "part" => None,
+            "body" => Some(Selection::Body),
+            _ => Some(Selection::Feature(feature)),
+        };
+        shown(&mut app, what);
+        for row in ["48000 mm³", "8800 mm²", "0, 0, 10 mm", "none, the shape is exact"] {
+            assert!(app.query_by_label(row).is_some(), "{what}: {row}");
+        }
+        let read = call(&mut app, "mass_properties", json!({}));
+        assert_eq!((&read["volume_mm3"], &read["area_mm2"]), (&json!(48000.0), &json!(8800.0)));
+        assert_eq!(read["centre_of_mass"], json!([0.0, 0.0, 10.0]));
+        assert_eq!(read["mass_error"], "none, the shape is exact");
+    }
+
+    // A disc whose rim is 0.1 mm off its wall: 600 pi mm³, as near as it says.
+    let input = case.path("disc.stp");
+    std::fs::write(&input, loose_disc()).unwrap();
+    let mut app = ribbon::app(ribbon::blank());
+    app.state_mut().state.push(AppAction::Open(Some(input)));
+    app.run_steps(3);
+    ribbon::until(&mut app, "the part to open", |app| {
+        let doc = &app.state().state.doc;
+        doc.display_body().is_some() && !doc.proof_pending()
+    });
+    app.run_steps(4);
+    shown(&mut app, "opened");
+    let read = call(&mut app, "mass_properties", json!({}));
+    let error = read["mass_error"].as_str().unwrap();
+    let percent: f64 = error.trim_start_matches("within about ").trim_end_matches('%').parse().unwrap();
+    let volume = read["volume_mm3"].as_f64().unwrap();
+    let true_volume = 600.0 * std::f64::consts::PI;
+    assert!((volume - true_volume).abs() <= percent / 100.0 * true_volume, "{volume} within {percent}%");
+    assert!(app.query_by_label(error).is_some(), "{error}");
+    assert!(says(&app, &format!("{volume} mm³ (estimate, within about {percent}%)")), "{volume} {error}");
+}
+
+/// Every panel of the assembly shows when its command runs with the options sheet and the Props
+/// pane closed, in place of the one before it. Closed by hand and asked for again, it shows again.
+#[test]
+fn an_assembly_command_brings_its_panel_into_view() {
+    let case = ribbon::case("assembly-panels");
+    let input = case.path("stack.stp");
+    std::fs::write(&input, stack()).unwrap();
+    let mut app = ribbon::app(ribbon::blank());
+    open(&mut app, &input);
+    press(&mut app, "OK");
+    {
+        let s = app.state_mut().state.assembly.session.as_mut().unwrap();
+        let paths: Vec<_> = s.components().iter().map(|r| s.doc.table().path(*r)).collect();
+        (s.selected, s.chosen) = (Some(paths[1].clone()), paths[1..3].to_vec());
+    }
+    let panels = [
+        ("assembly_form_subassembly", "Subassembly file"),
+        ("assembly_interference", "Check"),
+        ("assembly_form_subassembly", "Subassembly file"),
+        ("assembly_bom", "Bill of materials"),
+        ("assembly_form_subassembly", "Subassembly file"),
+    ];
+    for (command, field) in panels {
+        for again in [false, true] {
+            ribbon::run_command(&mut app, command);
+            assert!(app.state().state.properties_shown(), "{command}: its panel is in a closed sheet");
+            assert!(says(&app, field), "{command}, again {again}: {field}");
+            if command == "assembly_form_subassembly" {
+                case.frame(&mut app, command);
+            }
+            let lit = |app: &ribbon::App| (soliddraft_app::commands::get(command).unwrap().active)(&app.state().state);
+            let tile = command != "assembly_form_subassembly";
+            assert_eq!(lit(&app), tile, "{command}: its tile is lit while its panel shows");
+            press(&mut app, "Close options");
+            assert!(!lit(&app), "{command}: its tile went out with its panel");
+        }
+    }
+    // The sheet ends above the Motion panel, whose controls stay in reach.
+    ribbon::run_command(&mut app, "assembly_bom");
+    ribbon::run_command(&mut app, "assembly_motion");
+    app.run_steps(4);
+    case.frame(&mut app, "motion");
+    let motion = egui::PanelState::load(&app.ctx, "motion_panel".into()).expect("the Motion panel").outer_rect;
+    let sheet = app.get_by_label("Close options").rect();
+    let area = app.ctx.memory(|m| m.area_rect(egui::Id::new("document_options_details"))).expect("the sheet");
+    assert!(area.contains(sheet.center()) && !area.intersects(motion.shrink(1.0)), "{area:?} over {motion:?}");
+    // With no part chosen it says what to do.
+    let s = app.state_mut().state.assembly.session.as_mut().unwrap();
+    (s.selected, s.chosen) = (None, Vec::new());
+    ribbon::run_command(&mut app, "assembly_form_subassembly");
+    assert!(says(&app, "Choose the parts in the tree"));
+}
+
+/// Two parts that have changed as often, one shown after the other in one window: the second is
+/// drawn as it is in a window of its own, with its own shadow.
+#[test]
+fn a_part_shown_after_another_has_its_own_shadow() {
+    let case = ribbon::case("own-shadow");
+    let plate = ribbon::plate();
+    let version = plate.mesh_version;
+    // A disc whose body is the second its kernel made.
+    let disc = || {
+        let mut doc = Document::new("Disc", kernel());
+        for profile in [ProfileKind::Rectangle { width: 9.0, height: 9.0 }, ProfileKind::Circle { diameter: 20.0 }] {
+            if doc.can_undo() {
+                doc.undo().unwrap();
+            }
+            let params = ExtrudeParams { profile, depth: 30.0, ..Default::default() };
+            doc.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
+        }
+        doc.mesh_version = version;
+        doc
+    };
+    assert_ne!(plate.display_body(), disc().display_body());
+    let picture = |app: &mut ribbon::App, name: &str| {
+        ribbon::run_command(app, "zoom_fit");
+        app.run_steps(20);
+        case.frame(app, name);
+        app.render().unwrap()
+    };
+    let mut alone = ribbon::app(disc());
+    let expected = picture(&mut alone, "alone");
+    let mut after = ribbon::app(plate);
+    picture(&mut after, "before");
+    after.state_mut().state.doc = disc();
+    let shown = picture(&mut after, "after");
+    let view = after.state().state.viewport.rect.shrink(4.0);
+    let off = |x: u32, y: u32| (0..3).any(|c| shown.get_pixel(x, y)[c].abs_diff(expected.get_pixel(x, y)[c]) > 8);
+    let wrong = (view.top() as u32..view.bottom() as u32)
+        .flat_map(|y| (view.left() as u32..view.right() as u32).map(move |x| (x, y)))
+        .filter(|(x, y)| off(*x, *y))
+        .count();
+    assert!(wrong < 50, "{wrong} pixels are not the disc's own picture");
+}

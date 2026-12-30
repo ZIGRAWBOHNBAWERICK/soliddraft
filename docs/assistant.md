@@ -62,8 +62,8 @@ A request may carry 20 strict tools, so the assistant has the ones it needs and 
 
 `feature` lists the faces and edges a feature made, with positions, planar faces' normals and sketch frames, the two faces each edge joins, and whether the edge is a convex outside edge or a concave inside corner. That is how the model finds "the inside corner" without a selection. For a sketch it also numbers the dimensions.
 
-`mass_properties` calculates a named feature's volume, area and centre of mass only on
-request. Normal editing, proposal previews, selection descriptions and `model_summary`
+`mass_properties` calculates a named feature's volume, area and centre of mass, or the
+part's without a name, only on request, and `mass_error` says how far off they may be. Normal editing, proposal previews, selection descriptions and `model_summary`
 read only previously requested results. Unmeasured summary and proposal quantities are
 JSON `null`, not zero; the property panel omits those rows until Inspect › Mass props
 is requested. New bodies start unmeasured, while undo can reuse an earlier body's result.

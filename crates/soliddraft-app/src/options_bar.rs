@@ -531,9 +531,12 @@ fn details_sheet(ui: &mut egui::Ui, state: &mut AppState, anchor: egui::Rect) {
                 .inner_margin(8)
                 .show(ui, |ui| {
                     ui.set_width(width - 16.0);
-                    // The sheet ends above the bottom bar: its command line and pills stay in reach.
-                    let floor = egui::PanelState::load(ui.ctx(), crate::command_line::bar_id())
-                        .map_or(screen.bottom(), |bar| bar.outer_rect.top());
+                    // The sheet ends above the bottom bar and the Motion panel: their controls stay
+                    // in reach.
+                    let top = |id| egui::PanelState::load(ui.ctx(), id).map(|panel| panel.outer_rect.top());
+                    let motion = state.assembly.is_active() && state.assembly.timeline.open;
+                    let motion = motion.then(|| top(crate::timeline::panel::ID.into())).flatten();
+                    let floor = motion.or_else(|| top(crate::command_line::bar_id())).unwrap_or(screen.bottom());
                     // Over the side column it covers the column to there, its foot included.
                     let most = if column.is_some() { f32::INFINITY } else { 650.0 };
                     ui.set_height((floor - anchor.bottom() - 32.0).max(120.0).min(most));

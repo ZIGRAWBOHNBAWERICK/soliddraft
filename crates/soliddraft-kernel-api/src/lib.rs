@@ -1410,10 +1410,12 @@ impl MassEstimate {
     /// "estimate", with the volume's likely error rounded up when it is known. Volume and
     /// mass are off by the same share.
     pub fn words(&self) -> String {
-        match self.volume_error {
-            Some(share) => format!("estimate, within about {}%", percent_up(share)),
-            None => "estimate".into(),
-        }
+        self.within().map_or("estimate".into(), |within| format!("estimate, {within}"))
+    }
+
+    /// The volume's likely error in words, "within about 0.8%", when it is known.
+    pub fn within(&self) -> Option<String> {
+        self.volume_error.map(|share| format!("within about {}%", percent_up(share)))
     }
 
     /// The estimate for a total: these shares of these amounts. The error is unknown when

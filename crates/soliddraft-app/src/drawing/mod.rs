@@ -205,6 +205,12 @@ impl DrawingTool {
         matches!(self, DrawingTool::Gdt | DrawingTool::Datum | DrawingTool::SurfaceFinish | DrawingTool::RevisionSymbol)
     }
 
+    /// True for the tools that place what is typed among their properties: a symbol's values, or
+    /// how deep to cut.
+    fn takes_values(&self) -> bool {
+        self.is_symbol() || *self == DrawingTool::BrokenOut
+    }
+
     /// What the status pill tells the user to do next. `picks` is the number of picks
     /// or clicks made so far; `pending` is true while a derived view waits for its place.
     pub fn prompt(&self, picks: usize) -> String {
@@ -976,6 +982,8 @@ pub enum DrawingAction {
     SetTab(DrawingTab),
     SetTool(DrawingTool),
     Select(Option<DrawingSel>),
+    /// Selects, for a command, what has its form among the properties, and brings that into view.
+    ShowForm(DrawingSel),
     ZoomFit,
     ZoomIn,
     ZoomOut,
@@ -1863,7 +1871,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
                 session.set_tool(DrawingTool::Select);
             }
 
-            state.options_details = true;
+            state.show_properties();
         }
         DrawingAction::PlaceFlatPattern { component, at } => {
             let placed = crate::assembly_files::drawing::flat_pattern(state, Some(&component), Some(at));
@@ -1892,10 +1900,22 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
                     return;
                 }
                 let prompt = t.prompt(0);
+                let values = t.takes_values();
                 s.set_tool(t);
                 if !prompt.is_empty() {
                     s.say(prompt);
                 }
+                if values {
+                    state.show_properties();
+                }
+            }
+        }
+        DrawingAction::ShowForm(form) => {
+            if let Some(s) = state.drawing.session.as_mut() {
+                // A tool's own properties would stand in its place.
+                s.set_tool(DrawingTool::Select);
+                (s.selection, s.note_edit) = (Some(form), None);
+                state.show_properties();
             }
         }
         DrawingAction::Select(sel) => {
@@ -1914,9 +1934,7 @@ pub fn apply(state: &mut AppState, dock: &mut DockState<Tab>, ctx: &egui::Contex
             if let Some(AnnotationKind::Note { text, .. }) = s.doc.drawing.annotation(id).map(|a| &a.body) {
                 s.selection = Some(DrawingSel::Annotation(id));
                 s.note_edit = Some(NoteEdit { annotation: id, text: text.clone(), focus: true });
-                if !state.pane_shown(crate::panels::Pane::Props) {
-                    state.options_details = true;
-                }
+                state.show_properties();
             }
         }
         DrawingAction::ZoomFit => {

@@ -8,7 +8,7 @@ use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_model::sketch::{ConstraintKind, EntityKind, P2, PointRef, Sketch, solve::solve};
 use soliddraft_model::{
     BLENDS_MEET, BlendFeature, Command, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FeatureId,
-    FeatureKind, FeatureStatus, HoleFeature, ProfileSource, SketchFeature, SketchPlane, plane_on_face,
+    FeatureKind, FeatureStatus, HoleFeature, ProfileSource, SketchFeature, SketchPlane, builds_at, plane_on_face,
 };
 
 fn add(d: &mut Document, kind: FeatureKind) -> FeatureId {
@@ -112,6 +112,10 @@ fn a_blend_that_would_cross_a_hole_names_it_and_the_size_to_stay_under() {
     let id = add(&mut d, FeatureKind::Fillet(fillet));
     let why = refusal(&d, id);
     assert!(why.contains("radius limit 3 mm; runs into Hole1"), "{why}");
+    d.execute(Command::DeleteFeature { id }).unwrap();
+    let smaller = blend(&d, front, builds_at(&why).expect("a radius that builds"));
+    let id = add(&mut d, FeatureKind::Fillet(smaller));
+    assert_eq!(d.status(id), Some(&FeatureStatus::Ok), "the radius it names builds");
     d.execute(Command::DeleteFeature { id }).unwrap();
     let chamfer = blend(&d, front, 3.5);
     let id = add(&mut d, FeatureKind::Chamfer(chamfer));

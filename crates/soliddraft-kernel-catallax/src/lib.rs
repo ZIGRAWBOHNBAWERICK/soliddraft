@@ -37,6 +37,7 @@ mod request;
 mod scan;
 mod scene_solid;
 mod shape;
+mod sheet;
 mod shell;
 mod slopes;
 mod step;
@@ -2258,7 +2259,7 @@ fn edge_proof_run(
             Ok(EdgeProof { edge, bound_mm })
         })
         .collect::<KernelResult<_>>()?;
-    // Both Catallax whole-edge routines run serially on the calling thread.
+    // The whole-edge proof runs serially on the calling thread.
     Ok(EdgeProofRun { edges, work_used: report.work, cpu_ns, threads_used: 1 })
 }
 
@@ -3668,33 +3669,38 @@ impl Kernel for CatallaxKernel {
     fn prove_edges(&self, body: BodyId, work_limit: u64, interrupt: &Interrupt) -> KernelResult<EdgeProofRun> {
         use std::sync::atomic::{AtomicBool, Ordering};
 
-        use catallax_topology::numerical::edge_proof::{EdgeProofKey, prove_exact_edges, prove_numerical_edges};
+        use catallax_topology::numerical::edge_proof::{EdgeProofKey, prove_edges};
 
         let cancelled = Arc::new(AtomicBool::new(false));
         let stop = cancelled.clone();
         let _registration = interrupt.register(Box::new(move || stop.store(true, Ordering::Relaxed)));
         let started = proof_clock::proof_cpu_ns();
+        let limit = catallax_topology::Tolerance::new(Rational::parse("0.01").expect("constant decimal"))
+            .expect("positive whole-edge proof limit");
         if let Some(approximate) = self.approximate(body)? {
             let Ok(numerical) = approximate.body() else {
                 // A checked tolerant import is not a proof of its source geometry.
                 return Ok(EdgeProofRun { edges: Vec::new(), work_used: 0, cpu_ns: Some(0), threads_used: 0 });
             };
-            let limit = catallax_topology::Tolerance::new(Rational::parse("0.01").expect("constant decimal"))
-                .expect("positive whole-edge proof limit");
-            let report = prove_numerical_edges(numerical, &limit, work_limit, &cancelled);
+            let (model, whole) = numerical.solid();
+            let report = prove_edges(model, whole, &limit, work_limit, &cancelled);
             return edge_proof_run(report, started, |key| match key {
-                EdgeProofKey::Numerical(key) => approximate.edges.get(&key).copied(),
-                EdgeProofKey::Exact(_) => None,
+                // The body's model has its edges in the order of its definition.
+                EdgeProofKey::Model(edge) => {
+                    let named = numerical.definition().edges.get(edge.index() as usize)?;
+                    approximate.edges.get(&named.key).copied()
+                }
+                EdgeProofKey::Named(_) => None,
             });
         }
         // Use the retained model directly: a body handed over from the browser worker
         // may not have an evaluation checkpoint in this kernel.
         let solid = self.solid(body)?;
         let built = solid.app.checkpoint.built();
-        let report = prove_exact_edges(&built.model, built.result, work_limit, &cancelled);
+        let report = prove_edges(&built.model, built.result, &limit, work_limit, &cancelled);
         edge_proof_run(report, started, |key| match key {
-            EdgeProofKey::Exact(key) => solid.ids.edges.get(&key).copied(),
-            EdgeProofKey::Numerical(_) => None,
+            EdgeProofKey::Model(key) => solid.ids.edges.get(&key).copied(),
+            EdgeProofKey::Named(_) => None,
         })
     }
 

@@ -361,7 +361,7 @@ fn cards(app: &App, tab: commands::Tab) -> (Vec<&'static commands::CommandSpec>,
         .map(|(command, _)| command)
         .filter(|command| (command.shown)(state) && !hidden(command.id))
         .partition(|command| {
-            app.query_all_by_role_and_label(egui::accesskit::Role::Button, &command.label_in(state))
+            app.query_all_by_role_and_label(egui::accesskit::Role::Button, &command.tile_in(state))
                 .any(|node| bounds.contains_rect(node.rect()))
         })
 }

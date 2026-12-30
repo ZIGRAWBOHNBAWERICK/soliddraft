@@ -1012,7 +1012,7 @@ fn ai_chip(ui: &mut egui::Ui, state: &mut AppState) {
 
 /// One chip: the command's icon and label in a pill, lit while the command is on.
 fn chip(ui: &mut egui::Ui, state: &AppState, command: &'static CommandSpec, lifted: bool) -> egui::Response {
-    let label = command.tile_caption(state);
+    let label = command.tile_in(state);
     let enabled = command.is_enabled(state);
     let active = (command.active)(state);
     let galley = ui.painter().layout_no_wrap(label.clone(), theme::font_medium(theme::text::LABEL), theme::ink());

@@ -35,7 +35,7 @@ fn card_caption(command: &CommandSpec, state: &AppState) -> String {
     match command.id {
         "sketch" if !state.in_sketch() => "New Sketch".to_owned(),
         "smart_dimension" => "Smart Dim".to_owned(),
-        _ => command.tile_caption(state),
+        _ => command.tile_in(state),
     }
 }
 

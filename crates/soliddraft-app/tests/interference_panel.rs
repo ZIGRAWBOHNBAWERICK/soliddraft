@@ -242,10 +242,16 @@ fn check_interference_and_clearance_from_the_panel() {
     button(&mut h, "Check");
     h.run_steps(4);
     let (send, wanted) = long.0.lock().unwrap().pop().expect("the check began");
-    let progress = json!({ "checking": { "stage": "comparing", "done": 4, "of": 66 } });
+    // The bar starts empty and goes by what is done.
+    let bar = |h: &Harness<SolidDraftApp>| {
+        h.get_by_role(egui::accesskit::Role::ProgressIndicator).accesskit_node().numeric_value()
+    };
+    assert_eq!(bar(&h), Some(0.0));
+    let progress = json!({ "checking": { "stage": "comparing", "done": 4, "of": 66, "share": 0.25 } });
     send.send(Ok(serde_json::from_value(progress).unwrap())).unwrap();
     h.run_steps(4);
     assert!(has(&h, "Comparing pair 5 of 66"), "{:?}", texts(&h));
+    assert_eq!(bar(&h), Some(25.0));
     snapshot(&mut h, "4-progress");
     assert!(!wanted.stopped());
     button(&mut h, "Cancel check");

@@ -25,6 +25,15 @@ pub(crate) fn outlined(widget: impl Widget) -> impl Widget {
     }
 }
 
+/// How far something is: a bar on a track that shows how long the whole of it is. The ground of a
+/// box that is typed in, which is what the widget has for a track, does not show on a panel.
+pub(crate) fn progress(ui: &mut Ui, bar: egui::ProgressBar) -> Response {
+    let kept = std::mem::replace(&mut ui.visuals_mut().extreme_bg_color, theme::line());
+    let response = ui.add(bar.fill(theme::accent()));
+    ui.visuals_mut().extreme_bg_color = kept;
+    response
+}
+
 /// The app's one tick box. Space ticks the box that has the keyboard.
 pub(crate) fn tick<'a>(ui: &mut Ui, on: &'a mut bool, words: impl egui::IntoAtoms<'a>) -> Response {
     ui.add(tick_box(on, words))

@@ -182,7 +182,7 @@ impl AssemblyDocument {
         let of = entries.len();
         for (done, entry) in entries.into_iter().enumerate() {
             stop_when_told()?;
-            tell(CheckProgress { stage: CheckStage::Reading, done, of });
+            tell(CheckProgress { stage: CheckStage::Reading, done, of, share: done as f32 / of as f32 });
             let source = (|| {
                 if self.store.get(self.table.definition(entry.row)).kind == DocKind::Mesh {
                     return Err((

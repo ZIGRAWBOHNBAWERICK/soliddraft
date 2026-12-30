@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use soliddraft_kernel_api::{BodyQueryRefusal, BodyRelation, KernelError, PlacedBody};
 
 use super::geometry::Solid;
-use super::material::{PlacedMaterial, Related, relation, widest};
+use super::material::{Body, PlacedMaterial, Related, relation, widest};
 use super::{
     AssemblyDocument, ClearanceOutcome, DEFAULT_CHORD_MM, DistanceBounds, DocRef, Entry, ExactContactFaces, Outcome,
     PairResult, Placed, depth,
@@ -48,15 +48,19 @@ impl AssemblyDocument {
         if most <= 2.0 * THIN_CHORD_MM {
             return Some(DistanceBounds { lo: 0.0, hi: Some(most) });
         }
-        let few = |p: &Placed| p.deep().iter().map(|s| s.count()).sum::<usize>() <= THIN_TRIANGLES;
+        let few = |p: &Placed| p.deep().iter().map(|s| s.own.count()).sum::<usize>() <= THIN_TRIANGLES;
         let mut finer = |(entry, placed): (&Entry, &Placed)| {
             let mesh = self.certified_mesh(&placed.source, THIN_CHORD_MM).ok()??;
             let at = self.checked_world(entry.row);
-            Some(mesh.solids().iter().map(|solid| solid.placed(&at)).collect::<Vec<Solid>>())
+            let solids = mesh.solids().iter().map(|solid| solid.placed(&at)).collect::<Vec<Solid>>();
+            Some((mesh, solids, at))
         };
         let fine = if thin && few(a.1) && few(b.1) { finer(a).zip(finer(b)) } else { None };
         match &fine {
-            Some((a, b)) => widest(&a.iter().collect::<Vec<_>>(), &b.iter().collect::<Vec<_>>(), sharing, most),
+            Some((a, b)) => {
+                let [a, b] = [a, b].map(|(mesh, placed, at)| Body::all(placed, mesh.solids(), at));
+                widest(&a, &b, sharing, most)
+            }
             None => widest(&a.1.deep(), &b.1.deep(), sharing, most),
         }
     }

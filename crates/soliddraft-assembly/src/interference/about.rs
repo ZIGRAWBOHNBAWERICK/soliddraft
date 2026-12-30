@@ -7,13 +7,14 @@
 //! such a part in it is "about", and nothing finer can be asked: where the meshes come within
 //! what they may stray, the parts touch as far as anyone can tell.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 
 use glam::DVec3;
 use soliddraft_kernel_api::Mesh;
 
-use super::depth::Look;
+use super::depth::{self, Look};
 use super::geometry::{Bounds, Inside, Solid};
+use super::material::Body;
 use super::{ClearanceOutcome, DistanceBounds, Outcome, PairResult, certified, mm};
 
 /// Whether the mesh closes: every side of a triangle is another's the other way round.
@@ -28,21 +29,14 @@ pub(super) fn closes(mesh: &Mesh) -> bool {
             *corners.entry(p.map(|v| (v + 0.0).to_bits())).or_insert(next)
         })
         .collect();
-    let mut sides: HashMap<[u32; 2], i32> = HashMap::new();
+    let mut walked: HashMap<[u32; 2], i32> = HashMap::new();
     for t in mesh.indices.as_chunks::<3>().0 {
-        let [a, b, c] = t.map(|i| ids[i as usize]);
-        for [from, to] in [[a, b], [b, c], [c, a]] {
-            *sides.entry([from.min(to), from.max(to)]).or_default() += if from < to { 1 } else { -1 };
+        for [from, to] in super::geometry::sides(t.map(|i| ids[i as usize])) {
+            *walked.entry([from.min(to), from.max(to)]).or_default() += if from < to { 1 } else { -1 };
         }
     }
-    !sides.is_empty() && sides.values().all(|n| *n == 0)
+    !walked.is_empty() && walked.values().all(|n| *n == 0)
 }
-
-/// The most pieces surfaces are divided into for one pair.
-const PIECES: usize = 200_000;
-/// A piece shorter than this share of the margin is not divided: what is left is deeper than the
-/// margin by no more than that, if at all.
-const SMALL: f64 = 0.25;
 
 /// What two meshes that come within the margin of each other were found to be.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,78 +49,13 @@ enum Met {
     Open,
 }
 
-/// How far the surfaces `sheet` go into `solid`. Every triangle is divided until each piece is
-/// settled, so the answer does not hang on where the triangles have their corners:
-///
-/// - all three corners within the margin of one triangle of the solid: so is the whole piece,
-///   since the distance from a triangle is convex;
-/// - apart from every triangle: the piece is all inside or all outside, and a corner says which;
-/// - else its middle may be a point inside, or it is divided.
-fn pierced(sheet: &Solid, solid: &Solid, margin: f64) -> Met {
-    // What a distance may be off by here, which only divides a piece once more. Exact arithmetic
-    // on each would take minutes.
-    let rough = 0.05 * margin;
-    // The largest first: what is deep shows in them.
-    let mut pieces: VecDeque<[DVec3; 3]> = VecDeque::new();
-    sheet.within(&solid.bounds, &mut |t| {
-        pieces.push_back(sheet.triangle(t));
-        true
-    });
-    let mut near = Vec::new();
-    let mut unsure = false;
-    for looked in 0.. {
-        let Some(piece) = pieces.pop_front() else { break };
-        if looked >= PIECES || (looked % 1024 == 0 && crate::timeline::interrupted()) {
-            return Met::Open;
-        }
-        let [a, b, c] = piece;
-        near.clear();
-        solid.within(&Bounds::of(&piece).grown(margin), &mut |t| {
-            near.push(solid.triangle(t));
-            true
-        });
-        let middle = (a + b + c) / 3.0;
-        let away = |p: DVec3, t: &[DVec3; 3]| certified::point_triangle(p, t, rough, 2.0 * margin);
-        if near.iter().all(|t| away(middle, t).lo > margin) && solid.contains(middle) == Some(true) {
-            return Met::Through(middle);
-        }
-        let within = |p: DVec3, t: &[DVec3; 3]| away(p, t).hi <= margin;
-        if near.iter().any(|t| piece.iter().all(|p| within(*p, t))) {
-            continue;
-        }
-        // The first that may meet it ends the look.
-        let mut gap = f64::INFINITY;
-        for t in &near {
-            gap = gap.min(certified::triangles(&piece, t, rough, 2.0 * margin).lo);
-            if gap <= 0.0 {
-                break;
-            }
-        }
-        if gap > 0.0 {
-            match piece.iter().find_map(|p| solid.contains(*p)) {
-                Some(true) if gap > margin => return Met::Through(piece[0]),
-                Some(true) => {}
-                Some(false) => continue,
-                None => {
-                    unsure = true;
-                    continue;
-                }
-            }
-        }
-        let sides = [a.distance(b), b.distance(c), c.distance(a)];
-        let longest = sides.into_iter().fold(0.0, f64::max);
-        if longest > SMALL * margin {
-            // Across its longest side, so a thin piece becomes a round one.
-            let [p, q, r] = match sides.map(|side| side == longest) {
-                [true, ..] => [a, b, c],
-                [_, true, _] => [b, c, a],
-                _ => [c, a, b],
-            };
-            let half = 0.5 * (p + q);
-            pieces.extend([[p, half, r], [half, q, r]]);
-        }
+/// What was looked for from `eye`, where the assembly has it.
+fn seen(eye: &Body, look: Look) -> Met {
+    match look {
+        Look::At(at, _) => Met::Through(eye.at.apply(at)),
+        Look::Clear => Met::Touch,
+        Look::Open(_) => Met::Open,
     }
-    if unsure { Met::Open } else { Met::Touch }
 }
 
 /// Whether an edge of the surfaces `a` goes through the surfaces `b`, neither having a known
@@ -242,17 +171,19 @@ fn on_plane(p: DVec3, q: DVec3, t: &[DVec3; 3]) -> DVec3 {
 }
 
 /// What two meshes are to each other that come within the margin.
-fn meet(a: &Solid, b: &Solid, margin: f64) -> Met {
+fn meet(x: &Body, y: &Body, margin: f64) -> Met {
     use Inside::{Known, Unknown};
+    let (a, b) = (x.placed, y.placed);
+    // Looked for from one of them, and from the other where that did not settle it: a hole bored
+    // askew lies along no axis of its own part, but along one of the pin's.
+    let looked = |look: &dyn Fn(&Body, &Body) -> Look| match seen(x, look(x, y)) {
+        Met::Open => seen(y, look(y, x)),
+        met => met,
+    };
     match (a.inside, b.inside) {
-        (Known, Known) => match super::depth::sunk(a, b, margin) {
-            Look::At(at, _) => Met::Through(at),
-            Look::Clear => Met::Touch,
-            Look::Open(_) => Met::Open,
-        },
+        (Known, Known) => looked(&|eye, other| depth::sunk(eye.own, other.own, eye.sees(other), margin)),
         (Known, other) | (other, Known) => {
-            let (sheet, solid) = if a.inside == Known { (b, a) } else { (a, b) };
-            match pierced(sheet, solid, margin) {
+            match looked(&|eye, other| depth::pierced(eye.own, other.own, eye.sees(other), margin)) {
                 // What the solid may do inside a part that does not close is not known.
                 Met::Touch if other == Unknown => Met::Open,
                 met => met,
@@ -294,11 +225,12 @@ fn nested(a: &Solid, b: &Solid) -> Met {
 
 /// What two parts of these bodies are to each other: what any two of them are. The searches hold
 /// for one body at a time, and each pair has its own margin.
-fn joined(a: &[&Solid], b: &[&Solid]) -> Met {
+fn joined(a: &[Body], b: &[Body]) -> Met {
     let mut met = Met::Touch;
-    for (x, y) in a.iter().flat_map(|x| b.iter().map(move |y| (*x, *y))) {
+    for (one, other) in a.iter().flat_map(|x| b.iter().map(move |y| (x, y))) {
+        let (x, y) = (one.placed, other.placed);
         let margin = certified::add_up(x.slack(), y.slack());
-        let found = if super::geometry::apart(x, y, margin) { nested(x, y) } else { meet(x, y, margin) };
+        let found = if super::geometry::apart(x, y, margin) { nested(x, y) } else { meet(one, other, margin) };
         match found {
             Met::Through(at) => return Met::Through(at),
             Met::Open => met = Met::Open,
@@ -313,8 +245,8 @@ fn joined(a: &[&Solid], b: &[&Solid]) -> Met {
 /// stays undecided. Each part is given whole, and by its bodies.
 pub(super) fn settle(
     result: &mut PairResult,
-    (a, a_bodies): (&Solid, &[&Solid]),
-    (b, b_bodies): (&Solid, &[&Solid]),
+    (a, a_bodies): (&Solid, &[Body]),
+    (b, b_bodies): (&Solid, &[Body]),
     clearance: Option<f64>,
 ) {
     result.about = true;
@@ -381,6 +313,7 @@ mod tests {
     use super::super::geometry::tests_support::{block, boxes};
     use super::super::material::shared;
     use super::*;
+    use crate::placement::Placement;
 
     const CHORD: f64 = 0.01;
 
@@ -407,6 +340,11 @@ mod tests {
         Solid::new(tris, faces, CHORD).with_inside(if alike { bodies[0].inside } else { Inside::Unknown })
     }
 
+    /// Bodies in the assembly as they are in their part.
+    fn standing<'a>(bodies: &[&'a Solid]) -> Vec<Body<'a>> {
+        bodies.iter().map(|s| Body { placed: s, own: s, at: &Placement::IDENTITY }).collect()
+    }
+
     fn check(a: &Solid, b: &Solid, clearance: Option<f64>) -> PairResult {
         check_parts(&[a], &[b], clearance)
     }
@@ -414,8 +352,9 @@ mod tests {
     fn check_parts(a: &[&Solid], b: &[&Solid], clearance: Option<f64>) -> PairResult {
         let both = [(a, b), (b, a)].map(|(a, b)| {
             let (all_a, all_b) = (whole(a), whole(b));
-            let mut result = super::super::compare(&all_a, &all_b, || shared(a, b), clearance).0;
-            settle(&mut result, (&all_a, a), (&all_b, b), clearance);
+            let [a, b] = [a, b].map(standing);
+            let mut result = super::super::compare(&all_a, &all_b, || shared(&a, &b), clearance).0;
+            settle(&mut result, (&all_a, &a), (&all_b, &b), clearance);
             result
         });
         assert_eq!(both[0].outcome, both[1].outcome, "{both:#?}");
@@ -515,6 +454,120 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// A triangle that has shrunk to a line, as the kernel's meshes have at some corners, is walked
+    /// there and back and leaves nothing open.
+    #[test]
+    fn a_mesh_with_a_triangle_of_no_area_closes() {
+        let whole = block([0.0; 3], [10.0; 3], CHORD);
+        let mut mesh = Mesh::default();
+        for corner in (0..whole.count() as u32).flat_map(|t| whole.triangle(t)) {
+            mesh.indices.push(mesh.positions.len() as u32);
+            mesh.positions.push(corner.as_vec3().to_array());
+        }
+        assert!(closes(&mesh));
+        for flat in [[0, 0, 1], [0, 1, 0], [1, 0, 0], [2, 2, 2]] {
+            mesh.indices.extend(flat);
+            assert!(closes(&mesh), "{flat:?}");
+        }
+        mesh.indices.drain(..3);
+        assert!(!closes(&mesh));
+    }
+
+    /// A ring of flat sides round the z axis, from `lo` to `hi`, looking out or in.
+    fn wall(radius: f64, sides: usize, [lo, hi]: [f64; 2], out: bool) -> Vec<[DVec3; 3]> {
+        let at = |k: usize, z: f64| DVec3::from(rim(radius, sides, k)) + DVec3::Z * z;
+        let two = |k: usize| {
+            let [a, b, c, d] = [at(k, lo), at(k + 1, lo), at(k + 1, hi), at(k, hi)];
+            [[a, b, c], [a, c, d]]
+        };
+        turned((0..sides).flat_map(two).collect(), out)
+    }
+
+    fn rim(radius: f64, sides: usize, k: usize) -> [f64; 3] {
+        let (sin, cos) = (std::f64::consts::TAU * (k % sides) as f64 / sides as f64).sin_cos();
+        [radius * cos, radius * sin, 0.0]
+    }
+
+    fn turned(mut tris: Vec<[DVec3; 3]>, keep: bool) -> Vec<[DVec3; 3]> {
+        if !keep {
+            tris.iter_mut().for_each(|t| t.swap(1, 2));
+        }
+        tris
+    }
+
+    /// The flat ring between two rims of as many sides at height `z`, looking up or down.
+    fn washer([inner, outer]: [f64; 2], sides: usize, z: f64, up: bool) -> Vec<[DVec3; 3]> {
+        let at = |radius: f64, k: usize| DVec3::from(rim(radius, sides, k)) + DVec3::Z * z;
+        let two = |k: usize| {
+            let [a, b, c, d] = [at(inner, k), at(outer, k), at(outer, k + 1), at(inner, k + 1)];
+            [[a, b, c], [a, c, d]]
+        };
+        turned((0..sides).flat_map(two).filter(|[a, b, c]| a != b && b != c && c != a).collect(), up)
+    }
+
+    fn solid(walls: Vec<Vec<[DVec3; 3]>>) -> Solid {
+        let faces = walls.iter().enumerate().flat_map(|(face, wall)| vec![face as u32; wall.len()]).collect();
+        Solid::new(walls.concat(), faces, 0.001)
+    }
+
+    /// A bolt of 10 mm whose head rests on a plate, in a hole of its own size: the head and the shank
+    /// meet in a corner that goes round, with the plate's in it, and neither mesh is round. Its radii
+    /// and heights say what it is to the plate.
+    #[test]
+    fn a_bolt_in_a_hole_of_its_own_size_touches_the_plate() {
+        let plate = |sides| {
+            let [hole, outer] = [5.0, 20.0];
+            solid(vec![
+                wall(hole, sides, [-8.0, 0.0], false),
+                wall(outer, sides, [-8.0, 0.0], true),
+                washer([hole, outer], sides, 0.0, true),
+                washer([hole, outer], sides, -8.0, false),
+            ])
+        };
+        let bolt = |shank: f64, sides, rest: f64| {
+            solid(vec![
+                wall(shank, sides, [-15.0, rest], true),
+                washer([0.0, shank], sides, -15.0, false),
+                washer([shank, 9.0], sides, rest, false),
+                wall(9.0, sides, [rest, rest + 6.0], true),
+                washer([0.0, 9.0], sides, rest + 6.0, true),
+            ])
+        };
+        // Sides are off the circle by the radius times 1 - cos of half their angle: up to 0.0008 mm.
+        for (sides, others) in [(180, 180), (180, 200), (252, 180)] {
+            assert_eq!(outcome(&bolt(5.0, sides, 0.0), &plate(others)), Outcome::Touching, "{sides} in {others}");
+        }
+        assert_eq!(outcome(&bolt(4.9, 180, 0.0), &plate(200)), Outcome::Touching, "on its head");
+        assert_eq!(outcome(&bolt(4.9, 180, 0.1), &plate(200)), Outcome::Clear);
+        // The controls: a press fit, and a head sunk in.
+        assert_eq!(outcome(&bolt(5.01, 180, 0.0), &plate(200)), Outcome::Interferes);
+        assert_eq!(outcome(&bolt(5.0, 180, -0.01), &plate(200)), Outcome::Interferes);
+
+        // The same however the assembly is turned, and as soon: from the plate it is still upright.
+        let turn = glam::DQuat::from_euler(glam::EulerRot::XYZ, 0.37, 1.13, 2.71);
+        let at = Placement::new(turn, DVec3::new(120.0, -40.0, 900.0));
+        let turned = |bolt: &Solid, plate: &Solid| {
+            let placed = [bolt, plate].map(|own| own.placed(&at));
+            let [bolt, plate] =
+                [(&placed[0], bolt), (&placed[1], plate)].map(|(placed, own)| Body { placed, own, at: &at });
+            let mut result = super::super::compare(bolt.placed, plate.placed, || shared(&[bolt], &[plate]), None).0;
+            settle(&mut result, (bolt.placed, &[bolt]), (plate.placed, &[plate]), None);
+            result
+        };
+        assert_eq!(turned(&bolt(5.0, 180, 0.0), &plate(200)).outcome, Outcome::Touching);
+        let r = turned(&bolt(5.0, 180, -0.01), &plate(200));
+        assert_eq!(r.outcome, Outcome::Interferes);
+        // Where it says they are into each other is under the head, or in the wall of the hole.
+        let at = at.inverse().apply(DVec3::from(r.witness.unwrap()));
+        assert!(at.z > -8.0 && at.z < 0.0 && at.truncate().length() > 4.99, "{at}");
+
+        // Surfaces that rest on a face of many triangles, and that go through it.
+        let flat = glam::DQuat::from_rotation_z(0.3);
+        let laid = |z: f64| sheet([11.0, 1.0, z], 6.0, flat);
+        assert_eq!(outcome(&laid(0.0), &plate(200)), Outcome::Touching);
+        assert_eq!(outcome(&laid(-0.02), &plate(200)), Outcome::Interferes);
     }
 
     #[test]

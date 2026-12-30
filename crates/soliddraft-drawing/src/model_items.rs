@@ -538,9 +538,7 @@ fn plan_distance(
                 let q = v.xf.point(model_centre(c));
                 q.u * across.u + q.v * across.v
             };
-            let mut side = if orientation == LinearOrientation::Aligned {
-                1.0
-            } else if lean_of(&ca) + lean_of(&cb) >= 0.0 {
+            let mut side = if orientation == LinearOrientation::Aligned || lean_of(&ca) + lean_of(&cb) >= 0.0 {
                 1.0
             } else {
                 -1.0
@@ -702,8 +700,9 @@ fn plan_hole(
     symbols: &crate::library::Symbols,
 ) -> Result<Plan, String> {
     let n = normal.normalized().ok_or("the hole has no axis; set its face")?;
-    let mut best: Option<((i32, bool, f64), ViewId, u8, EdgeId, Point2)> = None;
-    for (_order, v) in views.iter().enumerate() {
+    type RoundChoice = ((i32, bool, f64), ViewId, u8, EdgeId, Point2);
+    let mut best: Option<RoundChoice> = None;
+    for v in views.iter() {
         for leg in 0..=u8::from(v.xf.has_aligned_legs()) {
             let frame_dir = v.xf.in_leg(leg).frame.direction;
             let align = (n.dot(frame_dir).abs() * 1e3).round() as i32;

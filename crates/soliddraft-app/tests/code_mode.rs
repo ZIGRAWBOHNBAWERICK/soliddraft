@@ -558,9 +558,6 @@ print(bends.length, holes.length, bends[0].angle, thickness, across.map((s) => s
 fn the_declarations_match_the_command_list() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/scripts/part.d.ts");
     let committed = std::fs::read_to_string(path).unwrap();
-    for line in script::functions::declarations().split('\n') {
-        eprintln!("DTS|{line}");
-    }
     assert!(
         committed == script::functions::declarations(),
         "part.d.ts is out of date: run `soliddraft script types crates/soliddraft-app/tests/scripts/part.d.ts`"

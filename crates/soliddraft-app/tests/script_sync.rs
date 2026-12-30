@@ -373,15 +373,15 @@ part.mirror({ plane: 'right', keep_original: true, features: ['Hole2'] });
     // A mirrored feature is added beside its original.
     let refused = tried(&mut state, "edit_mirror", json!({ "feature": "Mirror2", "keep_original": false }));
     assert!(refused.unwrap_err().contains("keep_original true"));
-    // An edit made in the app is written back, and the script still makes the part.
-    tool(
+    // Hole1 already has its image, from the mirrored body, so the edit is refused and changes nothing.
+    let twice = tried(
         &mut state,
         "edit_mirror",
         json!({ "feature": "Mirror2", "keep_original": true, "features": ["Hole1", "Hole2"] }),
     );
-    let status = state.doc.features.last().unwrap().status.clone();
-    assert!(matches!(status, soliddraft_app::document::FeatureStatus::Error(_)), "Hole1 has its image: {status:?}");
-    tool(&mut state, "undo", json!({}));
+    let twice = twice.unwrap_err();
+    assert!(twice.contains("image of Hole1 changes nothing"), "{twice}");
+    // An edit made in the app is written back, and the script still makes the part.
     tool(&mut state, "mirror", json!({ "plane": "front", "keep_original": true, "features": ["Hole2"] }));
     assert!(text(&state).contains("features: [\"Hole2\"]"), "{}", text(&state));
     assert_eq!(volume(&state), ((expected - pi * 9.0 * 20.0) * 100.0).round() / 100.0);

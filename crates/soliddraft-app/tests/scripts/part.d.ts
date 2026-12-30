@@ -2254,8 +2254,8 @@ interface Part {
    */
   mirror(input: {
     /**
-     * Bosses, cuts, holes, chamfers or rounds to mirror, which needs keep_original true; empty or
-     * left out mirrors the whole body
+     * Bosses, cuts, holes, chamfers or rounds to mirror, which needs keep_original true; empty
+     * mirrors the whole body, left out does the same
      */
     features?: string[];
     /** true unites the reflection with the original */
@@ -2498,8 +2498,8 @@ interface Part {
     /** The feature's tree name, such as Fillet1 */
     feature: string;
     /**
-     * Bosses, cuts, holes, chamfers or rounds to mirror, which needs keep_original true; empty or
-     * left out mirrors the whole body
+     * Bosses, cuts, holes, chamfers or rounds to mirror, which needs keep_original true; empty
+     * mirrors the whole body, left out keeps the mirror's choice
      */
     features?: string[];
     /** true unites the reflection with the original */

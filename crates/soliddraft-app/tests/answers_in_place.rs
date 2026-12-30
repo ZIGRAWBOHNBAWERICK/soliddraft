@@ -46,6 +46,7 @@ fn a_refusal_shows_beside_the_tile_or_in_the_open_panel_and_on_the_bar() {
             "the status bar shows the refusal"
         );
         app.run_steps(3);
+        assert!(app.query_all_by_label(said).next().is_some(), "the refusal stays until the next input");
         case.frame(app, "answer-beside-tile");
 
         ribbon::show_pane(app, Pane::Props);
@@ -56,6 +57,7 @@ fn a_refusal_shows_beside_the_tile_or_in_the_open_panel_and_on_the_bar() {
         let view = app.state().state.viewport.rect;
         assert!(answer.center().x < view.left(), "the answer is inside the side panel: {answer:?} vs {view:?}");
         app.run_steps(3);
+        assert!(app.query_all_by_label(said).next().is_some(), "the refusal stays in Props until the next input");
         case.frame(app, "answer-in-panel");
     });
 }

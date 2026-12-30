@@ -14,10 +14,9 @@ use catallax_app::{NumericalApplicationBody, NumericalBody};
 use catallax_mesh::{PreviewMesh, PreviewOmission, PreviewOptions};
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_shapes::CurveKind as CatCurve;
-use catallax_topology::numerical::surface::SplineSurfaceBody;
 use soliddraft_kernel_api::*;
 
-use crate::{RequestPolicy, convert, weight};
+use crate::{RequestPolicy, convert, sheet::Sheet, weight};
 
 mod gaps;
 mod imported;
@@ -34,7 +33,7 @@ use steps::Opened;
 pub(crate) use steps::{Before, Input, Step};
 
 enum Geometry {
-    Sheet(Box<SplineSurfaceBody>),
+    Sheet(Box<Sheet>),
     Numerical(Arc<NumericalApplicationBody>),
     Opened(Opened),
     Direct(Arc<catallax_import::direct::DirectSolid>),
@@ -192,7 +191,7 @@ impl Approximate {
         }
     }
 
-    pub(crate) fn from_sheet(sheet: SplineSurfaceBody, next: &mut u64) -> Self {
+    pub(crate) fn from_sheet(sheet: Sheet, next: &mut u64) -> Self {
         let definition = sheet.body().definition();
         let mut id = || {
             *next += 1;
@@ -216,7 +215,7 @@ impl Approximate {
         }
     }
 
-    pub(crate) fn sheet(&self) -> Option<&SplineSurfaceBody> {
+    pub(crate) fn sheet(&self) -> Option<&Sheet> {
         if let Geometry::Sheet(sheet) = &self.geometry { Some(sheet) } else { None }
     }
 

@@ -20,7 +20,8 @@ use std::path::Path;
 
 use serde::Serialize;
 use soliddraft_kernel_api::{
-    BodyId, Kernel, KernelError, StepComponent, StepContent, StepDefinition, StepOptions, StepReport, StepStructure,
+    BodyId, FaceId, Kernel, KernelError, SampledMesh, StepComponent, StepContent, StepDefinition, StepOptions,
+    StepReport, StepStructure,
 };
 use soliddraft_tessellation::ExportTolerance;
 
@@ -284,6 +285,14 @@ pub enum ExportError {
     /// The export settings are out of range.
     #[error("{0}")]
     Invalid(String),
+    /// The mesh of a solid would have a hole.
+    #[error("{}", gaps_in_words(*missing, faces, |_| None))]
+    Gaps {
+        /// The faces could not be drawn. Otherwise they are drawn and do not meet.
+        missing: bool,
+        /// The faces at the hole, as many as are known.
+        faces: Vec<FaceId>,
+    },
     /// 3MF needs a closed mesh and the kernel's mesh is not.
     #[error("3MF needs a closed mesh; this one has open or doubled edges")]
     NotClosed,
@@ -421,16 +430,50 @@ fn sum(mut all: StepReport, one: StepReport) -> StepReport {
     all
 }
 
+impl ExportError {
+    /// The error in words, with the faces it is about called what `name` calls them.
+    pub fn naming(&self, name: impl Fn(FaceId) -> Option<String>) -> String {
+        match self {
+            Self::Gaps { missing, faces } => gaps_in_words(*missing, faces, name),
+            other => other.to_string(),
+        }
+    }
+}
+
+/// What to say of a mesh with a hole at `faces`. Up to six are named, where all have a name.
+fn gaps_in_words(missing: bool, faces: &[FaceId], name: impl Fn(FaceId) -> Option<String>) -> String {
+    const LISTED: usize = 6;
+    let names: Option<Vec<String>> =
+        if faces.len() <= LISTED { faces.iter().map(|face| name(*face)).collect() } else { None };
+    let which = match names.as_deref() {
+        Some([one]) => one.clone(),
+        Some([some @ .., last]) => format!("{} and {last}", some.join(", ")),
+        _ if faces.len() == 1 => "One face".into(),
+        _ if !missing && faces.len() >= SampledMesh::OPEN_NAMED => format!("{} or more faces", faces.len()),
+        _ => format!("{} faces", faces.len()),
+    };
+    let what = match (missing, faces.len()) {
+        (true, _) => format!("{which} could not be drawn"),
+        (false, 0) => "The faces of this body do not all meet".into(),
+        (false, 1) => format!("{which} does not meet the faces beside it"),
+        (false, _) => format!("{which} do not all meet the faces beside them"),
+    };
+    format!("{what}, so a mesh of this body would have a hole. Export it as STEP.")
+}
+
+/// Refuses the mesh of a solid whose drawing does not close.
+pub fn closes(sampled: &SampledMesh) -> Result<(), ExportError> {
+    match &sampled.open {
+        Some(faces) => Err(ExportError::Gaps { missing: false, faces: faces.clone() }),
+        None => Ok(()),
+    }
+}
+
 /// Refuses a mesh of a body with a face that could not be drawn: it would have a hole there.
 pub fn drawn_whole(kernel: &dyn Kernel, body: BodyId) -> Result<(), ExportError> {
-    let faces = match kernel.undrawn_faces(body)?.iter().filter(|face| !face.empty).count() {
-        0 => return Ok(()),
-        1 => "A face".to_owned(),
-        faces => format!("{faces} faces"),
-    };
-    Err(ExportError::Invalid(format!(
-        "{faces} of this body could not be drawn, so a mesh of it would have a hole. Export it as STEP."
-    )))
+    let undrawn = kernel.undrawn_faces(body)?;
+    let faces: Vec<FaceId> = undrawn.iter().filter(|face| !face.empty).map(|face| face.face).collect();
+    if faces.is_empty() { Ok(()) } else { Err(ExportError::Gaps { missing: true, faces }) }
 }
 
 /// Exports `body` as `format`. `name` is written where the format supports it; meshes use
@@ -458,7 +501,10 @@ pub fn export(
             let (mesh, chord_height) = match &qualified {
                 Some(output) => (output.mesh.clone(), Some(asked)),
                 None => match kernel.sampled_mesh(body, &tolerance.params())? {
-                    Some(sampled) => (sampled.mesh, sampled.stray_mm),
+                    Some(sampled) => {
+                        closes(&sampled)?;
+                        (sampled.mesh, sampled.stray_mm)
+                    }
                     None => {
                         let mesh = kernel.tessellate(body, &tolerance.params())?;
                         let stated = (!mesh.unproved).then_some(asked);
@@ -546,6 +592,28 @@ fn exact_decimal(value: f64) -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mesh_with_a_hole_is_refused_with_the_names_of_the_faces_at_it() {
+        let mesh = |open: Option<std::ops::Range<u64>>| SampledMesh {
+            mesh: Default::default(),
+            stray_mm: None,
+            open: open.map(|faces| faces.map(FaceId::from_raw).collect()),
+        };
+        let said =
+            |sampled: &SampledMesh| closes(sampled).unwrap_err().naming(|face| Some(format!("Face {}", face.raw())));
+        assert!(closes(&mesh(None)).is_ok());
+        assert_eq!(
+            said(&mesh(Some(3..4))),
+            "Face 3 does not meet the faces beside it, so a mesh of this body would have a hole. Export it as STEP."
+        );
+        assert!(
+            said(&mesh(Some(3..6))).starts_with("Face 3, Face 4 and Face 5 do not all meet the faces beside them,")
+        );
+        assert!(said(&mesh(Some(1..9))).starts_with("8 or more faces do not all meet"));
+        assert!(said(&mesh(Some(1..1))).starts_with("The faces of this body do not all meet,"));
+        assert!(closes(&mesh(Some(1..3))).unwrap_err().to_string().starts_with("2 faces do not all meet"));
+    }
 
     #[test]
     fn decimal_coordinates_preserve_the_qualified_binary32_point() {

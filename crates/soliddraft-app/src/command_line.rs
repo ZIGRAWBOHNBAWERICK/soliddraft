@@ -1012,7 +1012,7 @@ fn ai_chip(ui: &mut egui::Ui, state: &mut AppState) {
 
 /// One chip: the command's icon and label in a pill, lit while the command is on.
 fn chip(ui: &mut egui::Ui, state: &AppState, command: &'static CommandSpec, lifted: bool) -> egui::Response {
-    let label = command.label_in(state);
+    let label = command.tile_in(state);
     let enabled = command.is_enabled(state);
     let active = (command.active)(state);
     let galley = ui.painter().layout_no_wrap(label.clone(), theme::font_medium(theme::text::LABEL), theme::ink());
@@ -1381,7 +1381,7 @@ mod tests {
     fn close_words_close_only_the_session() {
         assert!(matches!(resolve("exit", part(), true), Typed::Close));
         assert!(matches!(resolve("/Close", part(), true), Typed::Close));
-        assert!(matches!(resolve("exit", part(), false), Typed::Command(c, _) if c.id == "exit_sketch"));
+        assert!(matches!(resolve("close sketch", part(), false), Typed::Command(c, _) if c.id == "exit_sketch"));
     }
 
     #[test]

@@ -37,11 +37,17 @@ fn main() {}
 fn main() -> eframe::Result {
     soliddraft_app::script::serve_when_asked();
     soliddraft_assistant::live::allow();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // A benchmark or a screenshot drives the app for a test: it works in a temporary folder
+    // unless SOLIDDRAFT_CONFIG_DIR names one.
+    let driven = args.iter().any(|a| a == "--bench" || a == "--screenshot");
+    if !driven || std::env::var_os("SOLIDDRAFT_CONFIG_DIR").is_some() {
+        soliddraft_document::user_folders::use_the_persons_folders();
+    }
     soliddraft_app::ai::agents::keep_token();
     soliddraft_app::ai::agents::link_when_asked();
     env_logger::init();
     soliddraft_app::startup::load_reference_files();
-    let args: Vec<String> = std::env::args().skip(1).collect();
     let mut demo = false;
     let mut automation = Automation {
         screenshot_after_frames: 12,

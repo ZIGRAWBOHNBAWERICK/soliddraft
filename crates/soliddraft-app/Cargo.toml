@@ -120,6 +120,8 @@ web-sys = { workspace = true, features = [
 
 [dev-dependencies]
 proptest.workspace = true
+# The programs the tests build and start stay out of the person's own folders.
+soliddraft-document = { workspace = true, features = ["test-folders"] }
 soliddraft-kernel-catallax = { workspace = true, features = ["numerical-stand-in"] }
 soliddraft-kernel-api = { workspace = true, features = ["comparisons", "counting"] }
 soliddraft-recipe.workspace = true

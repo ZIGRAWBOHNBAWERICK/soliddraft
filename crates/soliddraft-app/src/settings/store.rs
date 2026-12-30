@@ -7,6 +7,7 @@
 //! or a private window starts from its own empty copy.
 
 use serde_json::Value;
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -114,18 +115,20 @@ impl Store {
     }
 }
 
-static OVERRIDE: Mutex<Option<Store>> = Mutex::new(None);
+thread_local! {
+    static OVERRIDE: RefCell<Option<Store>> = const { RefCell::new(None) };
+}
 
-/// Keeps the settings in `store` instead of the platform's place, for tests and automation.
-/// `None` goes back to the platform's place.
+/// Keeps the settings in `store` instead of the platform's place, on this thread, for tests
+/// and automation. `None` goes back to the platform's place.
 pub fn use_store(store: Option<Store>) {
-    *OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()) = store;
+    OVERRIDE.with_borrow_mut(|chosen| *chosen = store);
 }
 
 /// The store in use: the one set with [`use_store`], else the browser's storage in the
 /// browser, else `settings.json` in the config folder.
 pub fn current() -> Result<Store, NotKept> {
-    if let Some(store) = OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+    if let Some(store) = OVERRIDE.with_borrow(Clone::clone) {
         return Ok(store);
     }
     #[cfg(target_arch = "wasm32")]

@@ -30,6 +30,8 @@
 //! - **Recovery.** Autosave's recovery copies, written beside nothing the user owns,
 //!   and which of them to offer after a crash ([`recovery`]); when autosave writes one
 //!   ([`autosave`]).
+//! - **The user's folders.** The one place that finds them, which a test never gets
+//!   ([`user_folders`]).
 //! - **Thumbnails.** A small preview image inside the saved document, for a start page
 //!   ([`manifest::THUMBNAIL`], [`thumbnail`]).
 //!
@@ -50,6 +52,7 @@ pub mod reference;
 pub mod resolve;
 pub mod save;
 pub mod store;
+pub mod user_folders;
 
 pub use autosave::{AutosavePolicy, Trigger};
 pub use backup::{BackupOutcome, Backups};

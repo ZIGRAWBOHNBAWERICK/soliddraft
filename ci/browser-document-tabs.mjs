@@ -11,8 +11,9 @@
 //
 // Part1 gets a body and waits in its tab behind a new part. Closing it asks; Cancel keeps
 // it, and Save downloads Part1.dwprt and closes it. Part2 gets a body, waits behind
-// Part3, and Discard closes it without a download. A drawing of Part3 is saved from the
-// top bar: the download is the drawing, not the part. Two assemblies then open beside it.
+// Part3, and Discard closes it without a download. Two assemblies open beside Part3 and
+// close again. A drawing of Part3 is saved from the top bar: the download is the drawing,
+// not the part.
 // Export preferences, with private folders and assistant settings stored beside the shortcut
 // menu, downloads the shortcut menu alone.
 //
@@ -215,6 +216,20 @@ async function main() {
   check(!await v.drawn('Close Part2.dwprt'), 'Discard kept the part open');
   check(!started.some(d => d.name === 'Part2.dwprt'), 'Discard saved the part');
 
+  // Two assemblies each take a tab, and neither closes the other or the part.
+  const assemblies = ['Assembly1.dwasm', 'Assembly2.dwasm'];
+  for (const name of assemblies) {
+    await v.press('New tab');
+    await v.press('New assembly (.dwasm)');
+    check(await v.drawn(`Tab ${name}`), `${name} has no tab`);
+  }
+  await v.shot('4-two-assemblies');
+  for (const name of ['Assembly1.dwasm', 'Part3.dwprt']) check(await v.drawn(`Tab ${name}`), `${name} was closed`);
+  for (const name of assemblies.reverse()) {
+    await v.press(`Close ${name}`);
+    check(!await v.drawn(`Tab ${name}`), `${name} stayed open`);
+  }
+
   // Export preferences writes the shortcut menu alone, not the folders kept beside it.
   await call('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 700, y: 450 });
   await v.key('s', 'KeyS', 83, 0, 's');
@@ -232,7 +247,7 @@ async function main() {
   await v.press('New drawing (.dwdrw)');
   await v.key('Enter', 'Enter', 13, 0, '\r');
   await v.settle(3000);
-  await v.shot('4-drawing');
+  await v.shot('5-drawing');
   const before = started.length;
   const save = Object.keys(await v.controls()).find(name => name.startsWith('Quick Save'));
   check(save, 'the top bar draws no Save');
@@ -241,15 +256,6 @@ async function main() {
   const names = started.slice(before).map(d => d.name);
   check(names.length > 0, 'the top bar Save downloaded nothing');
   check(names.every(name => name.endsWith('.dwdrw')), `the top bar Save of a drawing downloaded ${names}`);
-
-  // Two assemblies each take a tab, and neither closes the drawing.
-  for (const name of ['Assembly1.dwasm', 'Assembly2.dwasm']) {
-    await v.press('New tab');
-    await v.press('New assembly (.dwasm)');
-    check(await v.drawn(`Tab ${name}`), `${name} has no tab`);
-  }
-  await v.shot('5-two-assemblies');
-  for (const name of ['Assembly1.dwasm', names[0]]) check(await v.drawn(`Tab ${name}`), `${name} was closed`);
 }
 
 // A step that hangs says where it was instead of waiting for the job to time out.

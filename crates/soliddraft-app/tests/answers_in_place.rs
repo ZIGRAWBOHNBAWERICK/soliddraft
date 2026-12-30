@@ -41,9 +41,10 @@ fn a_refusal_shows_beside_the_tile_or_in_the_open_panel_and_on_the_bar() {
         assert!(ribbon::window(app).contains_rect(answer));
         let note = app.state().state.note.as_ref().expect("the status bar keeps a copy");
         assert_eq!((note.text.as_str(), note.kind), (said, NoteKind::Refused));
+        let bar_text: Vec<String> = ribbon::painted_in(app, bar).into_iter().map(|p| p.text).collect();
         assert!(
-            ribbon::status_lines(app).iter().any(|line| line.contains("Select a planar face")),
-            "the status bar shows the refusal"
+            bar_text.iter().any(|line| line.contains("Select a planar face")),
+            "the status bar shows the refusal: {bar_text:?}"
         );
         app.run_steps(3);
         assert!(app.query_all_by_label(said).next().is_some(), "the refusal stays until the next input");

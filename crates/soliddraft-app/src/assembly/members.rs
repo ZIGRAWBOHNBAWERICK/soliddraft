@@ -3,12 +3,14 @@
 //! held in memory as the browser holds every file, and the first save writes them in a
 //! folder beside the assembly. Nothing asks for a folder before that.
 
-use super::{AssemblyState, hold, options, refresh};
+use super::{AssemblySession, AssemblyState, hold, options, refresh};
 use crate::state::{AppState, NoteKind};
-use soliddraft_assembly::{AssemblyDocument, HeldMember};
-use soliddraft_document::DocumentId;
+use soliddraft_assembly::{AssemblyDocument, AssemblyPackage, HeldMember, Scene};
+use soliddraft_document::recovery::{KeptFile, Record};
+use soliddraft_document::{DocumentId, RevisionStore};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// True while the open assembly has no folder for the files an operation makes: before its
 /// first save, and always in the browser.
@@ -60,6 +62,83 @@ impl AssemblyState {
         self.held.retain(|d| !unsaved.contains(&d.id) || placed.contains(&d.id));
         unsaved.retain(|id| placed.contains(id));
     }
+}
+
+/// A document the open assembly shows whose bytes may be in no file, for its recovery copy.
+pub(crate) struct Wanted {
+    file: KeptFile,
+    /// Where its reference has it: with this revision in that file, the copy needs none.
+    path: Option<PathBuf>,
+}
+
+/// The documents `assembly` shows, to be read by [`kept_files`] on the writer's thread.
+pub(crate) fn wanted_files(assembly: &AssemblyState) -> Vec<Wanted> {
+    let Some(session) = &assembly.session else { return Vec::new() };
+    let mut pinned = session.doc.pinned();
+    let placed: BTreeSet<DocumentId> = pinned.keys().map(|(id, _)| *id).collect();
+    let mut wanted = Vec::new();
+    for held in assembly.held.iter().filter(|held| placed.contains(&held.id)) {
+        pinned.remove(&(held.id, held.revision.clone()));
+        let name = held.path.as_ref().and_then(|p| p.file_name()).unwrap_or_default();
+        let file = KeptFile {
+            id: held.id,
+            revision: held.revision.clone(),
+            name: name.to_string_lossy().into_owned(),
+            held: true,
+            unsaved: assembly.unsaved.contains(&held.id),
+            bytes: Arc::default(),
+        };
+        wanted.push(Wanted { file, path: None });
+    }
+    wanted.extend(pinned.into_iter().map(|((id, revision), path)| {
+        let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let file = KeptFile { id, revision, name, held: false, unsaved: false, bytes: Arc::default() };
+        Wanted { file, path: Some(path) }
+    }));
+    wanted
+}
+
+/// Those of `wanted` that no file has, with their bytes from `revisions`. One that was never saved
+/// has to be there: a copy without it would lose it unsaid.
+pub(crate) fn kept_files(wanted: Vec<Wanted>, revisions: &dyn RevisionStore) -> Result<Vec<KeptFile>, String> {
+    let in_file = |w: &Wanted| {
+        let saved = w.path.as_ref().and_then(|path| soliddraft_document::identify_file(path).ok());
+        saved.is_some_and(|saved| saved.id == w.file.id && saved.revision == w.file.revision)
+    };
+    let kept =
+        wanted.into_iter().filter(|w| !in_file(w)).filter_map(|w| match revisions.fetch(w.file.id, &w.file.revision) {
+            Ok(bytes) => Some(Ok(KeptFile { bytes: bytes.into(), ..w.file })),
+            Err(e) if w.file.unsaved => Some(Err(format!("{}: {e}", w.file.name))),
+            Err(_) => None,
+        });
+    kept.collect()
+}
+
+/// The assembly a recovery copy holds, unsaved, with the documents kept in it held again. One
+/// that cannot be read leaves the session as it was.
+pub(crate) fn recovered(state: &mut AppState, record: &Record, bytes: &[u8]) -> Result<AssemblySession, String> {
+    let before = (state.assembly.held.clone(), state.assembly.unsaved.clone());
+    let opened = (|| {
+        for file in &record.files {
+            state.revisions.record(file.id, &file.revision, &file.bytes);
+            if file.held {
+                hold(state, &file.name, &file.bytes)?;
+            }
+            if file.unsaved {
+                state.assembly.unsaved.insert(file.id);
+            }
+        }
+        state.revisions.record(record.id, &record.revision, bytes);
+        let package = AssemblyPackage::from_bytes(bytes).map_err(|e| e.to_string())?;
+        AssemblyDocument::open_package(package, record.path.as_deref(), options(state)).map_err(|e| e.to_string())
+    })();
+    if opened.is_err() {
+        (state.assembly.held, state.assembly.unsaved) = before;
+    }
+    let mut doc = opened?;
+    doc.recovered();
+    let scene = Scene::new(&mut doc);
+    Ok(AssemblySession::new(doc, scene))
 }
 
 /// The held files a save may have to write, with their bytes: those in no file yet, or `all` of

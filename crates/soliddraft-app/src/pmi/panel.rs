@@ -350,7 +350,8 @@ pub struct State {
     bevel: Vec<FaceId>,
     min_mm: String,
     max_mm: String,
-    /// The selection seen last frame: a new face selection is a pick.
+    /// The selection seen last frame: a new face selection is a pick, and so is a click on the
+    /// face that is still selected, which [`Self::chosen_again`] tells of.
     seen: Option<Selection>,
     pub kind: Kind,
     name: String,
@@ -804,6 +805,12 @@ impl State {
                 self.target_point = item.target_point;
             }
         }
+    }
+
+    /// A face was clicked. It is a pick whether or not it was selected already: a form emptied
+    /// for its next item leaves the face of the last one selected.
+    pub(crate) fn chosen_again(&mut self) {
+        self.seen = None;
     }
 
     /// Puts a face picked on the model into the table taking picks, then moves on to
@@ -1521,7 +1528,7 @@ fn form(ui: &mut egui::Ui, state: &mut AppState) {
                 }
                 crate::look::fold("More").id_salt("pmi_more").show(ui, |ui| {
                     if matches!(form.kind, Kind::Diameter | Kind::Radius | Kind::Distance) {
-                        typed(ui, "Design size", "Design size", &mut form.design, "mm, compared with the model");
+                        typed(ui, "Design size", "Design size", &mut form.design, "mm, the nominal; else as measured");
                     }
                     if form.kind == Kind::Hole {
                         if !form.through {
@@ -1644,6 +1651,9 @@ fn list(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
                 });
             });
         });
+        if let Some(measured) = row.measured_apart() {
+            ui.label(egui::RichText::new(format!("Measured: {measured} mm")).color(theme::muted()));
+        }
         if edit {
             state.pmi.load(row);
         }
@@ -1655,8 +1665,11 @@ fn list(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
                 .located
                 .iter()
                 .map(|one| {
-                    let value = soliddraft_kernel_api::pmi::length_text(one.value);
-                    format!("{value} from {}", one.datum)
+                    let length_text = soliddraft_kernel_api::pmi::length_text;
+                    let value = length_text(one.value);
+                    let measured = one.measured.map(length_text).filter(|measured| *measured != value);
+                    let measured = measured.map(|m| format!(" (measured {m})")).unwrap_or_default();
+                    format!("{value} from {}{measured}", one.datum)
                 })
                 .collect();
             ui.label(egui::RichText::new(format!("Located: {}", located.join(", "))).color(theme::muted()));

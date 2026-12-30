@@ -77,6 +77,16 @@ fn label(h: &App<'_>, path: &str) -> String {
     s.doc.tree_label(row)
 }
 
+fn open_file_menu(h: &mut App<'_>) {
+    h.get_by_label("File").click();
+    h.run_steps(4);
+}
+
+fn close_menu(h: &mut App<'_>) {
+    h.key_press(egui::Key::Escape);
+    h.run_steps(4);
+}
+
 #[test]
 fn imported_scenes_open_named_and_upright_in_the_window() {
     let instance = egui_wgpu::wgpu::Instance::default();
@@ -98,6 +108,10 @@ fn imported_scenes_open_named_and_upright_in_the_window() {
         .wgpu()
         .build_eframe(|cc| SolidDraftApp::new(cc, soliddraft_app::startup::new_document(), Automation::default()));
     h.run_steps(3);
+    // A part tab's File menu offers it.
+    open_file_menu(&mut h);
+    assert!(h.query_by_label("Import scene…").is_some());
+    close_menu(&mut h);
 
     // The washer from GLB: Y up metres, scaled to millimetres at its root.
     let out = tool(
@@ -106,7 +120,10 @@ fn imported_scenes_open_named_and_upright_in_the_window() {
         json!({ "path": fixture("sand3d-washer/washer.glb"), "out": dir.join("washer.dwasm") }),
     );
     assert!(
-        out["done"].as_str().unwrap().starts_with("Imported washer.glb: 7 mesh bodies, 4 joints, metres, Y up"),
+        out["done"]
+            .as_str()
+            .unwrap()
+            .starts_with("Imported washer.glb: 7 mesh bodies, 4 joints not turned into mates, metres, Y up"),
         "{out}"
     );
     show(&mut h, StandardView::Isometric);
@@ -123,6 +140,17 @@ fn imported_scenes_open_named_and_upright_in_the_window() {
     assert!((b.min.z).abs() < 0.01 && (b.max.z - 850.0).abs() < 0.01, "{b:?}");
     assert_eq!(s.doc.tree_label(cabinet), "cabinet");
     snapshot(&mut h, "1-washer-glb");
+    // Its joints hold nothing here, and the report the assembly's own File menu opens says so.
+    assert_eq!(session(&h).doc.assembly().known_mates().count(), 0);
+    open_file_menu(&mut h);
+    assert!(h.query_by_label("Import scene…").is_some());
+    h.get_by_label("Import report").click();
+    h.run_steps(12);
+    snapshot(&mut h, "1-washer-report");
+    let said = "4 joints were read and not turned into mates, so nothing holds or moves the parts: ";
+    assert!(h.query_all_by_label_contains(said).next().is_some(), "{out}");
+    h.state_mut().state.import_report = false;
+    h.run_steps(3);
 
     // The SimReady box from binary USD.
     let out = tool(
@@ -131,7 +159,7 @@ fn imported_scenes_open_named_and_upright_in_the_window() {
         json!({ "path": fixture("omniverse-cubebox/cubebox_a02.usd"), "out": dir.join("cubebox.dwasm") }),
     );
     assert!(
-        out["done"].as_str().unwrap().starts_with("Imported cubebox_a02.usd: 4 mesh bodies, 0 joints, metres, Z up"),
+        out["done"].as_str().unwrap().starts_with("Imported cubebox_a02.usd: 4 mesh bodies, no joints, metres, Z up"),
         "{out}"
     );
     show(&mut h, StandardView::Isometric);

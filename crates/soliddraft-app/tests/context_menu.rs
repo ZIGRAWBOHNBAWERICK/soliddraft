@@ -677,6 +677,7 @@ fn a_part_in_an_assembly_has_one_menu_and_sketches_on_the_face_clicked() {
             "Measure",
             "Hide",
             "Isolate",
+            "Suppress",
             "Colour",
             "Replace…",
             "More part actions",
@@ -696,6 +697,17 @@ fn a_part_in_an_assembly_has_one_menu_and_sketches_on_the_face_clicked() {
         assert_eq!(rows(app)[1..], of_part);
         case.frame(app, "face");
 
+        choose(app, "Suppress");
+        assert_eq!(session(app).doc.suppressed(), std::slice::from_ref(&second));
+        let row = tree_row(app, &name);
+        right_click(app, row, false);
+        assert!(!rows(app).iter().any(|row| row == "Hide"), "there is nothing of it to hide");
+        case.frame(app, "suppressed");
+        choose(app, "Unsuppress");
+        assert!(session(app).doc.suppressed().is_empty());
+        app.run_steps(12);
+
+        right_click_part(app, top);
         choose(app, "Isolate");
         assert_eq!(session(app).doc.hidden(), [component(app, 0).0]);
         case.frame(app, "isolated");
@@ -880,7 +892,7 @@ fn the_assembly_menu_acts_on_what_is_chosen() {
         app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Choose(sub.clone())));
         app.run_steps(4);
         right_click_part(app, nested);
-        let both = ["Mate", "Fix", "Measure", "Hide", "Isolate", "Colour", "More part actions", "Delete"];
+        let both = ["Mate", "Fix", "Measure", "Hide", "Isolate", "Suppress", "Colour", "More part actions", "Delete"];
         assert_eq!(rows(app), both);
         case.frame(app, "two-chosen");
         open_beside(app, "Colour");
@@ -903,6 +915,7 @@ fn the_assembly_menu_acts_on_what_is_chosen() {
         let row = tree_row(app, &sub_name);
         right_click(app, row, false);
         assert!(!has(app, "Isolate") && !has(app, "Hide") && has(app, "Delete"), "{:?}", rows(app));
+        assert!(has(app, "Unsuppress"), "{:?}", rows(app));
         dismiss(app);
     });
 }

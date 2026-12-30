@@ -11,6 +11,7 @@ impl SolidDraftApp {
         // The manufacturing form places a datum target where its face was clicked.
         if self.state.pmi.open && matches!(sel, Some(Selection::Face(_))) {
             self.state.pmi.point = click_point.map(|at| [f64::from(at.x), f64::from(at.y), f64::from(at.z)]);
+            self.state.pmi.chosen_again();
         }
         // Convert entities and Silhouette edges take a pick of the part into the sketch.
         if self.state.sketch.as_ref().is_some_and(|s| s.tool.picks_model()) {

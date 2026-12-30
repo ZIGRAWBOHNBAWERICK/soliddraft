@@ -5,7 +5,7 @@ use crate::assembly::AssemblySession;
 use crate::state::{AppState, NoteKind};
 use crate::theme;
 use soliddraft_assembly::{
-    ComponentId, Flags, FollowSource, MirrorAxis, MirrorChoice, MirrorPlane, OccurrencePath, PatternRule,
+    ComponentId, Flags, FollowSource, Hand, MirrorAxis, MirrorChoice, MirrorPlane, OccurrencePath, PatternRule,
 };
 use soliddraft_document::DocKind;
 use std::collections::BTreeMap;
@@ -30,7 +30,8 @@ impl PlaneChoice {
     ];
 }
 
-/// What one mirrored component or part is.
+/// What one mirrored component or part is picked to be. Without a pick it is what gives the
+/// mirror image.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Choice {
     pub opposite: bool,
@@ -185,16 +186,11 @@ impl Draft {
         }
     }
 
-    pub(crate) fn choice(&self, path: &OccurrencePath, inside: bool) -> Choice {
-        // Parts inside an opposite-hand sub-assembly are opposite hands unless picked.
-        self.choices.get(path).copied().unwrap_or(Choice { opposite: inside, flip: None })
-    }
-
-    fn mirror_choice(&self, path: &OccurrencePath, inside: bool) -> MirrorChoice {
-        let choice = self.choice(path, inside);
-        match choice.opposite {
-            true => MirrorChoice::Opposite { file: None },
-            false => MirrorChoice::Same { flip: choice.flip },
+    fn mirror_choice(&self, path: &OccurrencePath) -> MirrorChoice {
+        match self.choices.get(path) {
+            None => MirrorChoice::Automatic,
+            Some(Choice { opposite: true, .. }) => MirrorChoice::Opposite { file: None },
+            Some(Choice { flip, .. }) => MirrorChoice::Same { flip: *flip },
         }
     }
 
@@ -204,13 +200,9 @@ impl Draft {
         if chosen.is_empty() {
             return Err("choose the components to mirror in the tree".into());
         }
-        let items = chosen.iter().map(|c| (*c, self.mirror_choice(&(*c).into(), false))).collect();
-        let inner = self
-            .choices
-            .keys()
-            .filter(|p| p.steps().len() > 1)
-            .map(|p| (p.clone(), self.mirror_choice(p, true)))
-            .collect();
+        let items = chosen.iter().map(|c| (*c, self.mirror_choice(&(*c).into()))).collect();
+        let inner =
+            self.choices.keys().filter(|p| p.steps().len() > 1).map(|p| (p.clone(), self.mirror_choice(p))).collect();
         Ok((items, inner))
     }
 
@@ -276,7 +268,8 @@ pub(super) fn mirror(state: &mut AppState) {
                 f => format!(", {f} new files"),
             };
             let said = format!("Mirrored {n} component{}{files}", if n == 1 { "" } else { "s" });
-            state.note(crate::assembly::with_notes(said, &done.notes), NoteKind::Ok);
+            let kind = if done.exact { NoteKind::Ok } else { NoteKind::Warn };
+            state.note(crate::assembly::with_notes(said, &done.notes), kind);
         }
         Err(e) => state.note(e, NoteKind::Error),
     }
@@ -438,7 +431,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
 fn mirror_fields(
     ui: &mut egui::Ui,
     draft: &mut Draft,
-    session: &AssemblySession,
+    session: &mut AssemblySession,
     chosen: &[ComponentId],
     accept: bool,
     actions: &mut Vec<PartOpsAction>,
@@ -456,11 +449,13 @@ fn mirror_fields(
         };
     }
     ui.add_space(6.0);
+    if !session.doc.is_loading() {
+        super::preview::plan(draft, session);
+    }
     for c in chosen {
         let path: OccurrencePath = (*c).into();
         let Some(row) = session.doc.table().find(&path) else { continue };
-        choice_row(ui, draft, session, row, false);
-        if !draft.choice(&path, false).opposite || !session.doc.table().flags(row).has(Flags::ASSEMBLY) {
+        if !choice_row(ui, draft, session, row) || !session.doc.table().flags(row).has(Flags::ASSEMBLY) {
             continue;
         }
         // Each part inside an opposite-hand sub-assembly has its own choice.
@@ -471,35 +466,73 @@ fn mirror_fields(
             if table.flags(inner).has(Flags::REMOVED) {
                 continue;
             }
-            choice_row(ui, draft, session, inner, true);
-            let path = table.path(inner);
-            if table.flags(inner).has(Flags::ASSEMBLY) && draft.choice(&path, true).opposite {
+            let opposite = choice_row(ui, draft, session, inner);
+            if table.flags(inner).has(Flags::ASSEMBLY) && opposite {
                 let mut below: Vec<_> = table.children(inner).collect();
                 below.reverse();
                 stack.extend(below);
             }
         }
     }
-    ui.label(
-        egui::RichText::new("The view shows where the copies go before you create them.")
-            .size(theme::text::SMALL)
-            .color(theme::muted()),
-    );
+    if let Some(refused) = &draft.preview.refused {
+        small(ui, refused, theme::warn());
+    }
+    small(ui, "The view shows where the copies go before you create them.", theme::muted());
     if ui.button("Create mirror").clicked() || accept {
         actions.push(PartOpsAction::Mirror);
     }
 }
 
+fn small(ui: &mut egui::Ui, words: &str, colour: egui::Color32) {
+    ui.label(egui::RichText::new(words).size(theme::text::SMALL).color(colour));
+}
+
+/// What the panel says under a part's choice, and whether it is a warning: the copy may not be
+/// the mirror image.
+fn hand_words(shown: &super::preview::Shown, mesh: bool, inside: bool) -> Option<(String, bool)> {
+    let said = |words: &str, warns| Some((words.to_owned(), warns));
+    if shown.opposite {
+        return match shown.hand? {
+            Hand::Handed => said("It has a left and a right hand. Its mirror image is a new part.", false),
+            Hand::Either(_) if !inside => {
+                said("It is symmetric. The same part, turned, is its mirror image too.", false)
+            }
+            _ => None,
+        };
+    }
+    match (shown.mirrors, shown.hand?) {
+        (Some(true), _) => said("It is symmetric, so the same part turned is its mirror image.", false),
+        (Some(false), Hand::Either(_)) => {
+            said("Turned this way it is not the mirror image. Set Flipped axis to Automatic.", true)
+        }
+        (Some(false), _) if mesh => said(
+            "It has a left and a right hand, so the same mesh turned is not its mirror image. Convert it to solid \
+             to make its opposite hand.",
+            true,
+        ),
+        (Some(false), _) => said(
+            "It has a left and a right hand, so the same part turned is not its mirror image. Choose Opposite hand.",
+            true,
+        ),
+        (None, _) if mesh => said("Turned, it may differ from its mirror image.", true),
+        (None, _) => said("Turned, it may differ from its mirror image. Opposite hand does not.", true),
+    }
+}
+
+/// The choice for the part or sub-assembly at `row`. Whether it is an opposite hand.
 fn choice_row(
     ui: &mut egui::Ui,
     draft: &mut Draft,
     session: &AssemblySession,
     row: soliddraft_assembly::OccurrenceIndex,
-    inside: bool,
-) {
+) -> bool {
     let path = session.doc.table().path(row);
     let name = session.doc.listed_label(row);
-    let mut choice = draft.choice(&path, inside);
+    let shown = draft.preview.shown(&path, draft.choices.get(&path));
+    let reference = session.doc.reference(session.doc.table().definition(row));
+    let mesh = reference.is_some_and(|r| r.kind == DocKind::Mesh);
+    let flip = draft.choices.get(&path).and_then(|choice| choice.flip);
+    let mut choice = Choice { opposite: shown.opposite, flip };
     let was = choice;
     ui.push_id(&path, |ui| {
         ui.indent("choice", |ui| {
@@ -519,11 +552,15 @@ fn choice_row(
                     }
                 });
             }
+            if let Some((words, warns)) = hand_words(&shown, mesh, path.steps().len() > 1) {
+                small(ui, &words, if warns { theme::warn() } else { theme::muted() });
+            }
         });
     });
     if choice != was {
         draft.choices.insert(path, choice);
     }
+    choice.opposite
 }
 
 fn number(ui: &mut egui::Ui, label: &str, value: &mut f64, unit: &str) {
@@ -654,5 +691,117 @@ fn follow_fields(ui: &mut egui::Ui, draft: &mut Draft, session: &mut AssemblySes
             ui.label(e);
             ui.end_row();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assembly_cuts::panel::tests::tool;
+    use egui_kittest::{Harness, kittest::Queryable};
+    use serde_json::json;
+
+    /// A saved plate of 30 x 20 x 5 with a post in one corner, or in its middle, at x = 190 in an
+    /// assembly, chosen, with the Mirror panel open.
+    fn posted(name: &str, post: [f64; 2]) -> AppState {
+        let dir = std::env::temp_dir().join(format!("soliddraft-mirror-panel-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = AppState::new(crate::startup::new_document());
+        for (i, (centre, [w, h], depth)) in
+            [([0.0; 2], [30.0, 20.0], 5), (post, [6.0, 6.0], 25)].into_iter().enumerate()
+        {
+            let shape = json!({ "shape": "rectangle", "center": [centre[0], centre[1], 0], "width": w, "height": h });
+            tool(&mut state, "sketch", json!({ "plane": "top", "shapes": [shape] }));
+            let sketch = format!("Sketch{}", i + 1);
+            tool(&mut state, "extrude", json!({ "sketch": sketch, "depth": depth, "flip": false }));
+        }
+        let part = dir.join(format!("{name}.dwprt"));
+        tool(&mut state, "save", json!({ "path": part }));
+        tool(&mut state, "make_assembly", json!({}));
+        let placement = json!({ "translation": [190, 0, 0], "rotation": [0, 0, 0, 1] });
+        let placed = tool(&mut state, "insert_component", json!({ "paths": [part], "placement": placement }));
+        tool(&mut state, "assembly_save", json!({ "path": dir.join("rig.dwasm") }));
+        let session = state.assembly.session.as_mut().unwrap();
+        session.select(Some(placed["inserted"].as_str().unwrap().parse().unwrap()));
+        super::super::apply(&mut state, PartOpsAction::Open(Operation::Mirror));
+        state
+    }
+
+    fn said(state: &AppState) -> String {
+        state.note.as_ref().map(|note| note.text.clone()).unwrap_or_default()
+    }
+
+    fn panel(state: AppState) -> Harness<'static, AppState> {
+        let mut ready = false;
+        let draw = move |ui: &mut egui::Ui, state: &mut AppState| {
+            if ready {
+                show(ui, state);
+            } else {
+                theme::install(ui.ctx(), theme::Mode::Light);
+                ready = true;
+            }
+        };
+        let mut h = Harness::builder().with_size([360.0, 900.0]).build_ui_state(draw, state);
+        h.run_steps(4);
+        h
+    }
+
+    /// Where the newest component's post is: the x range of its corners above the plate.
+    fn post(state: &AppState) -> [f64; 2] {
+        let doc = &state.assembly.session.as_ref().unwrap().doc;
+        let row = doc.table().find(&doc.assembly().components.last().unwrap().id.into()).unwrap();
+        let (mesh, at) = (doc.store().get(doc.table().definition(row)).mesh.clone().unwrap(), doc.table().world(row));
+        let corners = mesh.positions.iter().map(|p| at.apply(glam::Vec3::from_array(*p).as_dvec3()));
+        let xs = corners.filter(|p| p.z > 6.0).map(|p| p.x.round());
+        xs.fold([f64::MAX, f64::MIN], |[low, high], x| [low.min(x), high.max(x)])
+    }
+
+    /// The post at x 199 to 205 of a part with a hand is mirrored to -205 to -199 as it is. Kept
+    /// the same part, the panel says before it is made that it is not the mirror image.
+    #[test]
+    fn a_part_with_a_hand_is_mirrored_as_its_opposite_hand_and_a_symmetric_one_as_itself() {
+        let mut h = panel(posted("handed", [12.0, 7.0]));
+        assert_eq!(post(h.state()), [199.0, 205.0]);
+        assert!(h.query_by_label("It has a left and a right hand. Its mirror image is a new part.").is_some());
+        h.get_by_label("Create mirror").click();
+        h.run_steps(3);
+        assert_eq!(post(h.state()), [-205.0, -199.0]);
+        assert_eq!(said(h.state()), "Mirrored 1 component, 1 new file");
+        crate::assembly::step(h.state_mut(), true).unwrap();
+
+        let session = h.state_mut().assembly.session.as_mut().unwrap();
+        session.doc.finish_loading();
+        let original = session.doc.assembly().components.last().unwrap().id;
+        session.select(Some(original.into()));
+        super::super::apply(h.state_mut(), PartOpsAction::Open(Operation::Mirror));
+        h.run_steps(3);
+        h.get_by_label("Same part").click();
+        h.run_steps(3);
+        let warning = "It has a left and a right hand, so the same part turned is not its mirror image. Choose \
+                       Opposite hand.";
+        assert!(h.query_by_label(warning).is_some());
+        h.get_by_label("Create mirror").click();
+        h.run_steps(3);
+        assert_eq!(post(h.state()), [-181.0, -175.0], "the far side");
+        let words = said(h.state());
+        assert!(words.contains("the same part turned is not its mirror image; its opposite hand is"), "{words}");
+
+        let mut h = panel(posted("symmetric", [12.0, 0.0]));
+        assert!(h.query_by_label("It is symmetric, so the same part turned is its mirror image.").is_some());
+        h.get_by_label("Create mirror").click();
+        h.run_steps(3);
+        assert_eq!(post(h.state()), [-205.0, -199.0]);
+        assert_eq!(said(h.state()), "Mirrored 1 component");
+    }
+
+    /// A tool call that does not say what the copy is gets the mirror image.
+    #[test]
+    fn a_tool_mirrors_a_part_with_a_hand_as_its_opposite_hand() {
+        let mut state = posted("called", [12.0, 7.0]);
+        let last = state.assembly.session.as_ref().unwrap().doc.assembly().components.last().unwrap().id.to_string();
+        let done = tool(&mut state, "assembly_mirror", json!({ "paths": [last], "plane": "right" }));
+        assert_eq!(post(&state), [-205.0, -199.0]);
+        assert_eq!((done["mirror_image"].as_bool(), done["files"].as_array().unwrap().len()), (Some(true), 1));
     }
 }

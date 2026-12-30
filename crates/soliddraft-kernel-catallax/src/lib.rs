@@ -4381,7 +4381,8 @@ impl Kernel for CatallaxKernel {
             let solid = self.solid(body)?;
             let (on_model, views) = pmi::on_model(&solid, body, pmi)?;
             let write = || step::export(&solid.app, options, Some(&on_model));
-            lattice::export_allowance("export_step", write).map(|(export, _)| StepExport { views, ..export })
+            let (export, _) = lattice::export_allowance("export_step", write)?;
+            Ok(StepExport { views, text: pmi::state_nominals(export.text, pmi)?, ..export })
         })
     }
 

@@ -2832,8 +2832,9 @@ pub trait Kernel: Send + Sync {
 
     /// Writes a solid as [`Kernel::export_step`] does, with its manufacturing
     /// information as AP242 PMI on the faces it applies to. Every dimension's nominal
-    /// value is measured on the body; `nominal` fields are not read. A hole's head sizes
-    /// and drill depth are the ones [`pmi::PmiForStep::holes`] gives for it.
+    /// value is the one [`pmi::PmiForStep::stated`] gives for it, or else is measured on the
+    /// body; `nominal` fields are not read. A hole's head sizes and drill depth are the ones
+    /// [`pmi::PmiForStep::holes`] gives for it.
     fn export_step_with_pmi(
         &self,
         body: BodyId,

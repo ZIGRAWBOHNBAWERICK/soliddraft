@@ -1000,12 +1000,12 @@ fn copies_are_written_when_due_and_offered_newest_first() {
         let mut session = Recovery::start(&root, AutosavePolicy { enabled, interval_seconds, edits }).unwrap();
         let mut doc = Document::new("Due", soliddraft_app::startup::kernel());
         let start = Instant::now();
-        session.tick(&[(&doc, None)], None, "test", start);
+        session.tick(&[(&doc, None)], None, None, "test", start);
         for i in 0..made {
             edit(&mut doc, 3.0 + f64::from(i));
-            session.tick(&[(&doc, None)], None, "test", start);
+            session.tick(&[(&doc, None)], None, None, "test", start);
         }
-        session.tick(&[(&doc, None)], None, "test", start + Duration::from_millis(after_ms));
+        session.tick(&[(&doc, None)], None, None, "test", start + Duration::from_millis(after_ms));
         session.flush();
         let copy = session.folder().join(file_name(doc.model().id(), DocKind::Part));
         assert_eq!(copy.exists(), expected, "case {case}");
@@ -1038,7 +1038,7 @@ fn copies_are_written_when_due_and_offered_newest_first() {
             drawing.drawing.meta.title = title.into();
             drawing.touch();
         }
-        session.tick(&[(&front, None), (&behind, None)], Some(&drawing), "test", Instant::now());
+        session.tick(&[(&front, None), (&behind, None)], None, Some(&drawing), "test", Instant::now());
         // Only some copies are on disk before the next edit comes.
         if round % 2 == 0 {
             session.flush();
@@ -1047,7 +1047,7 @@ fn copies_are_written_when_due_and_offered_newest_first() {
     // Taking a block back is an edit too: the copy has three again.
     front.undo().unwrap();
     for _ in 0..2 {
-        session.tick(&[(&front, None), (&behind, None)], Some(&drawing), "test", Instant::now());
+        session.tick(&[(&front, None), (&behind, None)], None, Some(&drawing), "test", Instant::now());
         session.flush();
     }
     assert!(session.failures.is_empty(), "{:?}", session.failures);
@@ -1077,7 +1077,7 @@ fn copies_are_written_when_due_and_offered_newest_first() {
         for depth in 0..=i {
             edit(&mut doc, 5.0 + depth as f64);
         }
-        session.tick(&[(&doc, None)], None, "test", Instant::now());
+        session.tick(&[(&doc, None)], None, None, "test", Instant::now());
         session.flush();
         drop(session);
         std::thread::sleep(Duration::from_millis(5));

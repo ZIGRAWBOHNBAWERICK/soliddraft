@@ -2,6 +2,7 @@
 //! is one undo step: the whole truth before it is kept, and the result is read and shown
 //! before it is accepted.
 
+mod hand;
 mod mirror;
 mod pattern;
 mod refresh;
@@ -13,7 +14,8 @@ use soliddraft_document::reference::slashed;
 use soliddraft_document::resolve::{Location, OpenDocument, Resolution, Resolver};
 use soliddraft_document::{DocKind, DocRef};
 
-pub use mirror::{MirrorAxis, MirrorChoice, MirrorPlane, Mirrored, PlannedCopy, mirrored_placement};
+pub use hand::Hand;
+pub use mirror::{MirrorAxis, MirrorChoice, MirrorPlane, Mirrored, PlannedCopy, TurnedInside, mirrored_placement};
 pub use pattern::FollowSource;
 pub(crate) use pattern::same_places;
 pub(crate) use replace::Recheck;

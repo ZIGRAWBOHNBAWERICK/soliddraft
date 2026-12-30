@@ -328,6 +328,8 @@ pub(crate) struct Proofs {
     /// file again does not forget them: the operation puts them in its own result
     /// ([`AssemblyDocument::noting_missed`]).
     pub missed: BTreeSet<String>,
+    /// Whether what a mirror was asked to copy has a hand.
+    pub hands: HashMap<String, crate::part_ops::Hand>,
     /// How many parts were rebuilt for proofs.
     pub built: usize,
 }

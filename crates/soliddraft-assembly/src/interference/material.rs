@@ -14,8 +14,10 @@ use soliddraft_kernel_api::{
     KernelResult, Measurement, OverlapVolume, PlacedBody,
 };
 
-use super::geometry::{Bounds, Solid};
+use super::geometry::{Bounds, Inside, Solid};
+use super::sweep::Map;
 use super::{DistanceBounds, depth};
+use crate::placement::Placement;
 
 /// A body where its part stands, and a box it is all in, when one is known.
 pub(super) struct PlacedMaterial {
@@ -23,9 +25,39 @@ pub(super) struct PlacedMaterial {
     pub within: Option<Bounds>,
 }
 
-/// A point two parts of these placed bodies share where they are into each other ([`depth`]).
-pub(super) fn shared(a: &[&Solid], b: &[&Solid]) -> Option<glam::DVec3> {
-    a.iter().find_map(|x| b.iter().find_map(|y| super::shared(x, y)))
+/// A body's mesh where its part stands, and in the part's own frame. What two bodies share is looked
+/// for in the frame of one of them, so the answer is as soon there however the assembly is turned.
+#[derive(Clone, Copy)]
+pub(super) struct Body<'a> {
+    pub placed: &'a Solid,
+    pub own: &'a Solid,
+    pub at: &'a Placement,
+}
+
+impl<'a> Body<'a> {
+    /// All of a part's, which come in the same order placed and in its own frame.
+    pub fn all(placed: impl IntoIterator<Item = &'a Solid>, own: &'a [Solid], at: &'a Placement) -> Vec<Body<'a>> {
+        placed.into_iter().zip(own).map(|(placed, own)| Body { placed, own, at }).collect()
+    }
+}
+
+impl Body<'_> {
+    /// Where the other body is in this one's frame.
+    pub fn sees(&self, other: &Body) -> Map {
+        Map::seen(self.at, other.at)
+    }
+
+    /// A point both hold where they are into each other ([`depth`]).
+    fn shares(&self, other: &Body) -> Option<glam::DVec3> {
+        let known = self.own.inside == Inside::Known && other.own.inside == Inside::Known;
+        let point = known.then(|| depth::shared(self.own, other.own, self.sees(other), depth::Level::Clash));
+        Some(self.at.apply(point??))
+    }
+}
+
+/// A point two parts of these bodies share where they are into each other.
+pub(super) fn shared(a: &[Body], b: &[Body]) -> Option<glam::DVec3> {
+    a.iter().find_map(|x| b.iter().find_map(|y| x.shares(y)))
 }
 
 /// How wide the largest ball is that fits in what two parts of these placed bodies share, where it
@@ -36,13 +68,13 @@ pub(super) fn shared(a: &[&Solid], b: &[&Solid]) -> Option<glam::DVec3> {
 /// that touch or share space. It does not where only one pair shares material, nor across pairs that
 /// share it in places apart. Where it may, it is no wider than the volume allows, nor than the largest
 /// ball in the one body all those pairs have in common, nor than the box around them.
-pub(super) fn widest(a: &[&Solid], b: &[&Solid], sharing: Option<&[[usize; 2]]>, most: f64) -> Option<DistanceBounds> {
+pub(super) fn widest(a: &[Body], b: &[Body], sharing: Option<&[[usize; 2]]>, most: f64) -> Option<DistanceBounds> {
     let every = || (0..a.len()).flat_map(|i| (0..b.len()).map(move |j| [i, j])).collect();
     let pairs: Vec<[usize; 2]> = sharing.map_or_else(every, <[_]>::to_vec);
     let mut groups: Vec<(Bounds, Vec<[usize; 2]>)> = Vec::new();
     for [i, j] in pairs {
         let around = |s: &Solid| s.bounds.grown(s.slack());
-        let mut place = around(a[i]).common(&around(b[j]));
+        let mut place = around(a[i].placed).common(&around(b[j].placed));
         if place.is_empty() {
             continue;
         }
@@ -56,17 +88,17 @@ pub(super) fn widest(a: &[&Solid], b: &[&Solid], sharing: Option<&[[usize; 2]]>,
         groups.push((place, group));
     }
     let of_group = |(place, pairs): (Bounds, Vec<[usize; 2]>)| -> Option<DistanceBounds> {
-        let each = pairs.iter().map(|[i, j]| depth::widest(a[*i], b[*j], most));
+        let each = pairs.iter().map(|[i, j]| depth::widest(a[*i].own, b[*j].own, a[*i].sees(&b[*j]), most));
         let found =
             each.reduce(|x, y| DistanceBounds { lo: x.lo.max(y.lo), hi: x.hi.zip(y.hi).map(|(x, y)| x.max(y)) })?;
         let [first, second] = pairs[0];
         if pairs.len() == 1 {
             return Some(found);
         }
-        let alone = |s: &Solid| depth::widest(s, s, most).hi;
+        let alone = |s: &Body| depth::widest(s.own, s.own, Map::STAY, most).hi;
         let common = [
-            pairs.iter().all(|[i, _]| *i == first).then(|| alone(a[first])).flatten(),
-            pairs.iter().all(|[_, j]| *j == second).then(|| alone(b[second])).flatten(),
+            pairs.iter().all(|[i, _]| *i == first).then(|| alone(&a[first])).flatten(),
+            pairs.iter().all(|[_, j]| *j == second).then(|| alone(&b[second])).flatten(),
         ];
         let hi = common.into_iter().flatten().fold(most.min((place.max - place.min).min_element()), f64::min);
         Some(DistanceBounds { lo: found.lo.min(hi), hi: Some(hi) })

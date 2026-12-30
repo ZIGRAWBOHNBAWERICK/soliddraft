@@ -175,6 +175,21 @@ fn a_slot_checks_only_the_selected_dimension_against_a_matching_basic_anchor() {
     let status = StatusInput::new(&doc, doc.body().unwrap());
     assert_eq!(status.width(&flats), Ok(DimensionInput { measured_mm: 6.0, nominal_mm: 5.9 }));
     assert_eq!(status.width(&[flats[0].clone(), feature(&doc, Some(Vec3::Z))]), Err(InputProblem::UnsupportedWidth));
+    // The nominal an item is written with is the one it is judged by.
+    let stated = |name: &str, measured: &[f64]| status.stated(&doc.pmi().item(name).unwrap().kind, measured);
+    assert_eq!(stated("Opposed width", &[6.0]), [5.9], "by the basic distance");
+    assert_eq!(stated("Distance across flats", &[6.0]), [6.1], "its own comes first");
+    let slot = PmiKind::Slot { flats: flats.clone(), ends: flats.clone(), tolerance: Tolerance::None };
+    assert_eq!(status.stated(&slot, &[20.0, 6.0, 3.0]), [20.0, 5.9, 3.0], "what nothing states is measured");
+    let ids = flats.each_ref().map(|flat| doc.resolve_face(&flat[0], doc.body().unwrap()).unwrap());
+    let between = |[a, b]: [soliddraft_kernel_api::FaceId; 2]| PmiKind::Location {
+        from: Anchor { feature: vec![a], at: At::Feature },
+        to: Anchor { feature: vec![b], at: At::Feature },
+        tolerance: Tolerance::Basic,
+        nominal: None,
+    };
+    assert_eq!(status.stated_distance(&between(ids)), Some(5.9));
+    assert_eq!(status.stated_distance(&between([ids[0], ids[0]])), None);
     let face_status = status::face_status(
         doc.pmi(),
         &flats[0][0],

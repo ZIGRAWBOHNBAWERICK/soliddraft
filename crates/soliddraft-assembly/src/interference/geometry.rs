@@ -26,6 +26,8 @@
 //! coordinates wherever that bound leaves the answer open. Floating-point nearest points
 //! appear only as places to look for a point of both solids ([`super::depth`]), which is proven anew.
 
+use std::collections::HashMap;
+
 use glam::{DVec2, DVec3};
 
 use super::certified::{self, Crossing, Span};
@@ -41,9 +43,6 @@ pub(crate) const ROUNDING: f64 = 1e-9;
 /// The widest distance enclosure kept from binary64 before exact arithmetic tightens it,
 /// as a fraction of the rounding allowance: far below anything a margin can notice.
 const TIGHT: f64 = 1e-3;
-
-/// Triangle pairs within the cutoff that a pair query keeps.
-const PAIRS_KEPT: usize = 4096;
 
 /// A box in the root's frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -85,14 +84,16 @@ impl Bounds {
 
     /// A lower bound on the distance between two boxes, zero when they overlap.
     pub fn distance(&self, other: &Bounds) -> f64 {
-        gap_length((0..3).map(|i| {
+        gap_length(std::array::from_fn(|i| {
             certified::sub_down(other.min[i], self.max[i]).max(certified::sub_down(self.min[i], other.max[i]))
         }))
     }
 
     /// A lower bound on the distance from `p` to the box, zero inside it.
     fn point_distance(&self, p: DVec3) -> f64 {
-        gap_length((0..3).map(|i| certified::sub_down(self.min[i], p[i]).max(certified::sub_down(p[i], self.max[i]))))
+        gap_length(std::array::from_fn(|i| {
+            certified::sub_down(self.min[i], p[i]).max(certified::sub_down(p[i], self.max[i]))
+        }))
     }
 
     /// Whether `p` lies in the closed box.
@@ -129,8 +130,8 @@ impl Bounds {
 /// The gaps are scaled by the largest before squaring, as `hypot` does, so no square
 /// overflows or underflows enough to matter: the scaled squares sum to between 1 and 3.
 /// The largest gap alone is a lower bound too, and the result is never below it.
-fn gap_length(gaps: impl Iterator<Item = f64>) -> f64 {
-    let gaps: Vec<f64> = gaps.map(|g| if g > 0.0 { g } else { 0.0 }).collect();
+fn gap_length(gaps: [f64; 3]) -> f64 {
+    let gaps = gaps.map(|g| if g > 0.0 { g } else { 0.0 });
     let most = gaps.iter().copied().fold(0.0, f64::max);
     // The gaps are at least zero here, NaN included as zero.
     if most == 0.0 {
@@ -155,12 +156,15 @@ fn gap_length(gaps: impl Iterator<Item = f64>) -> f64 {
 
 /// A hierarchy node: a leaf holds `order[first..first + count]`, an inner node
 /// (`count` zero) has children `left` and `right`.
+#[derive(Clone)]
 pub(super) struct Node {
     pub bounds: Bounds,
     pub left: u32,
     pub right: u32,
     first: u32,
     pub count: u32,
+    /// The face all its triangles are of, when they are of one.
+    face: Option<u32>,
 }
 
 /// What is known of the inside of a mesh.
@@ -175,6 +179,7 @@ pub(crate) enum Inside {
 }
 
 /// A placed solid: its certified mesh in the root's frame.
+#[derive(Clone)]
 pub(crate) struct Solid {
     tris: Vec<[DVec3; 3]>,
     /// The caller's face index of each triangle.
@@ -201,6 +206,7 @@ pub(crate) struct Solid {
 }
 
 /// What two solids' meshes say near each other.
+#[derive(Debug)]
 pub(crate) struct Near {
     /// The meshes are at most this far apart: the least upper bound over the triangle
     /// pairs measured. `None` when no pair was.
@@ -209,8 +215,9 @@ pub(crate) struct Near {
     /// pairs searched. The search reaches every pair that could be nearer than `upper`, so
     /// the nearest pair is among them.
     pub lower: f64,
-    /// Triangle pairs whose lower bound is within the cutoff, nearest first: triangle of
-    /// a, triangle of b, and the pair's distance. At most [`PAIRS_KEPT`] of them.
+    /// For each pair of faces that comes within the cutoff its nearest pair of triangles, one of a
+    /// and one of b, and how far apart they are. The nearest first, and pairs of faces that are as
+    /// near by their order: one of touching faces, however many triangles they have.
     pub pairs: Vec<(u32, u32, Span)>,
 }
 
@@ -261,6 +268,11 @@ impl Solid {
         let tris = self.tris.iter().map(|t| t.map(|p| at.apply(p))).collect();
         let placed = Solid::new(tris, self.faces.clone(), self.chord).known_to(self.fine.clone());
         Solid { inside: self.inside, ..placed }
+    }
+
+    /// This solid with the allowance for rounding that placing it elsewhere took.
+    pub fn rounded(self, rounding: f64) -> Solid {
+        Solid { rounding, ..self }
     }
 
     /// How far triangle `i` may be from the face it stands for.
@@ -342,7 +354,9 @@ impl Solid {
         let index = self.nodes.len() as u32;
         let span = &self.order[first..first + count];
         let bounds = span.iter().fold(Bounds::EMPTY, |b, &t| b.union(self.boxes[t as usize]));
-        self.nodes.push(Node { bounds, left: 0, right: 0, first: first as u32, count: count as u32 });
+        let face = self.faces[span[0] as usize];
+        let face = span.iter().all(|&t| self.faces[t as usize] == face).then_some(face);
+        self.nodes.push(Node { bounds, left: 0, right: 0, first: first as u32, count: count as u32, face });
         if count <= LEAF {
             return index;
         }
@@ -505,8 +519,12 @@ impl Solid {
     }
 }
 
-/// The meshes of `a` and `b` near each other: proven bounds on the least distance between
-/// them and the triangle pairs whose lower bound is within `cutoff`.
+/// The meshes of `a` and `b` near each other: proven bounds on the least distance between them, and
+/// the pairs of faces that come within `cutoff`.
+///
+/// Two faces that lie on each other have as many triangles within the cutoff as the product of
+/// theirs, and one pair of them says it all. So once a pair of faces is known to be as near as the
+/// boxes of its other triangles allow, to within what a distance is rounded by, those are not measured.
 pub(crate) fn near(a: &Solid, b: &Solid, cutoff: f64) -> Near {
     let mut out = Near { upper: None, lower: f64::INFINITY, pairs: Vec::new() };
     if a.nodes.is_empty() || b.nodes.is_empty() {
@@ -514,51 +532,75 @@ pub(crate) fn near(a: &Solid, b: &Solid, cutoff: f64) -> Near {
     }
     let tight = a.tight().min(b.tight());
     let mut best = f64::INFINITY;
-    let mut stack = vec![(0u32, 0u32)];
+    let mut nearest: HashMap<(u32, u32), (u32, u32, Span)> = HashMap::new();
+    let boxes = |i: u32, j: u32| a.nodes[i as usize].bounds.distance(&b.nodes[j as usize].bounds);
+    let mut stack = vec![(0u32, 0u32, boxes(0, 0))];
     let mut looked = 0_u32;
-    while let Some((i, j)) = stack.pop() {
+    // Whether the triangles in boxes `gap` apart add nothing to what is known of their faces. What
+    // they may still be nearer by goes to the lower bounds.
+    let known = |faces: Option<(u32, u32)>, gap: f64, nearest: &mut HashMap<_, (u32, u32, Span)>, lower: &mut f64| {
+        let Some((_, _, span)) = faces.and_then(|faces| nearest.get_mut(&faces)) else { return false };
+        if gap + tight < span.hi {
+            return false;
+        }
+        span.lo = span.lo.min(gap);
+        *lower = lower.min(gap);
+        true
+    };
+    while let Some((i, j, gap)) = stack.pop() {
         looked = looked.wrapping_add(1);
         if looked.is_multiple_of(4096) && crate::timeline::interrupted() {
             // Nobody waits for the answer: it is as if nothing were settled.
             out.lower = 0.0;
             break;
         }
-        let (na, nb) = (&a.nodes[i as usize], &b.nodes[j as usize]);
         // A lower bound on every pair below: past `best`, none can be nearest or lower
         // the least lower bound, which is at most `best`.
-        let gap = na.bounds.distance(&nb.bounds);
         if gap > best && gap > cutoff {
             continue;
         }
-        match (na.count == 0, nb.count == 0) {
-            (true, true) => {
-                stack.extend([(na.left, nb.left), (na.left, nb.right), (na.right, nb.left), (na.right, nb.right)])
+        let (na, nb) = (&a.nodes[i as usize], &b.nodes[j as usize]);
+        if known(na.face.zip(nb.face), gap, &mut nearest, &mut out.lower) {
+            continue;
+        }
+        if na.count == 0 || nb.count == 0 {
+            let parts = |n: &Node, own: u32| if n.count == 0 { ([n.left, n.right], 2) } else { ([own; 2], 1) };
+            let from = stack.len();
+            let ((left, m), (right, n)) = (parts(na, i), parts(nb, j));
+            for &x in &left[..m] {
+                stack.extend(right[..n].iter().map(|&y| (x, y, boxes(x, y))));
             }
-            (true, false) => stack.extend([(na.left, j), (na.right, j)]),
-            (false, true) => stack.extend([(i, nb.left), (i, nb.right)]),
-            (false, false) => {
-                for &ta in a.leaf(na) {
-                    for &tb in b.leaf(nb) {
-                        // A pair whose lower bound reaches `best` changes neither bound,
-                        // so its enclosure need not be tight.
-                        let span = certified::triangles(&a.tris[ta as usize], &b.tris[tb as usize], tight, best);
-                        if span.hi < best {
-                            best = span.hi;
-                            out.upper = Some(span.hi);
-                        }
-                        out.upper.get_or_insert(span.hi);
-                        out.lower = out.lower.min(span.lo);
-                        if span.lo <= cutoff && out.pairs.len() < PAIRS_KEPT {
-                            out.pairs.push((ta, tb, span));
-                        }
-                    }
+            // The nearest is looked at first, so that it rules out the others.
+            stack[from..].sort_by(|p, q| q.2.total_cmp(&p.2));
+            continue;
+        }
+        for &ta in a.leaf(na) {
+            for &tb in b.leaf(nb) {
+                let gap = a.boxes[ta as usize].distance(&b.boxes[tb as usize]);
+                let faces = (a.face(ta), b.face(tb));
+                if (gap > best && gap > cutoff) || known(Some(faces), gap, &mut nearest, &mut out.lower) {
+                    continue;
                 }
+                // A pair whose lower bound reaches `best` changes neither bound,
+                // so its enclosure need not be tight.
+                let span = certified::triangles(&a.tris[ta as usize], &b.tris[tb as usize], tight, best);
+                best = best.min(span.hi);
+                out.upper = Some(out.upper.map_or(span.hi, |upper| upper.min(span.hi)));
+                out.lower = out.lower.min(span.lo);
+                let of = nearest.entry(faces).or_insert((ta, tb, span));
+                if span.hi < of.2.hi {
+                    (of.0, of.1) = (ta, tb);
+                }
+                of.2 = of.2.min(span);
             }
         }
     }
-    // The traversal order depends on the stack only, so the kept pairs are deterministic;
-    // sort them so that callers see them nearest first.
-    out.pairs.sort_by(|p, q| p.2.hi.total_cmp(&q.2.hi).then((p.0, p.1).cmp(&(q.0, q.1))));
+    let within = nearest.into_iter().filter(|(_, (_, _, span))| span.lo <= cutoff);
+    let mut within: Vec<_> = within.collect();
+    // As near as each other are all that no more than rounding tells apart from touching.
+    let far = |span: &Span| if span.hi <= tight { 0.0 } else { span.hi };
+    within.sort_by(|(p, (_, _, x)), (q, (_, _, y))| far(x).total_cmp(&far(y)).then(p.cmp(q)));
+    out.pairs = within.into_iter().map(|(_, pair)| pair).collect();
     out
 }
 
@@ -659,7 +701,6 @@ pub(crate) fn shared_point(a: &Solid, fa: u32, b: &Solid, fb: u32, axis: usize) 
 /// shared vertex by the same arithmetic. A piece the matching misses splits in two, which
 /// only adds tests; two pieces never join unless their surfaces meet.
 fn pieces(tris: &[[DVec3; 3]]) -> Vec<u32> {
-    use std::collections::HashMap;
     use std::collections::hash_map::Entry;
     // Each triangle points towards the least triangle of its piece.
     let mut parent: Vec<u32> = (0..tris.len() as u32).collect();
@@ -688,11 +729,17 @@ fn pieces(tris: &[[DVec3; 3]]) -> Vec<u32> {
     (0..tris.len() as u32).filter(|t| parent[*t as usize] == *t).collect()
 }
 
+/// The sides of a triangle, each from corner to corner. One with two corners alike has no area and is
+/// no more than a line that is walked there and back: it has none, and leaves no mesh open.
+pub(super) fn sides<K: Copy + PartialEq>([a, b, c]: [K; 3]) -> impl Iterator<Item = [K; 2]> {
+    let flat = a == b || b == c || c == a;
+    [[a, b], [b, c], [c, a]].into_iter().filter(move |_| !flat)
+}
+
 /// The closed solids of a mesh that lists its faces body by body, each by its triangles: a solid ends
 /// where every edge so far has been walked both ways. A wall that looks inward is a cavity of the
 /// solid around it. What never closes stays together.
 pub(crate) fn closed_solids(tris: &[[DVec3; 3]], faces: impl Iterator<Item = std::ops::Range<usize>>) -> Vec<Vec<u32>> {
-    use std::collections::HashMap;
     let key = |p: DVec3| (p + DVec3::ZERO).to_array().map(f64::to_bits);
     let mut walked: HashMap<([u64; 3], [u64; 3]), i32> = HashMap::new();
     let mut shells: Vec<Vec<u32>> = Vec::new();
@@ -700,11 +747,7 @@ pub(crate) fn closed_solids(tris: &[[DVec3; 3]], faces: impl Iterator<Item = std
     for face in faces {
         for t in face {
             shell.push(t as u32);
-            for k in 0..3 {
-                let (p, q) = (key(tris[t][k]), key(tris[t][(k + 1) % 3]));
-                if p == q {
-                    continue;
-                }
+            for [p, q] in sides(tris[t].map(key)) {
                 let (edge, way) = if p < q { ((p, q), 1) } else { ((q, p), -1) };
                 let times = walked.entry(edge).or_insert(0);
                 *times += way;
@@ -749,11 +792,10 @@ pub(super) fn boundary(tris: &[[DVec3; 3]]) -> Vec<[DVec3; 2]> {
     use std::collections::BTreeMap;
     /// An edge by its ends' bits, lower end first.
     type EdgeKey = ([u64; 3], [u64; 3]);
-    let key = |p: DVec3| p.to_array().map(f64::to_bits);
+    let key = |p: DVec3| (p + DVec3::ZERO).to_array().map(f64::to_bits);
     let mut count: BTreeMap<EdgeKey, (usize, [DVec3; 2])> = BTreeMap::new();
     for t in tris {
-        for k in 0..3 {
-            let (p, q) = (t[k], t[(k + 1) % 3]);
+        for [p, q] in sides(*t) {
             let (kp, kq) = (key(p), key(q));
             let edge = if kp <= kq { (kp, kq) } else { (kq, kp) };
             count.entry(edge).or_insert((0, [p, q])).0 += 1;
@@ -1059,22 +1101,21 @@ mod tests {
 
     #[test]
     fn box_gaps_of_any_size_are_bounded_from_below() {
-        let length = |g: [f64; 3]| gap_length(g.into_iter());
         let within = |x: f64, lo: f64, hi: f64| (lo..=hi).contains(&x);
         // Squared, 1e155 overflows; scaled, it does not.
-        let one = length([1e155, 0.0, 0.0]);
+        let one = gap_length([1e155, 0.0, 0.0]);
         assert!(within(one, 1e155 * (1.0 - 1e-15), 1e155), "{one}");
-        let three = length([1e155; 3]);
+        let three = gap_length([1e155; 3]);
         let exact = 1e155 * 3f64.sqrt();
         assert!(within(three, exact * (1.0 - 1e-14), exact), "{three}");
         // Near the top of the range the length stays a finite lower bound.
-        let top = length([1e308, 1e308, 1e308]);
+        let top = gap_length([1e308, 1e308, 1e308]);
         assert!(within(top, 1e308, 1e308 * 3f64.sqrt()), "{top}");
-        assert_eq!(length([f64::MAX, f64::MAX, 0.0]), f64::MAX);
+        assert_eq!(gap_length([f64::MAX, f64::MAX, 0.0]), f64::MAX);
         // Tiny gaps no longer vanish.
-        let tiny = length([3e-200, 4e-200, 0.0]);
+        let tiny = gap_length([3e-200, 4e-200, 0.0]);
         assert!(within(tiny, 5e-200 * (1.0 - 1e-14), 5e-200), "{tiny}");
-        assert_eq!(length([0.0, -1.0, 0.0]), 0.0);
+        assert_eq!(gap_length([0.0, -1.0, 0.0]), 0.0);
         // As box distances: two boxes 1e155 and 1e308 apart along x.
         let at = |x: f64| Bounds { min: DVec3::new(x, 0.0, 0.0), max: DVec3::new(x, 1.0, 1.0) };
         let d = at(0.0).distance(&at(1e155));
@@ -1194,6 +1235,54 @@ mod tests {
         let n = near(&a, &on, 0.1);
         assert_eq!((n.lower, n.upper), (0.0, Some(0.0)));
         assert!(!n.pairs.is_empty());
+    }
+
+    /// The least distance and the pairs of faces against those of every pair of triangles, for faces of
+    /// many triangles that lie on each other, near each other and turned.
+    #[test]
+    fn what_is_near_is_what_every_pair_of_triangles_says() {
+        // A block whose top and bottom are fans round a point of their own.
+        let fan = |lo: DVec3, hi: DVec3, sides: usize, turn: glam::DQuat| {
+            let edge = |k: usize, z: f64| {
+                let along = 4.0 * k as f64 / sides as f64;
+                let (side, t) = (along as usize % 4, along.fract());
+                let [x, y] = [[t, 0.0], [1.0, t], [1.0 - t, 1.0], [0.0, 1.0 - t]][side];
+                DVec3::new(lo.x + x * (hi.x - lo.x), lo.y + y * (hi.y - lo.y), z)
+            };
+            let (mut tris, mut faces) = (Vec::new(), Vec::new());
+            for k in 0..sides {
+                let [a, b, c, d] = [edge(k, lo.z), edge(k + 1, lo.z), edge(k + 1, hi.z), edge(k, hi.z)];
+                let [under, over] =
+                    [lo.z, hi.z].map(|z| DVec3::new(0.7 * lo.x + 0.3 * hi.x, 0.6 * lo.y + 0.4 * hi.y, z));
+                tris.extend([[a, b, c], [a, c, d], [b, a, under], [d, c, over]]);
+                let side = 2 + (4 * k / sides) as u32;
+                faces.extend([side, side, 0, 1]);
+            }
+            Solid::new(tris.into_iter().map(|t| t.map(|p| turn * p)).collect(), faces, 0.01)
+        };
+        for turn in [glam::DQuat::IDENTITY, glam::DQuat::from_euler(glam::EulerRot::XYZ, 0.3, 1.1, 2.7)] {
+            let a = fan(DVec3::ZERO, DVec3::new(40.0, 30.0, 10.0), 40, turn);
+            for (lift, cutoff) in [(0.0, 0.02), (0.01, 0.02), (0.5, 0.02), (3.0, 5.0)] {
+                let lo = DVec3::new(10.0, 5.0, 10.0 + lift);
+                let b = fan(lo, lo + DVec3::new(20.0, 40.0, 6.0), 24, turn);
+                let n = near(&a, &b, cutoff);
+                let (mut least, mut faces) = (f64::INFINITY, std::collections::BTreeSet::new());
+                for (ta, tb) in (0..a.count() as u32).flat_map(|t| (0..b.count() as u32).map(move |u| (t, u))) {
+                    let span = certified::triangles(&a.triangle(ta), &b.triangle(tb), 1e-13, f64::INFINITY);
+                    least = least.min(span.hi);
+                    if span.lo <= cutoff {
+                        faces.insert((a.face(ta), b.face(tb)));
+                    }
+                }
+                let upper = n.upper.unwrap();
+                assert!((least - lift).abs() < 1e-12, "{least} {lift}");
+                assert!(n.lower <= lift + 1e-13 && upper >= lift - 1e-13 && upper - n.lower < 1e-10, "{lift}: {n:?}");
+                let found = n.pairs.iter().map(|(ta, tb, _)| (a.face(*ta), b.face(*tb)));
+                assert_eq!(found.clone().collect::<std::collections::BTreeSet<_>>(), faces, "{lift}");
+                assert_eq!(found.count(), faces.len(), "each pair of faces once");
+                assert!(n.pairs.is_sorted_by(|p, q| p.2.hi <= q.2.hi + 1e-10), "{lift}: {n:?}");
+            }
+        }
     }
 
     #[test]

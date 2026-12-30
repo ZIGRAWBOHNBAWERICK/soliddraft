@@ -123,8 +123,13 @@ pub(crate) fn said(record: &Value) -> String {
         None => "unknown units".to_owned(),
     };
     let up = record["up_axis"]["axis"].as_str().unwrap_or("?");
+    let joints = match joints {
+        0 => "no joints".to_owned(),
+        1 => "1 joint not turned into a mate".to_owned(),
+        n => format!("{n} joints not turned into mates"),
+    };
     let mut line = format!(
-        "Imported {}: {}{bodies} mesh {}, {joints} {}, {unit}, {up} up",
+        "Imported {}: {}{bodies} mesh {}, {joints}, {unit}, {up} up",
         record["source"]["file"].as_str().unwrap_or_default(),
         match parts {
             0 => String::new(),
@@ -132,7 +137,6 @@ pub(crate) fn said(record: &Value) -> String {
             n => format!("{n} parts, "),
         },
         if bodies == 1 { "body" } else { "bodies" },
-        if joints == 1 { "joint" } else { "joints" },
     );
     let notes = record["notes"].as_array().map_or(0, Vec::len);
     if notes > 0 {
@@ -195,6 +199,6 @@ mod tests {
             "joints": [{}],
             "notes": [],
         });
-        assert_eq!(said(&record), "Imported washer.glb: 2 mesh bodies, 1 joint, metres, Y up");
+        assert_eq!(said(&record), "Imported washer.glb: 2 mesh bodies, 1 joint not turned into a mate, metres, Y up");
     }
 }

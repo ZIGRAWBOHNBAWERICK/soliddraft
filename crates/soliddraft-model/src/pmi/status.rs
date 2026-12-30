@@ -356,7 +356,7 @@ fn compare(measured: f64, lower: f64, upper: f64) -> Result<Status, Indeterminat
 /// nearest that sum. Sizes and limits are stated as decimals, and binary addition of
 /// two of them can miss the decimal sum by one step: 8.1 and 0.2 give the number below
 /// 8.3, which would put a part measuring 8.3 outside a limit it sits on.
-fn decimal_sum(a: f64, b: f64) -> f64 {
+pub(super) fn decimal_sum(a: f64, b: f64) -> f64 {
     /// The digits of `value` as a whole number, and how many of them follow the point.
     fn digits(value: f64) -> Option<(i128, u32)> {
         let text = value.to_string();

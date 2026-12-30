@@ -67,6 +67,10 @@ pub struct PmiRow {
     pub measured: Vec<f64>,
     /// Nominals for a typed hole, including values whose units are not millimetres.
     pub hole: Option<HoleNominals>,
+    /// The values the item asks for where the part states a design size for it: its own, or
+    /// a basic dimension's between the same faces. As many as `measured`, with the measured
+    /// value for one nothing states. Empty when nothing is stated.
+    pub stated: Vec<f64>,
     /// For a position tolerance, the basic distances that locate its features from
     /// its datums.
     pub located: Vec<Located>,
@@ -86,14 +90,28 @@ pub struct PmiRow {
 }
 
 impl PmiRow {
+    /// The nominal values its limits count from, which every callout and file states: the
+    /// design sizes the part states, or else what the body measures.
+    pub fn nominal(&self) -> &[f64] {
+        if self.stated.is_empty() { &self.measured } else { &self.stated }
+    }
+
+    /// What the body measures where the item states another nominal, such as `8`, for a list
+    /// to show beside the callout.
+    pub fn measured_apart(&self) -> Option<String> {
+        let texts = self.stated.iter().zip(&self.measured).map(|(s, m)| (length_text(*s), length_text(*m)));
+        let apart: Vec<String> = texts.filter(|(stated, measured)| stated != measured).map(|(_, m)| m).collect();
+        (!apart.is_empty()).then(|| apart.join(", "))
+    }
+
     /// The item as a drawing writes it, such as `Ø8 H7`, `M6x1-6H DEEP 12` or, on a shaft,
     /// `M8x1.25-6g × 22`.
     pub fn callout(&self) -> String {
         if let PmiKind::Hole { .. } = &self.item.kind {
-            let diameter = self.measured.first().map_or_else(|| "?".to_owned(), |value| length_text(*value));
+            let diameter = self.nominal().first().map_or_else(|| "?".to_owned(), |value| length_text(*value));
             return self.item.hole_callout(&diameter, self.hole.as_ref());
         }
-        let callout = self.item.callout(&self.measured);
+        let callout = self.item.callout(self.nominal());
         match self.depth {
             Some(depth) => {
                 let mark = if crate::thread::is_external(&callout) { "\u{d7}" } else { "DEEP" };
@@ -143,8 +161,12 @@ pub struct Located {
     pub datum: String,
     /// Which of the tolerance's features it locates, from zero.
     pub feature: usize,
-    /// The distance in millimetres.
+    /// The distance in millimetres: the one a basic distance between the same faces states, or
+    /// else the one the body measures.
     pub value: f64,
+    /// What the body measures, where the part states the distance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured: Option<f64>,
 }
 
 impl Located {
@@ -182,6 +204,8 @@ pub struct PmiOnBody {
     pub items: usize,
     /// What each hole item among them measures on the body, by item name.
     pub holes: std::collections::BTreeMap<String, HoleNominals>,
+    /// The nominal values of the items and distances the part states a design size for, by name.
+    pub stated: std::collections::BTreeMap<String, Vec<f64>>,
     /// The part's saved views, each with the items among them it shows, in the part's
     /// order. An item a view names that is not among them is not in the view here.
     pub views: Vec<soliddraft_kernel_api::pmi::StepView>,
@@ -191,11 +215,12 @@ pub struct PmiOnBody {
 
 impl PmiOnBody {
     /// What a STEP file of the body states: the items, the measured values a file
-    /// writes out for each hole, and the saved views.
+    /// writes out for each hole, the design sizes the part states, and the saved views.
     pub fn for_step(&self) -> soliddraft_kernel_api::pmi::PmiForStep {
         soliddraft_kernel_api::pmi::PmiForStep {
             pmi: self.pmi.clone(),
             holes: self.holes.clone(),
+            stated: self.stated.clone(),
             views: self.views.clone(),
         }
     }
@@ -219,6 +244,9 @@ fn reason(error: KernelError, id: &str) -> String {
     let text = error.to_string();
     text.strip_prefix(&format!("{id}: ")).map(str::to_owned).unwrap_or(text)
 }
+
+/// How far a size a file states can be from its body by the rounding of what is written.
+const WRITTEN_MM: f64 = 1e-6;
 
 // Allow for conversion of exact carriers to doubles, not for an approximation of the part.
 const HOLE_EPS: f64 = 1e-7;
@@ -977,6 +1005,7 @@ impl Document {
                 on_body: None,
                 measured: Vec::new(),
                 hole: None,
+                stated: Vec::new(),
                 located: Vec::new(),
                 problem: None,
                 feature: stated.map(|s| s.feature),
@@ -1089,6 +1118,10 @@ impl Document {
                 row.problem = Some(format!("Datum {missing} does not apply."));
             }
         }
+        for row in rows.iter_mut().filter(|row| row.applies()) {
+            let Some(body) = row.body else { continue };
+            row.stated = status_input::StatusInput::new(self, body).stated(&row.item.kind, &row.measured);
+        }
         // A feature under a position tolerance is located from each datum plane of the
         // tolerance that its axis runs along. The kernel decides which: a distance it
         // cannot measure, such as one to a plane the axis crosses, is not one.
@@ -1117,7 +1150,14 @@ impl Document {
                         .ok()
                         .and_then(|values| values.first().and_then(|measured| measured.first().copied()));
                     if let Some(value) = value.filter(|value| value.abs() > 1e-9) {
-                        row.located.push(Located { datum: datum.letter.clone(), feature: index, value });
+                        let stated =
+                            status_input::StatusInput::new(self, body).stated_distance(&locating(from, feature));
+                        row.located.push(Located {
+                            datum: datum.letter.clone(),
+                            feature: index,
+                            value: stated.unwrap_or(value),
+                            measured: stated.map(|_| value),
+                        });
                     }
                 }
             }
@@ -1206,9 +1246,15 @@ impl Document {
                                 .and_then(|datum| self.pmi.datum_feature(&datum.letter))
                                 .and_then(|feature| self.pmi_feature_on_body(feature));
                             if let (Some(from), Some(to)) = (from, features.get(located.feature)) {
+                                if located.measured.is_some() {
+                                    out.stated.insert(located.name(&item.id), vec![located.value]);
+                                }
                                 locating_items.push(PmiItem { id: located.name(&item.id), kind: locating(&from, to) });
                             }
                         }
+                    }
+                    if !row.stated.is_empty() {
+                        out.stated.insert(item.id.clone(), row.stated);
                     }
                     if let Some(measured) = row.hole {
                         out.holes.insert(item.id.clone(), measured);
@@ -1425,6 +1471,7 @@ impl Document {
                 report.left_out.push((item.id.clone(), format!("Datum {datum} could not be imported.")));
                 continue;
             }
+            let item_on_body = item.try_map(|key| face_of(key).ok_or(()));
             let placed = item.try_map(|key| {
                 let face = face_of(key).ok_or_else(|| "A face it is attached to was not imported.".to_owned())?;
                 self.face_ref(face).map_err(|error| error.to_string())
@@ -1437,10 +1484,14 @@ impl Document {
                     continue;
                 }
             };
-            // The part measures its own dimensions; the file's value is not kept.
-            match &mut item.kind {
-                PmiKind::Size { nominal, .. } | PmiKind::Location { nominal, .. } => *nominal = None,
-                _ => {}
+            // The part measures its own dimensions. A file that states another size than its body
+            // has asks for that one, so it is the item's design size.
+            let measures = item_on_body.ok().filter(|item| item.is_dimension()).and_then(|on_body| {
+                let alone = Pmi { items: vec![on_body], part: PartNotes::default() };
+                self.kernel.pmi_nominals(body?, &alone).ok()?.first()?.first().copied()
+            });
+            if let PmiKind::Size { nominal, .. } | PmiKind::Location { nominal, .. } = &mut item.kind {
+                *nominal = nominal.filter(|stated| measures.is_some_and(|size| (size - stated).abs() > WRITTEN_MM));
             }
             let in_file = item.id.clone();
             item.id = taken.free_name_avoiding(&item.id.replace('/', " "), &reserved);

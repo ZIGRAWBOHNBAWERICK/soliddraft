@@ -23,9 +23,9 @@ To add an item, choose its kind and click its faces in the viewport. Each group 
 | Surface finish | The face | The requirement, such as `Ra 1.6`, and what the process may do |
 | Knurl, Face note | The face | The designation or the note, as typed |
 
-Dimension callouts show the value measured on the body. For example, `Ø8 H7` becomes `Ø10 H7` when the bore is edited. Set a separate [design size](#how-a-face-stands), under More, to check the measurement against a target. A slot is one item, such as `20×6 +0.1/0 R3`.
+A dimension has one nominal, and its limits count from it wherever they are read: in the pane, the callout, a drawing, a stack, the STEP and QIF files and the inspection plan. Without a [design size](#how-a-face-stands) the nominal is the value measured on the body, so `Ø8 H7` becomes `Ø10 H7` when the bore is edited. A design size, under More, is the nominal in its place and stays when the body is edited: a bore of 8 mm with a design size of 7.95 and `+0.1/0` reads `Ø7.95 +0.1/0` and is held to 7.95 to 8.05 mm. The list then says what the body measures below the callout, as `Measured: 8 mm`. A slot is one item, such as `20×6 +0.1/0 R3`.
 
-A feature under a position tolerance is located from the datums of that tolerance. The pane lists the measured basic distances from the datum planes, such as `25 from B, 30 from C`. For a tolerance check, enter the [design position](#how-a-face-stands) as separate basic distances.
+A feature under a position tolerance is located from the datums of that tolerance. The pane lists the basic distances from the datum planes, such as `25 from B, 30 from C`. They are measured unless the [design position](#how-a-face-stands) is entered as separate basic distances, which a tolerance check needs. A stated distance the body does not have is listed with both: `25 from B (measured 25.02)`.
 
 Edit fills the form from an item; Change puts the edited item in its place under its own name. Delete removes one. A datum that a tolerance refers to stays until that tolerance lets go of it. Changing a datum's letter changes it in the tolerances that refer to it. Each change is one undo step.
 
@@ -63,7 +63,7 @@ In Adobe Acrobat Reader, click the model to activate it, then rotate the part or
 
 ## Stacking dimensions
 
-Unfold Stack in the pane and it lists every size on one feature and every distance the part has. Add puts a dimension into the stack as it is; Subtract puts it in the other way round, so its limits swap ends. The pane shows what each dimension adds, with its sign, and the total: the nominal, the least and the most, in millimetres. Each dimension stands at the value the part measures for it now, so the stack follows an edit.
+Unfold Stack in the pane and it lists every size on one feature and every distance the part has. Add puts a dimension into the stack as it is; Subtract puts it in the other way round, so its limits swap ends. The pane shows what each dimension adds, with its sign, and the total: the nominal, the least and the most, in millimetres. Each dimension stands at its nominal. One without a design size is measured now, so the stack follows an edit.
 
 The stack is a worst case of independent limits: the least is the sum of each dimension's least, the most the sum of each one's most. The P1 bracket's slot 18 ±0.1 above datum A less its boss 15 ±0.1 gives 3, from 17.9 - 15.1 = 2.8 to 18.1 - 14.9 = 3.2.
 
@@ -71,7 +71,7 @@ A dimension with no limits, with a fit class such as H7 in place of numbers, or 
 
 ## Saved views in a STEP file
 
-A STEP export writes the part's saved view names and cameras. It draws callouts for visible datums, position tolerances, surface finishes and diameters with fits when those items can be exported. Other exported items stay in the file as requirements on their faces, and the export report lists them under each view as not drawn. A view uses a square camera window as tall as the saved view and keeps its perspective or parallel projection.
+A STEP export writes the part's saved view names and cameras. It draws callouts for visible datums, position tolerances, surface finishes and diameters with fits when those items can be exported. A diameter with a design size is not drawn, since the drawing would show the measured one. Other exported items stay in the file as requirements on their faces, and the export report lists them under each view as not drawn. A view uses a square camera window as tall as the saved view and keeps its perspective or parallel projection.
 
 Importing a STEP file brings its views with its items, beside the part's own. A view from a file shows the items the file draws in it. A view whose name the part already has takes a number. The camera comes back level: a view rolled about its line of sight in another system loses the roll. A drawing in a file with no requirement behind it is listed under Not read from the file and is never taken for a requirement.
 
@@ -113,7 +113,7 @@ A composite position frame requires the part to name ASME Y14.5-2018. STEP expor
 
 In the file a slot is three dimensions (length, width, end radius), a hole that goes through carries an attribute saying so, a threaded hole's diameter carries its designation as an attribute (AP242 edition 1 has no thread entity), and each locating distance of a position tolerance is a basic dimension. A hole item's thread carries its usable depth. A finish is also drawn on its face as a callout, a leader to the face with the finish symbol and the requirement, for readers that have no surface texture entity. The file carries the AP242 validation properties too: how many items of each kind the part has, and the text of each datum and distance, so a reader can check what it read.
 
-Importing a STEP file reads its manufacturing information onto the imported faces, as one undo step after the import. A threaded diameter keeps its designation. A value the file states for a size is not kept, since the part measures its own; a hole's stated depths, an edge break's bounds and a file's dimensioning standard are requirements and stay as the file gives them. A knurl or a note the file puts on several faces is left out by name, since the part attaches each to one face.
+Importing a STEP file reads its manufacturing information onto the imported faces, as one undo step after the import. A threaded diameter keeps its designation. A size the file states as its body has it is measured by the part from then on. One it states otherwise, such as 7.95 on a bore of 8 mm, is kept as the design size; a hole's stated depths, an edge break's bounds and a file's dimensioning standard are requirements and stay as the file gives them. A knurl or a note the file puts on several faces is left out by name, since the part attaches each to one face.
 
 The Manufacturing information pane lists what was not read, by name, with the reason. Nothing is guessed: an item the reader cannot represent in full is left out. The locating distances a file of ours holds are not read as items, since the part measures its own. The file's notes fill only what the part does not say itself.
 
@@ -187,7 +187,7 @@ MCP clients and `soliddraft run` get every tool below. The assistant gets all bu
 | `pmi_add` | Adds one item, or replaces the item named in `replaces` |
 | `pmi_remove` | Removes the named item |
 | `pmi_notes` | Sets the dimensioning standard, the general tolerance, the material note and the other notes |
-| `pmi_list` | Lists every item with its callout, its faces, its measured values, its locating distances and any problem, and the part's notes. With `face`, also how that face stands under its tolerances |
+| `pmi_list` | Lists every item with its callout, its faces, its measured values, its nominal values in `nominal_mm` where the part states a design size, its locating distances and any problem, and the part's notes. With `face`, also how that face stands under its tolerances |
 | `export_3d_pdf` | Writes the part, its saved views and each view's callouts as an interactive 3D PDF in millimetres |
 | `export_qif` | Writes the part's inspection requirements as a QIF 3.0 file, with the revision when given, and lists what it left out with the reason |
 | `pmi_stack` | The signed worst-case stack of named dimensions: what each adds and the total, or the reason there is none |

@@ -172,8 +172,8 @@ fn tabbing_through_the_assembly_cut_panel_keeps_the_cut() {
         app.state_mut().state.push(AppAction::Assembly(AssemblyAction::Cuts(CutAction::Edit(made.id))));
         app.run_steps(8);
 
-        // The two Move fields, then the width, height and depth.
-        assert_eq!(app.query_all_by_role(Role::SpinButton).count(), 5, "the panel's fields show");
+        // The position and the distances from two edges, then the width, height and depth.
+        assert_eq!(app.query_all_by_role(Role::SpinButton).count(), 7, "the panel's fields show");
         app.query_all_by_role(Role::SpinButton).next().unwrap().focus();
         app.run_steps(3);
         app.event(egui::Event::Text(MOVED.to_string()));

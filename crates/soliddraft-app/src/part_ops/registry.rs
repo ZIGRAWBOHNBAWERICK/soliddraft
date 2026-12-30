@@ -42,8 +42,10 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             .lit(|s| lit(s, Operation::Mirror))
             .agents(
                 Agents::Mcp,
-                "Each component is mirrored as the same file turned (exact when the part is symmetric) or as a new \
-                 opposite-hand file that follows its source on assembly_update. One undo step; new files stay.",
+                "Each copy is the mirror image: the same file turned when the part is symmetric, or else a new \
+                 opposite-hand file that follows its source on assembly_update. as picks one; mirror_image in the \
+                 answer is false when a copy picked to be the same file is not the mirror image. One undo step; new \
+                 files stay.",
                 super::tools::mirror_params,
             )
             .undo(Undo::Step),
@@ -92,8 +94,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             .agents(
                 Agents::Tool,
                 "action replace puts another part or assembly file in a component's place; mates that lose their \
-                 face are kept and listed. mirror makes each copy the same file turned (exact when the part is \
-                 symmetric) or a new opposite-hand file that follows its source on assembly_update. pattern repeats \
+                 face are kept and listed. mirror makes each copy the mirror image: the same file turned when the \
+                 part is symmetric, or else a new opposite-hand file that follows its source on assembly_update. pattern repeats \
                  components in a line, round an axis, or after the holes, pattern or sketch points of another \
                  component's part, or changes pattern `pattern_id` keeping the places left out. delete_pattern \
                  deletes pattern_id and its copies. to_solid makes the scene meshes in paths, at any depth, parts with \
@@ -103,7 +105,9 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
                   what stayed flat and why, and which meshes stayed as they are because they enclose no volume. \
                   fix holds the components in paths where they are, so no \
                   drag, mate or solve moves them; float lets them move. The first component of an assembly and \
-                  those of an opened STEP assembly start fixed. component_configuration shows one component in a \
+                  those of an opened STEP assembly start fixed. suppress leaves the components in paths, or parts \
+                  inside them, out of the assembly's active configuration with their mates, and unsuppress takes them \
+                  back. component_configuration shows one component in a \
                   configuration of its part or sub-assembly. add_configuration keeps the assembly's state now as \
                   a new assembly configuration; activate_configuration shows one. hole_series drills one line \
                   through parts (clearance, tapped or clearance in the last), cut removes a circle or rectangle from \

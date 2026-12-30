@@ -34,6 +34,13 @@ fn fixed_params() -> Vec<(&'static str, Value)> {
     ]
 }
 
+fn suppressed_params() -> Vec<(&'static str, Value)> {
+    vec![
+        ("paths", non_empty_array(string("A path, such as \"4\", or \"4/2\" for a part inside"), "What to leave out")),
+        ("suppressed", boolean("true leaves them out; false takes them back")),
+    ]
+}
+
 /// Whether every picked component is fixed, so the command floats them.
 fn all_fixed(state: &AppState) -> bool {
     let picked = crate::assembly::picked(state);
@@ -141,6 +148,25 @@ pub(super) fn registry() -> Vec<CommandSpec> {
             .hint(|s| (!crate::assembly::any_drawn(s)).then(|| "Select a part that is shown in the view".to_owned()))
             .app_only(VISIBLE)
             .undo(Undo::Step),
+        cmd(
+            "assembly_set_suppressed",
+            "Suppress",
+            Icon::Suppress,
+            "Leave the selected components out of this configuration, or take them back",
+        )
+        .assembly()
+        .label_now(|s| crate::assembly::all_suppressed(s).then(|| "Unsuppress".to_owned()))
+        .run(|s| AppAction::Assembly(AssemblyAction::SetSuppressed(None, !crate::assembly::all_suppressed(s))))
+        .when(|s| crate::assembly::not_suppressible(s).is_none())
+        .hint(crate::assembly::not_suppressible)
+        .agents(
+            Agents::Mcp,
+            "A suppressed component is not drawn, weighed, counted or solved, and its mates hold nothing until it is \
+             back. It is kept in the assembly's active configuration. Taking it back solves the mates again, and is \
+             refused when they cannot all hold. One undo step.",
+            suppressed_params,
+        )
+        .undo(Undo::Step),
         cmd("assembly_isolate", "Isolate", Icon::Fit, "Hide everything but the selected components")
             .assembly()
             .run(|_| AppAction::Assembly(AssemblyAction::Isolate))

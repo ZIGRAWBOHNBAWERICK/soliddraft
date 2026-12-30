@@ -747,3 +747,95 @@ fn a_part_its_file_places_is_drilled_saved_and_opened_as_it_was() {
         }
     }
 }
+
+/// A plane or a sheet cuts an opened part in two, and the part keeps the side asked for. A plane
+/// through the middle of the bored block leaves half of it, however it leans.
+#[test]
+fn an_opened_part_is_split() {
+    let mut part = Part::opened("split", BLOCK);
+    let depth = part.doc.undo_depth();
+    // Beyond the bore the block is 6 x 16 x 6 mm.
+    let end = 576.0;
+    for (above, expected) in [(true, end), (false, WHOLE - end)] {
+        part.ok("split", json!({ "point": [4, 0, 0], "normal": [1, 0, 0], "keep_above": above }));
+        part.is("split", expected);
+        assert_eq!(part.reopened().names(), part.names());
+        part.undo_to(depth);
+    }
+    part.ok("split", json!({ "point": [0, 0, 3], "normal": [1, 2, 4], "keep_above": true }));
+    part.is("leaning", WHOLE / 2.0);
+    let mut reopened = part.reopened();
+    reopened.is("reopened", WHOLE / 2.0);
+    assert_eq!(reopened.names(), part.names());
+    // The half goes on: a hole beside the bore.
+    reopened.drill([6.5, 5.0], 1.0).unwrap();
+    part.undo_to(depth);
+    let path = json!({ "start": [4, -20, 0], "segments": [{ "kind": "line", "to": [4, 20, 0] }] });
+    let mut halves = [true, false].map(|above| {
+        part.ok("split", json!({ "path": path, "direction": [0, 0, 1], "keep_above": above }));
+        part.tolerant();
+        let volume = part.volume();
+        part.undo_to(depth);
+        volume
+    });
+    halves.sort_by(f64::total_cmp);
+    for (half, expected) in halves.iter().zip([end, WHOLE - end]) {
+        assert!((half - expected).abs() < 2e-3, "sheet: {half} is not {expected}");
+    }
+    let why = part.call("split", json!({ "point": [40, 0, 0], "normal": [1, 0, 0], "keep_above": true }));
+    let why = soliddraft_app::geometry_message::for_user(&why.expect_err("nothing is there"));
+    assert!(!why.contains("tolerant.") && !why.contains("kernel"), "{why}");
+    assert_eq!(part.doc.undo_depth(), depth);
+    part.is("refused", WHOLE);
+}
+
+/// A boss comes down to a face of an opened part and a cut goes up to one, flat or round.
+#[test]
+fn an_opened_part_is_extruded_up_to_a_face() {
+    let mut part = Part::opened("upto", BLOCK);
+    let (top, bottom, side) = (part.face(Vec3::Z), part.face(-Vec3::Z), part.face(Vec3::X));
+    let depth = part.doc.undo_depth();
+    let circle = |at: [f64; 3]| json!([{ "shape": "circle", "center": at, "diameter": 2 }]);
+
+    part.ok("sketch", json!({ "plane": "top", "offset": 10, "shapes": circle([6.0, 0.0, 10.0]) }));
+    let sketch = part.doc.features.last().unwrap().name.clone();
+    part.ok("extrude", json!({ "sketch": sketch, "depth": 1, "flip": true, "up_to_face": top }));
+    part.is("boss", WHOLE + 4.0 * PI);
+    assert_eq!(part.reopened().names(), part.names());
+    part.undo_to(depth);
+
+    part.ok("sketch", json!({ "plane": top, "shapes": circle([6.0, 0.0, 6.0]) }));
+    let sketch = part.doc.features.last().unwrap().name.clone();
+    part.ok("cut", json!({ "sketch": sketch, "through_all": false, "depth": 1, "flip": false, "up_to_face": bottom }));
+    part.is("through", WHOLE - 6.0 * PI);
+    part.undo_to(depth);
+
+    // From the side to the bore: each line of the round profile ends where it meets the bore.
+    let bore = part.faces().iter().find(|face| face.normal.is_none()).expect("the bore").id;
+    let bore = part.doc.any_face_ref(bore).unwrap().label;
+    part.ok("sketch", json!({ "plane": side, "shapes": circle([10.0, 0.0, 3.0]) }));
+    let sketch = part.doc.features.last().unwrap().name.clone();
+    part.ok("cut", json!({ "sketch": sketch, "through_all": false, "depth": 1, "flip": false, "up_to_face": bore }));
+    // 10 mm of each line less where the bore is, slice by slice across the profile.
+    let slices = 200_000;
+    let removed: f64 = (0..slices)
+        .map(|i| {
+            let y = -1.0 + 2.0 * (f64::from(i) + 0.5) / f64::from(slices);
+            2.0 * (1.0 - y * y).sqrt() * (10.0 - (9.0 - y * y).sqrt()) * 2.0 / f64::from(slices)
+        })
+        .sum();
+    part.is("to the bore", WHOLE - removed);
+    let reopened = part.reopened();
+    reopened.is("reopened", WHOLE - removed);
+    assert_eq!(reopened.names(), part.names());
+    part.undo_to(depth);
+
+    // A profile that goes past the face has no end there.
+    part.ok("sketch", json!({ "plane": "top", "offset": 10, "shapes": circle([10.0, 0.0, 10.0]) }));
+    let sketch = part.doc.features.last().unwrap().name.clone();
+    let before = part.doc.undo_depth();
+    let why = part.call("extrude", json!({ "sketch": sketch, "depth": 1, "flip": true, "up_to_face": top }));
+    let why = soliddraft_app::geometry_message::for_user(&why.expect_err("half of it misses"));
+    assert!(!why.contains("features.") && !why.contains("tolerant") && !why.contains("kernel"), "{why}");
+    assert_eq!(part.doc.undo_depth(), before);
+}

@@ -500,7 +500,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
             | DrawingTool::HoleCallout
     );
     if reads_part && s.doc.drawing.model.kind == soliddraft_document::DocKind::Assembly {
-        s.say(
+        s.refuse(
             "On an assembly drawing, ask the assistant for projected, section and detail views; the canvas tools \
              draw part drawings only for now",
         );
@@ -1013,7 +1013,7 @@ fn place_tool(
                 }
                 None => {
                     let Some(ctx) = super::part::PartContext::new(doc) else {
-                        s.say("The part has no body");
+                        s.refuse("The part has no body");
                         s.set_tool(DrawingTool::Select);
                         return;
                     };
@@ -1040,7 +1040,7 @@ fn place_tool(
             None => {
                 let ctx = super::part::PartContext::new(doc).filter(|_| doc.model().base_flange().is_some());
                 let Some(ctx) = ctx else {
-                    s.say("This part has no base flange, so it has no flat pattern.");
+                    s.refuse("This part has no base flange, so it has no flat pattern.");
                     s.set_tool(DrawingTool::Select);
                     return;
                 };
@@ -1067,7 +1067,7 @@ fn place_tool(
             let key = (*parent, direction);
             if !s.fold_cache.contains_key(&key) {
                 let Some(ctx) = super::part::PartContext::new(doc) else {
-                    s.say("The part has no body");
+                    s.refuse("The part has no body");
                     s.set_tool(DrawingTool::Select);
                     return;
                 };
@@ -1301,7 +1301,7 @@ fn smart_dimension_tool(
         }
         (_, Some(Hit { owner: Owner::Curve(view, index), end, .. })) => {
             if s.picks.first().is_some_and(|f| f.view != view) {
-                s.say("Both picks must be in the same view");
+                s.refuse("Both picks must be in the same view");
                 return;
             }
             let pick = Pick { view, curve: index, end, at: Some(to_view(s, view, p)) };
@@ -1328,7 +1328,7 @@ fn smart_dimension_tool(
                 resolve::propose(v, &picks, circles)
             };
             let Some(proposal) = proposal else {
-                s.say("Pick edges with measurable model geometry");
+                s.refuse("Pick edges with measurable model geometry");
                 return;
             };
             s.picks = picks;
@@ -1409,7 +1409,7 @@ fn note_tool(
             }) =>
         {
             let Some((view, anchor)) = tools::anchor_from_hit(s, doc, hit, p) else {
-                s.say("Pick edges with measurable model geometry");
+                s.refuse("Pick edges with measurable model geometry");
                 return;
             };
             let at = anchor.cached;
@@ -1483,7 +1483,7 @@ fn circle_tool(
     let circle =
         s.doc.circles.get(&view).and_then(|cs| cs.iter().find(|k| k.entity.same_projected_entity(&c.source))).cloned();
     let Some(circle) = circle else {
-        s.say("That is not a circle seen face-on");
+        s.refuse("That is not a circle seen face-on");
         return;
     };
     let id = s.doc.next_annotation_id();
@@ -1492,7 +1492,7 @@ fn circle_tool(
     let a = match s.tool {
         DrawingTool::HoleCallout => {
             let Some(ctx) = super::part::PartContext::new(doc) else {
-                s.say("The part has no body");
+                s.refuse("The part has no body");
                 return;
             };
             let Some(projected) = s.doc.projected_of(view) else { return };
@@ -1545,7 +1545,7 @@ fn reattach_tool(
         return;
     };
     if a.view != view {
-        s.say("Pick in the view the dimension belongs to");
+        s.refuse("Pick in the view the dimension belongs to");
         return;
     }
     let Some(v) = s.sheet().view(view) else { return };
@@ -1563,7 +1563,7 @@ fn reattach_tool(
             }
             Ok(soliddraft_drawing::measure::retained_leader(curve, xf, Some(index), at))
         }) else {
-            s.say("Rebuild the drawing with its part before picking an edge");
+            s.refuse("Rebuild the drawing with its part before picking an edge");
             return;
         };
         Some(anchor.attach)

@@ -635,7 +635,7 @@ fn undoes_update(state: &AppState, shown: Shown) -> bool {
 /// Undoes the last update. The view then shows what it did before, and says that it is behind.
 pub fn undo_update(state: &mut AppState, shown: Shown) {
     if !undoes_update(state, shown) {
-        return state.note("The last change was not an update", NoteKind::Info);
+        return state.note("The last change was not an update", NoteKind::Refused);
     }
     forget_update(state, shown);
     let said = "Update undone";

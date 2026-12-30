@@ -159,11 +159,12 @@ impl StatusNote {
             NoteKind::Info => theme::muted(),
             NoteKind::Ok => theme::ok(),
             NoteKind::Warn => theme::warn(),
-            NoteKind::Error => theme::error(),
+            NoteKind::Error | NoteKind::Refused => theme::error(),
+            NoteKind::Answer => theme::ok(),
         };
         Self {
             // A note that something was done names files and views, and gives no refusal to word.
-            text: if note.plain || note.kind == NoteKind::Ok {
+            text: if note.plain || matches!(note.kind, NoteKind::Ok | NoteKind::Answer) {
                 note.text.clone()
             } else {
                 crate::geometry_message::for_user(&note.text)
@@ -350,8 +351,10 @@ impl CommandLine {
 /// share a label, the one the context offers wins.
 pub fn named(name: &str, context: Context) -> Option<&'static CommandSpec> {
     let name = name.trim().to_lowercase();
-    let found: Vec<&'static CommandSpec> =
-        commands::all().iter().filter(|c| c.in_app() && (c.id == name || c.label.to_lowercase() == name)).collect();
+    let called = |c: &CommandSpec| {
+        c.id == name || c.label.to_lowercase() == name || c.tile.is_some_and(|tile| tile.to_lowercase() == name)
+    };
+    let found: Vec<&'static CommandSpec> = commands::all().iter().filter(|c| c.in_app() && called(c)).collect();
     found.iter().find(|c| c.available(context)).or(found.first()).copied()
 }
 
@@ -765,11 +768,14 @@ fn status_lines(ui: &mut egui::Ui, status: &Status, messages: &std::collections:
     ui.label(
         egui::RichText::new("Last messages").family(theme::semibold()).size(theme::text::LABEL).color(theme::ink()),
     );
-    egui::ScrollArea::vertical().id_salt("last_messages").max_height(220.0).show(ui, |ui| {
-        for message in earlier {
-            row(ui, &format!("{} · {}", ago(message.at.elapsed()), message.text), message.color);
-        }
-    });
+    egui::ScrollArea::vertical()
+        .id_salt("last_messages")
+        .max_height((ui.ctx().content_rect().height() - 200.0).max(120.0))
+        .show(ui, |ui| {
+            for message in earlier {
+                row(ui, &format!("{} · {}", ago(message.at.elapsed()), message.text), message.color);
+            }
+        });
 }
 
 /// How long ago a message showed, in words.
@@ -1006,7 +1012,7 @@ fn ai_chip(ui: &mut egui::Ui, state: &mut AppState) {
 
 /// One chip: the command's icon and label in a pill, lit while the command is on.
 fn chip(ui: &mut egui::Ui, state: &AppState, command: &'static CommandSpec, lifted: bool) -> egui::Response {
-    let label = command.label_in(state);
+    let label = command.tile_in(state);
     let enabled = command.is_enabled(state);
     let active = (command.active)(state);
     let galley = ui.painter().layout_no_wrap(label.clone(), theme::font_medium(theme::text::LABEL), theme::ink());
@@ -1375,7 +1381,7 @@ mod tests {
     fn close_words_close_only_the_session() {
         assert!(matches!(resolve("exit", part(), true), Typed::Close));
         assert!(matches!(resolve("/Close", part(), true), Typed::Close));
-        assert!(matches!(resolve("exit", part(), false), Typed::Command(c, _) if c.id == "exit_sketch"));
+        assert!(matches!(resolve("close sketch", part(), false), Typed::Command(c, _) if c.id == "exit_sketch"));
     }
 
     #[test]

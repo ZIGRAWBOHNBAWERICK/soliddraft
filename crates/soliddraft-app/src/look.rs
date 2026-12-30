@@ -72,6 +72,8 @@ pub(crate) fn choice_box<'a>(chosen: bool, words: impl egui::IntoAtoms<'a>) -> i
 /// What a message is about, which its mark and its ground show. The words stay in ink.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Tone {
+    /// Done, with nothing else on the screen to show it.
+    Done,
     Warning,
     Error,
 }
@@ -79,6 +81,7 @@ pub(crate) enum Tone {
 impl Tone {
     fn mark(self) -> Color32 {
         match self {
+            Tone::Done => theme::ok(),
             Tone::Warning => theme::warn(),
             Tone::Error => theme::error(),
         }
@@ -86,6 +89,7 @@ impl Tone {
 
     fn ground(self) -> Color32 {
         match self {
+            Tone::Done => theme::ok_soft(),
             Tone::Warning => theme::warn_soft(),
             Tone::Error => theme::error_soft(),
         }
@@ -99,11 +103,13 @@ pub(crate) fn message_ground(tone: Tone) -> egui::Frame {
 
 /// A message's mark and words, on a ground that is already drawn.
 pub(crate) fn message_words(ui: &mut Ui, tone: Tone, words: impl Into<String>) -> Response {
+    let words: String = words.into();
     let words = RichText::new(words).color(theme::ink());
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         let (mark, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-        icons::paint(ui.painter(), Icon::Warning, mark, tone.mark());
+        let icon = if tone == Tone::Done { Icon::Check } else { Icon::Warning };
+        icons::paint(ui.painter(), icon, mark, tone.mark());
         ui.add(egui::Label::new(words).wrap())
     })
     .inner

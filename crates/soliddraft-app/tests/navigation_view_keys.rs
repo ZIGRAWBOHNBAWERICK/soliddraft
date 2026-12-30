@@ -257,7 +257,7 @@ fn view_keys_fit_normal_reverse_and_principal_views() {
     view_keys::run(&mut state, Action::FitSelected);
     settle(&mut state);
     assert_eq!((state.viewport.camera.target, state.viewport.camera.distance), before);
-    assert!(state.note.as_ref().is_some_and(|n| n.kind == NoteKind::Info && n.text.contains("select")));
+    assert!(state.note.as_ref().is_some_and(|n| n.kind == NoteKind::Refused && n.text.contains("select")));
     state.viewport.camera.distance = 2000.0;
     state.doc.selection = Some(Selection::Body);
     view_keys::run(&mut state, Action::FitSelected);

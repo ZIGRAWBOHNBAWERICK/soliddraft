@@ -304,7 +304,7 @@ fn read_scene(
 fn busy(state: &mut AppState) -> bool {
     let busy = state.step_saving.is_some();
     if busy {
-        state.note("Wait for the file being written, or cancel it", NoteKind::Info);
+        state.note("Wait for the file being written, or cancel it", NoteKind::Refused);
     }
     busy
 }
@@ -578,7 +578,7 @@ pub(crate) fn part_export_note(state: &mut AppState, path: &Path, result: Result
                     NoteKind::Error
                 }
                 soliddraft_exchange::Report::Mesh(r) if !r.closed => NoteKind::Error,
-                _ => NoteKind::Ok,
+                _ => NoteKind::Answer,
             };
             state.note(format!("Exported {} · {}", path.display(), report.summary()), kind);
         }
@@ -590,8 +590,7 @@ pub(crate) fn part_export_note(state: &mut AppState, path: &Path, result: Result
 pub(crate) fn export_note(state: &mut AppState, result: Result<StepWritten, String>) {
     match result {
         Ok(written) => {
-            let kind = if written.notes.is_empty() { NoteKind::Ok } else { NoteKind::Info };
-            state.note(exported(&written), kind);
+            state.note(exported(&written), NoteKind::Answer);
         }
         Err(e) => state.note(format!("Export: {e}"), NoteKind::Error),
     }

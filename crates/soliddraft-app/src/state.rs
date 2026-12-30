@@ -1598,6 +1598,10 @@ pub enum NoteKind {
     /// Done, with something the user should look at.
     Warn,
     Error,
+    /// Nothing was done: the words say why, or what to do first.
+    Refused,
+    /// What was asked for is done, and nothing else on the screen shows it.
+    Answer,
 }
 
 pub struct Note {
@@ -1746,6 +1750,8 @@ pub struct AppState {
     pub ribbon_tab: RibbonTab,
     pub chat: ChatState,
     pub note: Option<Note>,
+    /// What answers the user's last press or key, where they are looking.
+    pub(crate) answers: crate::answers::State,
     pub expanded: HashSet<FeatureId>,
     pub origin_open: bool,
     pub hover_info: Option<EntityInfo>,
@@ -2049,6 +2055,7 @@ impl AppState {
             ribbon_tab: RibbonTab::Solid,
             chat: ChatState::offline("The assistant is not connected.".into()),
             note: None,
+            answers: Default::default(),
             expanded: HashSet::new(),
             origin_open: false,
             hover_info: None,
@@ -2420,6 +2427,7 @@ impl AppState {
     /// Opening Preferences leaves history unchanged so browsing does not write settings.
     /// A disabled command runs nothing and says why when its hint has a reason.
     pub fn run_command(&mut self, command: &crate::commands::CommandSpec) {
+        self.answers.ran(command.id);
         match command.action_now(self) {
             Some(action) => {
                 #[cfg(target_arch = "wasm32")]
@@ -2431,7 +2439,7 @@ impl AppState {
             }
             None => {
                 if let Some(why) = command.hint_now(self) {
-                    self.note(why, NoteKind::Info);
+                    self.note(why, NoteKind::Refused);
                 }
             }
         }
@@ -2456,6 +2464,14 @@ impl AppState {
                 serde_json::json!({"type": "diagnostic", "code": "app-warning", "level": "warning"}),
             );
         }
+        let text = text.into();
+        self.answers.said(&text, kind);
+        self.note = Some(Note { text, kind, at: Instant::now(), report: false, plain: false });
+    }
+
+    /// Keeps the status bar's copy of a message the open form already shows where the user
+    /// is looking, without putting a second copy beside the tile.
+    pub(crate) fn note_shown_in_form(&mut self, text: impl Into<String>, kind: NoteKind) {
         self.note = Some(Note { text: text.into(), kind, at: Instant::now(), report: false, plain: false });
     }
 

@@ -1992,7 +1992,7 @@ fn views(ui: &mut egui::Ui, state: &mut AppState, rows: &[PmiRow]) {
                                         "3D PDF written: {views} views, {callouts} callouts, {} triangles",
                                         out.triangles
                                     ),
-                                    crate::state::NoteKind::Info,
+                                    crate::state::NoteKind::Answer,
                                 );
                             }
                             Err(error) => state.pmi.error = Some(error),

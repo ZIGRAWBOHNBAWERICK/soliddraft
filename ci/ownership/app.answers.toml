@@ -1,0 +1,6 @@
+[[areas]]
+name = "app.answers"
+owner = "core"
+crate = "soliddraft-app"
+paths = ["crates/soliddraft-app/src/answers.rs"]
+module = ["answers"]

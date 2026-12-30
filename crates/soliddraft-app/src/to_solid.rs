@@ -476,7 +476,7 @@ pub(crate) fn poll(state: &mut AppState) {
     let Some(mut job) = state.assembly.solids.job.take() else { return };
     if state.assembly.session.as_ref().is_none_or(|s| s.doc.id() != job.assembly) {
         let why = "The conversion stopped: its assembly is no longer open";
-        return ended(state, &job.asked, Err((why.into(), NoteKind::Info)));
+        return ended(state, &job.asked, Err((why.into(), NoteKind::Refused)));
     }
     let ctx = state.script.ctx.clone();
     if job.advance(&ctx, state.doc.kernel()) {

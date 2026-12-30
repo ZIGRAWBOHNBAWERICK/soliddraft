@@ -93,8 +93,7 @@ pub(crate) fn export_to(state: &mut AppState, path: &Path, over: &Over) {
                 said += " · ";
                 said += &line;
             }
-            let plain = a.checks.is_empty() && a.notes.is_empty();
-            state.note(said, if plain { NoteKind::Ok } else { NoteKind::Info });
+            state.note(said, NoteKind::Answer);
         }
         Err(e) => state.note(e, NoteKind::Error),
     }
@@ -113,8 +112,7 @@ pub(crate) fn read_values(state: &mut AppState, name: &str, bytes: &[u8]) {
                 said += " · ";
                 said += note;
             }
-            let plain = read.notes.is_empty();
-            state.note(said, if plain { NoteKind::Ok } else { NoteKind::Info });
+            state.note(said, NoteKind::Answer);
         }
         Err(e) => state.note(words(&e), NoteKind::Error),
     }

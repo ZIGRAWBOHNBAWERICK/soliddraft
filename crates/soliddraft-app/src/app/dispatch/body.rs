@@ -110,7 +110,7 @@ impl SolidDraftApp {
                     Some(Selection::Face(id)) => match self.state.doc.face_ref(id) {
                         Some(face) => soliddraft_model::SketchPlane::FaceOffset { face, offset: 10.0 },
                         None => {
-                            self.state.note("Choose a planar face or reference plane", NoteKind::Info);
+                            self.state.note("Choose a planar face or reference plane", NoteKind::Refused);
                             return;
                         }
                     },
@@ -251,7 +251,7 @@ impl SolidDraftApp {
                     Some(Selection::Face(face)) => match self.state.doc.face_ref(face) {
                         Some(face) => soliddraft_model::SketchPlane::FaceOffset { face, offset: 0.0 },
                         None => {
-                            self.state.note("Choose a planar face or reference plane", NoteKind::Info);
+                            self.state.note("Choose a planar face or reference plane", NoteKind::Refused);
                             return;
                         }
                     },
@@ -266,7 +266,7 @@ impl SolidDraftApp {
             }
             BodyAction::StartPlastic(kind) => {
                 let Some(mut form) = crate::plastic::form::PlasticForm::new(&self.state.doc, kind) else {
-                    self.state.note("Add a parting plane first", NoteKind::Info);
+                    self.state.note("Add a parting plane first", NoteKind::Refused);
                     return;
                 };
                 if let Some(Selection::Face(face)) = self.state.doc.selection {

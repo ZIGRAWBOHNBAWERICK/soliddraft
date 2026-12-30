@@ -307,7 +307,10 @@ fn part_status(st: &AppState) -> Status {
                 report: false,
                 lasts: true,
             })
-            .or_else(|| st.note.as_ref().filter(|note| note.kind == NoteKind::Error).map(StatusNote::of))
+            .or_else(|| {
+                let refused = |note: &&crate::state::Note| matches!(note.kind, NoteKind::Error | NoteKind::Refused);
+                st.note.as_ref().filter(refused).map(StatusNote::of)
+            })
             .or_else(|| {
                 let body = st.doc.display_body()?;
                 st.doc.kernel().body_notice(body).map(|text| StatusNote {

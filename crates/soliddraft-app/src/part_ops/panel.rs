@@ -254,7 +254,7 @@ impl Draft {
 pub(super) fn mirror(state: &mut AppState) {
     let draft = &state.assembly.part_ops;
     let Some(plane) = draft.mirror_plane() else {
-        return state.note("Click a flat face to mirror across", NoteKind::Info);
+        return state.note("Click a flat face to mirror across", NoteKind::Refused);
     };
     let Some(session) = state.assembly.session.as_ref() else { return };
     let result = draft.mirror_request(session).and_then(|(items, inner)| super::mirror(state, &plane, &items, &inner));
@@ -329,7 +329,7 @@ pub(super) fn pick_face(state: &mut AppState, path: OccurrencePath, name: &str) 
             state.assembly.part_ops.plane = PlaneChoice::Face;
             state.assembly.part_ops.face = Some(face);
         }
-        Err(e) => state.note(e, NoteKind::Info),
+        Err(e) => state.note(e, NoteKind::Refused),
     }
 }
 

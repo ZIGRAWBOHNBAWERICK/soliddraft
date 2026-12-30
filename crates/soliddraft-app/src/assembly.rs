@@ -812,7 +812,7 @@ pub fn show_choice(ctx: &egui::Context, state: &mut AppState) {
         open_choice(state, &name);
     } else if !open {
         state.assembly.choice = None;
-        state.note("Opened nothing; open the files again to choose an assembly", NoteKind::Info);
+        state.note("Opened nothing; open the files again to choose an assembly", NoteKind::Refused);
     }
 }
 
@@ -835,7 +835,7 @@ pub fn open_bytes(state: &mut AppState, name: &str, bytes: Vec<u8>) {
 /// Places files handed to the page, by name and bytes, in the open assembly.
 pub fn insert_bytes(state: &mut AppState, files: Vec<(String, Vec<u8>)>) {
     if state.assembly.session.is_none() {
-        return state.note("Open or start an assembly to insert parts in", NoteKind::Info);
+        return state.note("Open or start an assembly to insert parts in", NoteKind::Refused);
     }
     insert(state, files.into_iter().map(|(name, bytes)| Placing::Bytes(name, bytes)).collect());
 }
@@ -1159,7 +1159,7 @@ pub fn dropped(state: &mut AppState, files: Vec<PathBuf>) {
             .filter(|p| matches!(DocKind::of_path(p), Some(DocKind::Part | DocKind::Assembly)))
             .collect();
         if placeable.is_empty() {
-            state.note("Drop part or assembly files to insert them", NoteKind::Info);
+            state.note("Drop part or assembly files to insert them", NoteKind::Refused);
         } else {
             state.push(AppAction::Assembly(AssemblyAction::Insert(Some(placeable))));
         }
@@ -1279,7 +1279,7 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
         }
         AssemblyAction::FromPart => match from_part(state) {
             Ok(()) => show_tab(dock),
-            Err(e) => state.note(e, NoteKind::Info),
+            Err(e) => state.note(e, NoteKind::Refused),
         },
         AssemblyAction::SetColour(paths, appearance) => {
             if let Some(s) = state.assembly.session.as_mut()
@@ -1317,7 +1317,7 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
             if let Err(error) = s.doc.set_hidden(&hidden, false) {
                 state.note(error.to_string(), NoteKind::Error);
             } else if hidden.is_empty() {
-                state.note("Every part is shown already", NoteKind::Info);
+                state.note("Every part is shown already", NoteKind::Refused);
             }
         }
         AssemblyAction::Move => {
@@ -1446,7 +1446,7 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
             if needs_file && members::no_folder(state) && !cfg!(target_arch = "wasm32") {
                 apply(state, dock, AssemblyAction::SaveAs);
                 if members::no_folder(state) {
-                    return state.note("Save the assembly to go on: this refers to its file", NoteKind::Info);
+                    return state.note("Save the assembly to go on: this refers to its file", NoteKind::Refused);
                 }
             }
             crate::assembly_files::apply(state, action);
@@ -1538,7 +1538,7 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
             let undo = action == AssemblyAction::Undo;
             match step(state, undo) {
                 Some(l) => state.note(format!("{} {l}", if undo { "Undid" } else { "Redid" }), NoteKind::Info),
-                None => state.note(if undo { "Nothing to undo" } else { "Nothing to redo" }, NoteKind::Info),
+                None => state.note(if undo { "Nothing to undo" } else { "Nothing to redo" }, NoteKind::Refused),
             }
         }
         AssemblyAction::ZoomFit => {

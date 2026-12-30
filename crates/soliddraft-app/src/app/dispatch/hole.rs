@@ -30,7 +30,7 @@ impl SolidDraftApp {
                 let Some(editor) = self.state.editor.as_mut() else { return };
                 let EditorParams::Hole(h) = &mut editor.params else { return };
                 let Some(face_ref) = h.face.clone() else {
-                    self.state.note("Pick a planar face first", NoteKind::Info);
+                    self.state.note("Pick a planar face first", NoteKind::Refused);
                     return;
                 };
                 let Some(body) = self.state.doc.model().body() else { return };

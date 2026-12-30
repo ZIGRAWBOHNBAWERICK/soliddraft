@@ -141,7 +141,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
              the reply says how. The assembly does not change.",
             glb_params,
         ),
-        export("assembly_robot_export", "Robot export", "Check the assembly as a robot and export it")
+        export("assembly_robot_export", "Export robot", "Check the assembly as a robot and export it")
+            .tile("Robot export")
             .on(Tab::Assembly, "File", Rank::Rare)
             .run(|_| AppAction::Assembly(AssemblyAction::Files(FilesAction::RobotExport)))
             .app_only("It opens a window; agents use assembly_robot, assembly_set_collision and the exports"),

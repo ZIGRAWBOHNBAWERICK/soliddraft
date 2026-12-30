@@ -44,6 +44,13 @@ cannot be done and what to do instead; `soliddraft_kernel_api::cannot` writes it
 entry in `ci/coming-soon.json` that names an open roadmap step (`ci/test_user_text.py`).
 Do not show implementation details or ticket numbers.
 
+A refusal, or an answer that nothing else on the screen shows such as a file written,
+stands where the user is looking: in the panel that was used, or beside what was pressed,
+until the next press or key. The status bar keeps a copy. There is one way to say it:
+`AppState::note` with `NoteKind::Refused`, `Error`, `Warn` or `Answer`, and in a drawing
+`DrawingSession::refuse`. `answers.rs` draws it. A panel that already says the words in
+its own box is not told twice.
+
 ## Options and forms
 
 The options bar follows the active tool, selection or feature editor. For a selection it
@@ -272,9 +279,10 @@ works in the whole part, which keeps working outside it. A key the user saved ou
 default that is added or reaches further later: the default gives way.
 
 An open sketch locks the icon strip to its Sketch workspace. The strip holds the sketch
-tools and, at its end, the features built from a sketch. A red Close sketch action
-occupies the right end of the strip. It stays visible while a tool or dimension editor is
-active.
+tools and, at its end, the features built from a sketch. A red Close sketch card takes
+New Sketch's place at the left of the strip, so every tool stands where it stood before
+the plane was picked. It stays visible while a tool or dimension editor is active. The
+sketch's solve status stands at the right end of the strip.
 
 Extrude, Cut, Revolve and the other features built from a sketch close the open sketch and
 start on it in one click, and E does the same for Extrude. Cancel or Escape in the feature's

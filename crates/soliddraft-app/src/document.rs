@@ -2789,6 +2789,11 @@ impl Document {
         self.refresh_display();
     }
 
+    /// Whether the part has the name it was made with: none from a file or a save.
+    pub(crate) fn never_named(&self) -> bool {
+        self.stem.is_none() && self.path.is_none()
+    }
+
     /// Names the part after its file, called `stem` without its extension. A part whose script
     /// names it keeps that name while its file does; see [`model::StatedName`].
     pub(crate) fn called(&mut self, stem: &str) {
@@ -5315,6 +5320,9 @@ impl Document {
 
     /// The label body `key` has while the user gives it no other.
     pub(crate) fn plain_body_name(&self, key: u32) -> String {
+        if let Some(name) = self.file_body_name(key) {
+            return name;
+        }
         if self
             .model
             .live_bodies()
@@ -5339,6 +5347,24 @@ impl Document {
             (false, true, false) => format!("Surface body {}", key + 1),
             (false, false, true) => format!("Approximate body {}", key + 1),
             (false, true, true) => format!("Approximate surface body {}", key + 1),
+        }
+    }
+
+    /// The name the file of body `key`'s import gives it, numbered when a body before it
+    /// has the same one.
+    fn file_body_name(&self, key: u32) -> Option<String> {
+        let named = |key: u32| {
+            self.model.features().iter().filter(|f| f.body == key).find_map(|f| match &f.kind {
+                model::FeatureKind::ImportStep(import) => import.body_name.clone(),
+                _ => None,
+            })
+        };
+        let name = named(key)?;
+        let before =
+            self.model.live_bodies().into_iter().filter(|(k, _)| *k < key && named(*k).as_ref() == Some(&name));
+        match before.count() {
+            0 => Some(name),
+            n => Some(format!("{name} {}", n + 1)),
         }
     }
 

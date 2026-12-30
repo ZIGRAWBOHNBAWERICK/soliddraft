@@ -133,7 +133,7 @@ fn every_assembly_and_drawing_has_a_tab_of_its_own() {
         assert!(differs(&drawn[0], &drawn[1]) > 0.01, "the two assemblies look different");
         for (title, before) in ["left-rig.dwasm", "right-rig.dwasm", "left-rig.dwasm"].iter().zip([0, 1, 0]) {
             let again = ribbon::render_steps::rendered(app, |app| {
-                ribbon::document_tab(app, title);
+                go_to(app, title);
                 settle(app);
                 view(app)
             });
@@ -144,7 +144,7 @@ fn every_assembly_and_drawing_has_a_tab_of_its_own() {
         // Each is edited in its tab, and no other changes with it.
         let mut unsaved = Vec::new();
         for title in ["left-rig.dwasm", "right-sheet.dwdrw", "right-rig.dwasm", "left-sheet.dwdrw"] {
-            ribbon::document_tab(app, title);
+            go_to(app, title);
             settle(app);
             assert_eq!(shown(app), (marked(&unsaved), title.into()));
             change(app, &dir, title);
@@ -154,19 +154,19 @@ fn every_assembly_and_drawing_has_a_tab_of_its_own() {
         case.frame(app, "edited");
 
         // Undo takes back the edit of the one in front, and redo brings that back.
-        ribbon::document_tab(app, "left-rig.dwasm");
+        go_to(app, "left-rig.dwasm");
         app.key_press_modifiers(Modifiers::COMMAND, Key::Z);
         settle(app);
         assert_eq!(sizes(app).0, 1);
-        ribbon::document_tab(app, "right-rig.dwasm");
+        go_to(app, "right-rig.dwasm");
         assert_eq!(sizes(app).0, 2, "the other assembly kept its edit");
-        ribbon::document_tab(app, "left-rig.dwasm");
+        go_to(app, "left-rig.dwasm");
         app.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
         settle(app);
         assert_eq!(sizes(app).0, 2);
 
         // A drawing shows its own assembly, whichever was looked at last.
-        ribbon::document_tab(app, "right-sheet.dwdrw");
+        go_to(app, "right-sheet.dwdrw");
         settle(app);
         let state = &app.state().state;
         let drawn = state.drawing.session.as_ref().unwrap().doc.drawing.model.id;
@@ -174,7 +174,7 @@ fn every_assembly_and_drawing_has_a_tab_of_its_own() {
 
         // Ctrl+S saves the one in front and no other.
         for title in ["left-rig.dwasm", "right-rig.dwasm", "left-sheet.dwdrw", "right-sheet.dwdrw"] {
-            ribbon::document_tab(app, title);
+            go_to(app, title);
             settle(app);
             app.key_press_modifiers(Modifiers::COMMAND, Key::S);
             settle(app);
@@ -183,7 +183,7 @@ fn every_assembly_and_drawing_has_a_tab_of_its_own() {
         }
 
         // A tool for "the assembly" does not guess between two.
-        ribbon::document_tab(app, "left.dwprt");
+        go_to(app, "left.dwprt");
         settle(app);
         let which = asked(app, "assembly_update", json!({})).unwrap_err();
         assert!(which.contains("left-rig.dwasm") && which.contains("right-rig.dwasm"), "{which}");
@@ -197,15 +197,15 @@ fn every_assembly_and_drawing_has_a_tab_of_its_own() {
         assert_eq!(shown(app), (marked(&[]), "right-sheet.dwdrw".into()));
 
         // A part changed in its tab reaches the assembly in another one, which says so.
-        ribbon::document_tab(app, "left.dwprt");
+        go_to(app, "left.dwprt");
         settle(app);
         change(app, &dir, "left.dwprt");
-        ribbon::document_tab(app, "left-rig.dwasm");
+        go_to(app, "left-rig.dwasm");
         settle(app);
         let of = soliddraft_app::behind::Shown::Assembly;
         let behind = |app: &App| soliddraft_app::behind::notice(&app.state().state, of).map(|n| n.text());
         assert_eq!(behind(app).as_deref(), Some("left has changed. The assembly shows it as it was."));
-        ribbon::document_tab(app, "right-rig.dwasm");
+        go_to(app, "right-rig.dwasm");
         settle(app);
         assert_eq!(behind(app), None, "the other assembly does not place it");
 
@@ -227,10 +227,17 @@ fn every_assembly_and_drawing_has_a_tab_of_its_own() {
         }
         assert_eq!(shown(app).0.len(), 6);
         assert_eq!(sizes(app).1, 2);
-        ribbon::document_tab(app, "right-rig.dwasm");
+        go_to(app, "right-rig.dwasm");
         settle(app);
         assert_eq!(sizes(app).0, 3 - 1, "the discarded part is gone");
     });
+}
+
+/// Clicks a tab, which goes by its whole name also where that is cut short.
+fn go_to(app: &mut App, title: &str) {
+    let rect = app.get_by_role_and_label(egui::accesskit::Role::Button, title).rect();
+    ribbon::click_at(app, rect.center());
+    app.run_steps(4);
 }
 
 fn close(app: &mut App, title: &str) {
@@ -250,7 +257,7 @@ fn killed_app_holds_six_unsaved_documents() {
     app.state_mut().start_recovery(&dir.join("recovery"), policy);
     both(&mut app, &dir);
     for title in TITLES {
-        ribbon::document_tab(&mut app, title);
+        go_to(&mut app, title);
         settle(&mut app);
         change(&mut app, &dir, title);
     }
@@ -311,10 +318,10 @@ fn a_killed_app_offers_every_open_document() {
         names.sort();
         assert_eq!(back.iter().map(|tab| tab.title.as_str()).collect::<Vec<_>>(), names);
         for name in ["left", "right"] {
-            ribbon::document_tab(app, &format!("{name}-rig.dwasm"));
+            go_to(app, &format!("{name}-rig.dwasm"));
             settle(app);
             assert_eq!(sizes(app).0, 2, "{name}: the part inserted last is there");
-            ribbon::document_tab(app, &format!("{name}-sheet.dwdrw"));
+            go_to(app, &format!("{name}-sheet.dwdrw"));
             settle(app);
             assert_eq!(sizes(app).1, 2, "{name}: the sheet added last is there");
         }

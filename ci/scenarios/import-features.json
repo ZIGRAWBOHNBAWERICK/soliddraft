@@ -18,8 +18,7 @@
     {
       "tool": "import_step",
       "arguments": {
-        "path": "ci/fixtures/import/block-seam-4um.step",
-        "decline": []
+        "path": "ci/fixtures/import/block-seam-4um.step"
       },
       "arguments_from": {
         "preview_token": {

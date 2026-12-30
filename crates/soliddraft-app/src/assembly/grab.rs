@@ -210,8 +210,8 @@ impl AssemblySession {
         match begun {
             Ok(held) => self.held(ui, held, pointer, true),
             // A part that stays leaves the drag to the view, where the view has one.
-            Err(why) if press.navigates && !on_handle => (None, false, Some((why, NoteKind::Info))),
-            Err(why) => (Some(Grab::Spent), true, Some((why, NoteKind::Info))),
+            Err(why) if press.navigates && !on_handle => (None, false, Some((why, NoteKind::Refused))),
+            Err(why) => (Some(Grab::Spent), true, Some((why, NoteKind::Refused))),
         }
     }
 
@@ -388,7 +388,7 @@ impl AssemblySession {
         }
         // Stopped is what matters, whether it still came a little closer or not.
         if *asked && self.doc.drag_report().is_some_and(|report| report.stopped && report.error.is_none()) {
-            return Some((format!("{name} stops at another part"), NoteKind::Info));
+            return Some((format!("{name} stops at another part"), NoteKind::Refused));
         }
         if self.doc.undo_depth() > *depth {
             return Some(self.moved(format!("Moved {name}")));
@@ -403,7 +403,7 @@ impl AssemblySession {
         } else {
             format!("{name} cannot go further that way")
         };
-        Some((why, NoteKind::Info))
+        Some((why, NoteKind::Refused))
     }
 
     /// Has the view say what comes of a drag of `path` that was let go elsewhere, once its last step is
@@ -425,7 +425,7 @@ impl AssemblySession {
     ) -> Option<(String, NoteKind)> {
         let name = self.doc.table().find(&path).map(|row| self.doc.listed_label(row)).unwrap_or_default();
         if let Err(why) = self.take(path, checks) {
-            return Some((why, NoteKind::Info));
+            return Some((why, NoteKind::Refused));
         }
         if let Err(e) = self.doc.pull_drag(pull) {
             self.doc.cancel_drag();

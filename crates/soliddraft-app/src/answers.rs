@@ -7,7 +7,7 @@
 
 use crate::look::{self, Tone};
 use crate::state::{AppState, NoteKind};
-use egui::{Context, Id, Pos2, Rect, Ui, pos2, vec2};
+use egui::{Context, Id, Pos2, Rect, Ui, pos2};
 use std::collections::HashMap;
 
 /// A place a panel keeps for the answer to what was done in it.
@@ -84,9 +84,15 @@ impl State {
         self.hosts.iter().map(|(host, _)| *host).collect()
     }
 
-    /// Whether the panel `host` at `rect` is where the answer belongs.
+    /// Whether the panel `host` at `rect` is where the answer belongs: the command opened it,
+    /// the press was inside it, or what was done was not a command from a tile or a menu, as
+    /// a pick in the view while a panel stands.
     fn belongs(&self, host: Host, rect: Rect) -> bool {
-        self.act.as_ref().is_some_and(|act| !act.stood.contains(&host) || act.pos.is_some_and(|at| rect.contains(at)))
+        let Some(act) = &self.act else { return false };
+        !act.stood.contains(&host)
+            || act.pos.is_some_and(|at| rect.contains(at))
+            || act.command.is_none()
+            || act.pos.is_none()
     }
 }
 
@@ -160,34 +166,67 @@ pub(crate) fn show(ctx: &Context, state: &mut AppState) {
         state.answers.said(&words, kind);
     }
     let answers = &mut state.answers;
-    let Some(answer) = &answers.shown else { return };
+    let Some(answer) = answers.shown.clone() else { return };
     if answers.hosts.iter().any(|(host, rect)| answers.belongs(*host, *rect)) {
         return;
     }
     answers.drawn = true;
-    let words = words(answer);
+    let words = words(&answer);
     if look::was_said(ctx, &words) {
         return;
     }
     let tone = answer.tone;
-    let screen = ctx.content_rect();
     let act = answers.act.clone().unwrap_or_default();
     let tile = act.command.and_then(|command| answers.tiles.get(command)).copied();
-    let beside = match (tile, act.pos) {
-        (Some(tile), Some(at)) if !tile.contains(at) => Rect::from_center_size(at, vec2(16.0, 16.0)),
-        (Some(tile), _) => tile,
-        (None, Some(at)) => Rect::from_center_size(at, vec2(16.0, 16.0)),
-        // A typed name: above the line it was typed in.
-        (None, None) => Rect::from_min_size(pos2(screen.left() + 8.0, screen.bottom() - 40.0), vec2(1.0, 1.0)),
+    let free = crate::windows::free_view(ctx, state);
+    let width = 320.0_f32.min(free.width().max(160.0));
+    let (anchor_x, anchor_y, below) = match (tile, act.pos) {
+        (Some(tile), Some(pointer)) if !tile.contains(pointer) => {
+            let y = if pointer.y < free.top() {
+                free.top()
+            } else if pointer.y > free.bottom() {
+                free.bottom()
+            } else {
+                pointer.y
+            };
+            let below = pointer.y <= free.center().y;
+            (pointer.x, if below { (y + 6.0).max(free.top()) } else { (y - 6.0).min(free.bottom()) }, below)
+        }
+        (Some(tile), _) => {
+            if tile.bottom() <= free.top() {
+                (tile.left(), free.top(), true)
+            } else if tile.top() >= free.bottom() {
+                (tile.left(), free.bottom(), false)
+            } else if tile.center().y <= free.center().y {
+                (tile.left(), (tile.bottom() + 6.0).max(free.top()), true)
+            } else {
+                (tile.left(), (tile.top() - 6.0).min(free.bottom()), false)
+            }
+        }
+        (None, Some(pointer)) => {
+            let y = if pointer.y < free.top() {
+                free.top()
+            } else if pointer.y > free.bottom() {
+                free.bottom()
+            } else {
+                pointer.y
+            };
+            let below = pointer.y <= free.center().y;
+            (pointer.x, if below { (y + 6.0).max(free.top()) } else { (y - 6.0).min(free.bottom()) }, below)
+        }
+        // A typed name or a key: below the bars over the view.
+        (None, None) => (free.center().x, free.top(), true),
     };
-    let width = 320.0_f32.min(screen.width() - 24.0);
-    let above = beside.center().y > screen.center().y;
-    let (pivot, at) = if above {
-        (egui::Align2::LEFT_BOTTOM, pos2(beside.left(), beside.top() - 6.0))
+    let x = if tile.is_none() && act.pos.is_none() {
+        (anchor_x - width / 2.0).clamp(free.left(), (free.right() - width).max(free.left()))
     } else {
-        (egui::Align2::LEFT_TOP, pos2(beside.left(), beside.bottom() + 6.0))
+        anchor_x.clamp(free.left(), (free.right() - width).max(free.left()))
     };
-    let at = pos2(at.x.clamp(screen.left() + 8.0, screen.right() - width - 16.0), at.y);
+    let (pivot, at) = if below {
+        (egui::Align2::LEFT_TOP, pos2(x, anchor_y))
+    } else {
+        (egui::Align2::LEFT_BOTTOM, pos2(x, anchor_y))
+    };
     let id = Id::new("answer beside");
     if egui::AreaState::load(ctx, id).is_none() {
         ctx.request_discard("the answer's first pass only measures it");

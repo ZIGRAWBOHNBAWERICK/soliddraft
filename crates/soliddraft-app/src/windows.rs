@@ -4,6 +4,7 @@
 //! looked at opens in the view's top left corner, clear of the middle. None lies over the menu
 //! bar, however tall it is for the program's window.
 
+use crate::state::AppState;
 use egui::{Align2, Rect, Window, vec2};
 
 /// The program's window under its menu bar, where floating windows stay.
@@ -11,6 +12,35 @@ pub(crate) fn below_menu(ctx: &egui::Context) -> Rect {
     let mut room = ctx.content_rect();
     room.min.y += crate::theme::MENU_HEIGHT;
     room
+}
+
+/// The viewport a document draws in: the part's, the assembly's, or the page when a
+/// drawing or no view stands. Notices and answers stay inside it, clear of panels.
+pub(crate) fn view_area(ctx: &egui::Context, state: &AppState) -> Rect {
+    if let Some(session) = state.assembly.session.as_ref().filter(|_| state.assembly.is_active())
+        && session.viewport.rect.is_positive()
+    {
+        return session.viewport.rect;
+    }
+    if !state.drawing.is_active() && state.viewport.rect.is_positive() {
+        return state.viewport.rect;
+    }
+    ctx.content_rect()
+}
+
+/// The part of the view that floating notices and answers can use: below the bars over its
+/// top and above the navigation bar at its foot, away from the side panels.
+pub(crate) fn free_view(ctx: &egui::Context, state: &AppState) -> Rect {
+    let view = view_area(ctx, state);
+    let drawing = state.drawing.is_active() || state.drawing.new.is_some();
+    let top_inset = if state.assembly.is_active() || drawing { 0.0 } else { state.viewport.top_inset };
+    let top = view.top() + top_inset + 8.0;
+    let foot = if drawing { 8.0 } else { 56.0 };
+    let free = Rect::from_min_max(
+        egui::pos2(view.left() + 8.0, top),
+        egui::pos2(view.right() - 8.0, (view.bottom() - foot).max(top)),
+    );
+    if free.width() < 120.0 || free.height() < 40.0 { view.shrink(4.0) } else { free }
 }
 
 /// A menu or a drop-down list is as tall as what it holds, up to the window: egui stops them

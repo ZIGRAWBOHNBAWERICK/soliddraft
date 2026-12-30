@@ -2469,6 +2469,12 @@ impl AppState {
         self.note = Some(Note { text, kind, at: Instant::now(), report: false, plain: false });
     }
 
+    /// Keeps the status bar's copy of a message the open form already shows where the user
+    /// is looking, without putting a second copy beside the tile.
+    pub(crate) fn note_shown_in_form(&mut self, text: impl Into<String>, kind: NoteKind) {
+        self.note = Some(Note { text: text.into(), kind, at: Instant::now(), report: false, plain: false });
+    }
+
     /// A note about an import that did not open as an exact solid, with a link from the
     /// status bar's details to the import report.
     pub fn note_import(&mut self, text: impl Into<String>, kind: NoteKind) {

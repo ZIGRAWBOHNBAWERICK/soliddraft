@@ -358,7 +358,7 @@ impl SolidDraftApp {
         }
         let (name, bytes) = files.remove(0);
         if !files.is_empty() {
-            self.state.note(format!("Opened {name}; open one part or drawing at a time"), NoteKind::Info);
+            self.state.note(format!("Opened {name}; open one part or drawing at a time"), NoteKind::Refused);
         }
         self.open_bytes(&name, &bytes);
     }

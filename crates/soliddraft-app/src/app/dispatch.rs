@@ -193,10 +193,11 @@ impl SolidDraftApp {
     }
 
     /// Opens the form OK closed again, with the values it had and why they were refused.
-    /// The reason shows in the form's message area, not the status bar, and is no
-    /// diagnostic: the shape is unsupported, nothing went wrong.
+    /// The reason shows in the form's message area, and the status bar keeps its copy; it
+    /// is no diagnostic: the shape is unsupported, nothing went wrong.
     fn refuse(&mut self, Reopen { target, params, then_feature, left_sketch, opened }: Reopen, why: String) {
         self.open_editor(target, params);
+        self.state.note_shown_in_form(why.as_str(), NoteKind::Refused);
         if let Some(editor) = self.state.editor.as_mut() {
             (editor.opened, editor.opening) = (opened, false);
             editor.then_feature = then_feature;

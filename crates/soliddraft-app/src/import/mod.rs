@@ -1017,7 +1017,7 @@ fn show_result(state: &mut AppState, preview: Preview, committed: Result<Feature
             } else {
                 format!("Imported {} body", format.label())
             },
-            NoteKind::Info,
+            NoteKind::Answer,
         ),
         Err(CommitError::Review(error)) => {
             // The file can be reviewed again, so the dialog stays.

@@ -5,7 +5,7 @@
 
 use crate::state::AppState;
 use crate::theme;
-use egui::{Align2, vec2};
+use egui::Align2;
 use soliddraft_document::{ContentHash, DocumentId};
 
 /// How many files are remembered as told about, the newest.
@@ -103,14 +103,14 @@ pub(crate) fn offer(state: &mut AppState, key: &ContentHash, document: DocumentI
     state.file_notice = Some(FileNotice { document, file: file.to_owned(), lines });
 }
 
-/// The document on screen and where its view is.
-fn shown(state: &AppState) -> Option<(DocumentId, egui::Rect)> {
+/// The document on screen.
+fn shown(state: &AppState) -> Option<DocumentId> {
     if state.drawing.is_active() || state.start.is_some() {
         return None;
     }
     match state.assembly.session.as_ref().filter(|_| state.assembly.is_active()) {
-        Some(s) => Some((s.doc.id(), s.viewport.rect)),
-        None => Some((state.doc.model().id(), state.viewport.rect)),
+        Some(s) => Some(s.doc.id()),
+        None => Some(state.doc.model().id()),
     }
 }
 
@@ -137,12 +137,15 @@ fn look_for_missing(state: &mut AppState) {
 pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
     look_for_missing(state);
     let Some(notice) = &state.file_notice else { return };
-    let Some((_, view)) = shown(state).filter(|(id, _)| *id == notice.document) else { return };
-    let width = (view.width() - 40.0).clamp(200.0, 380.0);
+    if shown(state) != Some(notice.document) {
+        return;
+    }
+    let free = crate::windows::free_view(ctx, state);
+    let width = (free.width() - 20.0).clamp(200.0, 380.0);
     let area = egui::Area::new(egui::Id::new("file notice"))
         .order(egui::Order::Middle)
         .pivot(Align2::LEFT_TOP)
-        .fixed_pos(view.left_top() + vec2(12.0, 12.0));
+        .fixed_pos(free.left_top());
     let ok = area
         .show(ctx, |ui| {
             egui::Frame::popup(ui.style())

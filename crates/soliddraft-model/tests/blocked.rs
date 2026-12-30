@@ -122,6 +122,10 @@ fn a_blend_that_would_cross_a_hole_names_it_and_the_size_to_stay_under() {
     let why = refusal(&d, id);
     assert!(why.contains("radius limit 3 mm; runs into Hole1"), "{why}");
     d.execute(Command::DeleteFeature { id }).unwrap();
+    let smaller = blend(&d, front, builds_at(&why).expect("a setback that builds"));
+    let id = add(&mut d, FeatureKind::Chamfer(smaller));
+    assert_eq!(d.status(id), Some(&FeatureStatus::Ok), "the setback it names builds");
+    d.execute(Command::DeleteFeature { id }).unwrap();
     let fillet = blend(&d, front, 2.0);
     let id = add(&mut d, FeatureKind::Fillet(fillet));
     assert_eq!(d.status(id), Some(&FeatureStatus::Ok));

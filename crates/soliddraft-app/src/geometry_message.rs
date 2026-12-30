@@ -1,7 +1,7 @@
 //! Geometry refusals in the interface. Diagnostics retain the original reason.
 
 use soliddraft_kernel_api::cannot;
-use soliddraft_model::{builds_at, radius_limit};
+use soliddraft_model::builds_at;
 
 /// What the user reads for a kernel or backend `message`: plain words, never a code or an
 /// id, and never proof wording such as "certified" or "proved", which kernel text can carry.
@@ -251,8 +251,8 @@ fn translate(message: &str) -> String {
     }
     if let Some((message, _)) = message.split_once(soliddraft_model::BLENDS_MEET) {
         if message.contains("chamfer") {
-            return match radius_limit(message) {
-                Some(limit) => format!("These chamfers meet each other. Try setbacks under {limit} mm."),
+            return match builds_at(message) {
+                Some(size) => format!("These chamfers meet each other. Try setbacks of {size} mm."),
                 None => "These chamfers meet each other. Try smaller setbacks.".into(),
             };
         }
@@ -267,8 +267,8 @@ fn translate(message: &str) -> String {
     };
     if let Some(reaches) = reaches.filter(|faces| !faces.is_empty()) {
         if message.contains("chamfer") {
-            return match radius_limit(message) {
-                Some(limit) => format!("This chamfer runs into {reaches}. Try setbacks under {limit} mm."),
+            return match builds_at(message) {
+                Some(size) => format!("This chamfer runs into {reaches}. Try setbacks of {size} mm."),
                 None => format!("This chamfer runs into {reaches}. Try smaller setbacks."),
             };
         }
@@ -284,19 +284,8 @@ fn translate(message: &str) -> String {
         };
     }
     if has_code(message, "chamfer") {
-        fn limit(text: &str) -> Option<&str> {
-            let number = if let Some(rest) = text.strip_prefix("exactly ") {
-                rest.split_once(" mm")?.0
-            } else {
-                text.strip_prefix("in [")?.split_once(',')?.0
-            };
-            number.parse::<f64>().ok().filter(|n| n.is_finite() && *n > 0.0).map(|_| number)
-        }
-        if let Some((_, rest)) = message.rsplit_once("distances stay below ")
-            && let Some((a, b)) = rest.split_once(" and ")
-            && let (Some(a), Some(b)) = (limit(a), limit(b))
-        {
-            return format!("This chamfer is too wide at the corner. Try setbacks under {a} mm and {b} mm.");
+        if message.contains("distances stay below ") {
+            return "This chamfer is too wide at the corner. Try smaller setbacks.".into();
         }
         if message.contains("limit 0 mm") || message.contains("limit at 0 mm") {
             return "No chamfer at these proportions fits this corner. Change the ratio of the setbacks.".into();
@@ -753,8 +742,13 @@ mod tests {
 
     #[test]
     fn blends_of_picked_edges_that_meet_say_so_with_the_size() {
-        let refusal = format!("chamfer.unsupported-overflow: a; radius limit 6 mm{}", soliddraft_model::BLENDS_MEET);
-        assert_eq!(for_user(&refusal), "These chamfers meet each other. Try setbacks under 6 mm.");
+        let refusal = |built: &str| {
+            format!("chamfer.unsupported-overflow: a{built}; radius limit 6 mm{}", soliddraft_model::BLENDS_MEET)
+        };
+        let shown = for_user(&refusal("; builds at 5.99 mm"));
+        assert_eq!(shown, "These chamfers meet each other. Try setbacks of 5.99 mm.");
+        // A limit alone is no setback to suggest.
+        assert_eq!(for_user(&refusal("")), "These chamfers meet each other. Try smaller setbacks.");
         let refusal = format!("fillet.unsupported-overflow: a{}", soliddraft_model::BLENDS_MEET);
         assert_eq!(for_user(&refusal), "These fillets meet each other. Reduce the radius or round fewer edges.");
     }

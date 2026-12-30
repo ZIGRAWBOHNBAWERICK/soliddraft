@@ -23,36 +23,32 @@ const NO_ROOM: [&str; 2] = ["fillet.unsupported-overflow", "chamfer.unsupported-
 /// What the kernel and this model write before the size a refused blend has to stay under.
 const LIMIT: &str = "; radius limit ";
 
-/// What a refused fillet's message has before a smaller radius that was built on the same
-/// edges, ahead of the limit: "...; builds at 3.99 mm; radius limit 4 mm".
+/// What the message of a refused fillet or chamfer has before a smaller size that was built on
+/// the same edges, ahead of the limit: "...; builds at 3.99 mm; radius limit 4 mm".
 const BUILDS_AT: &str = "; builds at ";
 
 /// The sizes in `message` that follow `marker`.
-fn sizes<'a>(message: &'a str, marker: &'a str) -> impl Iterator<Item = (&'a str, f64)> {
+fn sizes(message: &str, marker: &str) -> impl Iterator<Item = f64> {
     message.split(marker).skip(1).filter_map(|rest| {
-        let (text, _) = rest.split_once(" mm")?;
-        text.parse().ok().filter(|size: &f64| size.is_finite() && *size > 0.0).map(|size| (text, size))
+        let (size, _) = rest.split_once(" mm")?;
+        size.parse().ok().filter(|size: &f64| size.is_finite() && *size > 0.0)
     })
 }
 
-/// The smallest size limit a refused fillet or chamfer states, as it is written there. A smaller
-/// fillet can still be refused for another reason: [`builds_at`] has the radius to suggest.
-pub fn radius_limit(message: &str) -> Option<&str> {
-    sizes(message, LIMIT).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(text, _)| text)
-}
-
-/// The smaller radius that was built on the edges of a refused fillet, if one was.
+/// The smaller size that was built on the edges of a refused fillet or chamfer, if one was: the
+/// radius or setback to suggest. One under the limit it states can still be refused for another
+/// reason.
 pub fn builds_at(message: &str) -> Option<f64> {
-    sizes(message, BUILDS_AT).next().map(|(_, radius)| radius)
+    sizes(message, BUILDS_AT).next()
 }
 
-/// The radii to try on edges whose fillet has to stay under `limit`: just short of the contact
+/// The sizes to try on edges whose blend has to stay under `limit`: just short of the contact
 /// that sets the limit, then well clear of it.
 fn smaller(limit: f64) -> impl Iterator<Item = f64> {
     let short = ((limit - 0.01) * 100.0).round() / 100.0;
     let half = (limit * 50.0).floor() / 100.0;
     let half = if half > 0.0 { half } else { limit / 2.0 };
-    [short, half].into_iter().filter(move |radius| *radius > 0.0 && *radius < limit)
+    [short, half].into_iter().filter(move |size| *size > 0.0 && *size < limit)
 }
 
 /// How many points of a boundary are tried before closing in on the nearest.
@@ -86,7 +82,7 @@ struct Reached {
 
 impl Document {
     /// Why the fillet or chamfer `b` of `edges` on `body` was refused with `message`: what it
-    /// runs into, and for a fillet a smaller radius that builds there, where one was found.
+    /// runs into, and a smaller size that builds there, where one was found.
     pub(crate) fn blend_refusal(
         &self,
         message: String,
@@ -97,22 +93,27 @@ impl Document {
         chamfer: bool,
     ) -> String {
         let mut message = self.with_what_blocks(message, body, edges, b, chamfer);
-        if chamfer {
+        // Two setbacks have no one number to stay under.
+        if chamfer && b.other_distance.is_some_and(|other| other != b.size) {
             return message;
         }
-        let limit = sizes(&message, LIMIT).map(|(_, size)| size).min_by(f64::total_cmp);
+        let limit = sizes(&message, LIMIT).min_by(f64::total_cmp);
         let Some(limit) = limit.filter(|limit| *limit < b.size) else { return message };
-        // The limit is where one contact ends. Below it the fillet can be refused for another
-        // reason, so a radius is named only once it was built.
+        // The limit is where one contact ends. Below it the blend can be refused for another
+        // reason, so a size is named only once it was built.
         let trial = OpTag::new(format!("{tag}.smaller"));
-        let built = smaller(limit).find(|&radius| {
-            let made = self.kernel().fillet_with_style(&trial, body, edges, radius, b.fillet_style);
+        let built = smaller(limit).find(|&size| {
+            let made = if chamfer {
+                self.kernel().chamfer_distances(&trial, body, edges, size, None)
+            } else {
+                self.kernel().fillet_with_style(&trial, body, edges, size, b.fillet_style)
+            };
             made.is_ok_and(|made| self.kernel().release(made.body).is_ok())
         });
-        if let Some(radius) = built
+        if let Some(size) = built
             && let Some(at) = message.find(LIMIT)
         {
-            message.insert_str(at, &format!("{BUILDS_AT}{radius} mm"));
+            message.insert_str(at, &format!("{BUILDS_AT}{size} mm"));
         }
         message
     }

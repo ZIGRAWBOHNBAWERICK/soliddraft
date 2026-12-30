@@ -351,8 +351,7 @@ pub fn bring_forward(state: &mut AppState, id: DocumentId) {
 /// The tab that has this assembly already, with changes of its own or as this file has it. A drawing
 /// asks for its assembly while the user may be opening or restoring that too.
 pub(crate) fn has_assembly(state: &AppState, doc: &soliddraft_assembly::AssemblyDocument) -> Option<DocumentId> {
-    let path = doc.path()?;
-    let same = |s: &&AssemblySession| s.doc.id() == doc.id() && s.doc.path() == Some(path);
+    let same = |s: &&AssemblySession| s.doc.id() == doc.id() && same_files(s.doc.path(), doc.path());
     let open = assemblies(state).find(same)?;
     (open.doc.is_unsaved() || open.doc.revision() == doc.revision()).then_some(open.instance)
 }
@@ -364,7 +363,7 @@ pub fn arrive(state: &mut AppState, doc: Document) {
     // An open sketch or editor ends first, however the part arrives.
     state.end_document_views();
     let same = |open: &Document| {
-        !open.dirty && open.path.is_some() && open.path == doc.path && open.model().id() == doc.model().id()
+        !open.dirty && open.model().id() == doc.model().id() && same_files(open.path.as_deref(), doc.path.as_deref())
     };
     let waits = state.tabs.parts().find(|part| same(&part.doc)).map(|part| part.doc.instance());
     if let Some(id) = waits.filter(|_| !same(&state.doc)) {
@@ -396,9 +395,8 @@ pub fn park(state: &mut AppState, doc: Document) {
 /// an unchanged tab takes that tab.
 pub(crate) fn arrive_assembly(state: &mut AppState, session: AssemblySession) {
     state.tabs.order = ordered(state);
-    let path = session.doc.path();
     let same = |s: &&AssemblySession| {
-        path.is_some() && s.doc.path() == path && s.doc.id() == session.doc.id() && !s.doc.is_dirty()
+        !s.doc.is_dirty() && s.doc.id() == session.doc.id() && same_files(s.doc.path(), session.doc.path())
     };
     let again = assemblies(state).find(same).map(|s| s.instance);
     if let Some(id) = again {
@@ -418,8 +416,9 @@ pub(crate) fn arrive_assembly(state: &mut AppState, session: AssemblySession) {
 /// Shows a drawing that was opened or made, as [`arrive_assembly`] does an assembly.
 pub(crate) fn arrive_drawing(state: &mut AppState, session: DrawingSession) {
     state.tabs.order = ordered(state);
-    let (own, path) = (session.doc.id, &session.doc.path);
-    let same = |s: &&DrawingSession| path.is_some() && s.doc.path == *path && s.doc.id == own && !s.doc.dirty;
+    let same = |s: &&DrawingSession| {
+        !s.doc.dirty && s.doc.id == session.doc.id && same_files(s.doc.path.as_deref(), session.doc.path.as_deref())
+    };
     let again = drawings(state).find(same).map(|s| s.instance);
     if let Some(id) = again {
         take_in_hand(state, id);
@@ -431,6 +430,12 @@ pub(crate) fn arrive_drawing(state: &mut AppState, session: DrawingSession) {
     take_along(state);
     state.tabs.order = ordered(state);
     tell(state);
+}
+
+/// Whether two documents are in one file, however its path is written. Those in no file are not.
+fn same_files(a: Option<&Path>, b: Option<&Path>) -> bool {
+    let real = |path: &Path| std::fs::canonicalize(path).ok();
+    a.zip(b).is_some_and(|(a, b)| a == b || real(a).is_some_and(|a| Some(a) == real(b)))
 }
 
 /// An open document as its file has it.
@@ -471,10 +476,7 @@ fn filed(state: &AppState) -> impl Iterator<Item = Filed<'_>> {
 /// Goes to the tab that holds the file at `path`, and says so. False when the file is to be read: no
 /// tab holds it, or the file was changed since an unchanged tab read it, which then takes it in.
 pub(crate) fn show_file(state: &mut AppState, path: &Path) -> bool {
-    let real = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_owned());
-    let wanted = real(path);
-    let is = |held: Option<&Path>| held.is_some_and(|held| held == path || real(held) == wanted);
-    let Some(tab) = filed(state).find(|tab| is(tab.path)) else { return false };
+    let Some(tab) = filed(state).find(|tab| same_files(tab.path, Some(path))) else { return false };
     let (id, changed, revision) = (tab.id, tab.changed, tab.revision);
     if !changed && soliddraft_document::identify_file(path).ok().map(|file| file.revision) != revision {
         show(state, id);
@@ -487,7 +489,7 @@ pub(crate) fn show_file(state: &mut AppState, path: &Path) -> bool {
 /// Refuses reading the file at `path` for a tool when a tab holds it with changes that are not saved.
 /// That tab comes to the front.
 pub(crate) fn give_way(state: &mut AppState, path: &Path) -> Result<(), String> {
-    let Some(id) = filed(state).find(|tab| tab.changed && tab.path == Some(path)).map(|tab| tab.id) else {
+    let Some(id) = filed(state).find(|tab| tab.changed && same_files(tab.path, Some(path))).map(|tab| tab.id) else {
         return Ok(());
     };
     show(state, id);
@@ -629,7 +631,7 @@ pub(crate) fn summary(state: &AppState) -> Value {
 /// Shows the open document the `show_document` tool names, by its tab or its file. Its title.
 pub(crate) fn show_named(state: &mut AppState, input: &Value) -> Result<String, String> {
     let name = input["name"].as_str().unwrap_or_default();
-    let by_file = filed(state).find(|tab| tab.path == Some(Path::new(name))).map(|tab| tab.id);
+    let by_file = filed(state).find(|tab| same_files(tab.path, Some(Path::new(name)))).map(|tab| tab.id);
     let tabs = list(state);
     let stem = |title: &str| title.rsplit_once('.').is_some_and(|(stem, _)| stem == name);
     let named: Vec<&Listed> =

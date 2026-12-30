@@ -149,6 +149,8 @@ pub(super) fn curve(source: &ParsedStep, entity: EntityId, dec: &mut Decider) ->
         Curve::Line(..) => CurveKind::Line,
         Curve::Circle(..) => CurveKind::Circle,
         Curve::Ellipse(..) => CurveKind::Ellipse,
+        // A spline that is straight is the line it lies on.
+        Curve::BSpline(..) if straight(source, entity, dec) => CurveKind::Line,
         Curve::BSpline(..) => CurveKind::Spline,
         Curve::Trimmed(basis, ..) | Curve::SurfaceCurve(basis, ..) => self::curve(source, basis, dec),
         _ => CurveKind::Other,

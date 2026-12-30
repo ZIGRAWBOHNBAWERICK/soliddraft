@@ -101,26 +101,9 @@ pub(crate) fn message_ground(tone: Tone) -> egui::Frame {
     egui::Frame::new().fill(tone.ground()).corner_radius(theme::RADIUS).inner_margin(8)
 }
 
-fn said_id() -> egui::Id {
-    egui::Id::new("messages said")
-}
-
-/// Whether another message box drawn in this frame already says `words`.
-pub(crate) fn was_said(ctx: &egui::Context, words: &str) -> bool {
-    let pass = ctx.cumulative_pass_nr();
-    let said = ctx.data(|data| data.get_temp::<Vec<(u64, String)>>(said_id()));
-    said.is_some_and(|said| said.iter().any(|(at, said)| *at == pass && said == words))
-}
-
 /// A message's mark and words, on a ground that is already drawn.
 pub(crate) fn message_words(ui: &mut Ui, tone: Tone, words: impl Into<String>) -> Response {
     let words: String = words.into();
-    let pass = ui.ctx().cumulative_pass_nr();
-    ui.ctx().data_mut(|data| {
-        let said = data.get_temp_mut_or_default::<Vec<(u64, String)>>(said_id());
-        said.retain(|(at, _)| *at == pass);
-        said.push((pass, words.clone()));
-    });
     let words = RichText::new(words).color(theme::ink());
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;

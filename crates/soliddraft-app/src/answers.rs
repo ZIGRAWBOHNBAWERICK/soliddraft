@@ -41,6 +41,8 @@ pub struct State {
     shown: Option<Answer>,
     /// Drawn since it came.
     drawn: bool,
+    /// Hosted by a panel this frame.
+    hosted: bool,
     /// Where each command's tile was drawn in this frame.
     tiles: HashMap<&'static str, Rect>,
     hosts: Vec<(Host, Rect)>,
@@ -123,6 +125,7 @@ pub(crate) fn begin(ctx: &Context, state: &mut AppState) {
     }
     answers.tiles.clear();
     answers.hosts.clear();
+    answers.hosted = false;
 }
 
 /// The box in a panel, above what the panel holds.
@@ -135,12 +138,12 @@ pub(crate) fn host(ui: &mut Ui, state: &mut AppState, host: Host) {
     let rect = ui.max_rect();
     state.answers.hosts.push((host, rect));
     let Some(answer) = state.answers.shown.clone().filter(|_| state.answers.belongs(host, rect)) else { return };
-    let words = words(&answer);
-    state.answers.drawn = true;
-    // The panel says it itself, in its own box.
-    if look::was_said(ui.ctx(), &words) {
+    if state.answers.hosted {
         return;
     }
+    let words = words(&answer);
+    state.answers.drawn = true;
+    state.answers.hosted = true;
     let width = ui.available_width();
     look::message_ground(answer.tone).show(ui, |ui| {
         ui.set_width(width - 16.0);
@@ -167,14 +170,11 @@ pub(crate) fn show(ctx: &Context, state: &mut AppState) {
     }
     let answers = &mut state.answers;
     let Some(answer) = answers.shown.clone() else { return };
-    if answers.hosts.iter().any(|(host, rect)| answers.belongs(*host, *rect)) {
+    if answers.hosted || answers.hosts.iter().any(|(host, rect)| answers.belongs(*host, *rect)) {
         return;
     }
     answers.drawn = true;
     let words = words(&answer);
-    if look::was_said(ctx, &words) {
-        return;
-    }
     let tone = answer.tone;
     let act = answers.act.clone().unwrap_or_default();
     let tile = act.command.and_then(|command| answers.tiles.get(command)).copied();

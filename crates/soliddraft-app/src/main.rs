@@ -38,9 +38,10 @@ fn main() -> eframe::Result {
     soliddraft_app::script::serve_when_asked();
     soliddraft_assistant::live::allow();
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // A benchmark or a screenshot drives the app for a test: it gets a temporary folder
+    // A benchmark or a screenshot drives the app for a test: it works in a temporary folder
     // unless SOLIDDRAFT_CONFIG_DIR names one.
-    if !args.iter().any(|a| a == "--bench" || a == "--screenshot") {
+    let driven = args.iter().any(|a| a == "--bench" || a == "--screenshot");
+    if !driven || std::env::var_os("SOLIDDRAFT_CONFIG_DIR").is_some() {
         soliddraft_document::user_folders::use_the_persons_folders();
     }
     soliddraft_app::ai::agents::keep_token();

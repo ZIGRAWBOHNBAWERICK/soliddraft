@@ -619,6 +619,7 @@ def look(source, soliddraft, python, seconds, megabytes, truth=None):
         environment = scratch / 'home'
         environment.mkdir()
         command = ['env', f'XDG_CONFIG_HOME={environment}', f'XDG_DATA_HOME={environment}',
+                   f'SOLIDDRAFT_CONFIG_DIR={environment}',
                    str(soliddraft), 'step-check', str(source), '--out', str(out)]
         stopped = limited(command, seconds, megabytes, log)
         stages = [json.loads(line) for line in log.read_text().splitlines() if line.endswith('}')]

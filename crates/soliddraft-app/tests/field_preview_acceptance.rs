@@ -302,9 +302,8 @@ fn a_preview_on_screen_does_not_make_an_export_the_kernel_refuses() {
             json!({"plane":"top","offset":-5,"shapes":[{"shape":"rectangle","center":[0,0,-5],"width":20,"height":20}]}),
         );
         tool(app, "extrude", json!({"sketch":"Sketch1","depth":20,"flip":false}));
-        // Level 1/2 in this box leaves a separate corner piece; at 2 mm the certified
-        // route cannot settle the boundary within the minimum detail.
-        tool(app, "gyroid", json!({"kind":"network","period":10,"level":0.5,"accuracy":2,"min_detail":2}));
+        // Level 0.9 in this box leaves a corner piece that nothing holds.
+        tool(app, "gyroid", json!({"kind":"network","period":10,"level":0.9,"accuracy":2,"min_detail":2}));
         app.run_steps(4);
         let (body, _) = shown(app);
         assert_eq!(app.state().state.doc.features.last().unwrap().status, FeatureStatus::Ok);
@@ -316,10 +315,10 @@ fn a_preview_on_screen_does_not_make_an_export_the_kernel_refuses() {
         settle(app);
         let dialog = app.state().state.print_check.as_ref().unwrap();
         let error = dialog.result.as_ref().unwrap().as_ref().unwrap_err();
-        assert!(error.contains("field.print-unresolved"), "{error}");
+        assert!(error.contains("field.print-disconnected"), "{error}");
         assert!(
             app.query_by_label(
-                "Export refused: The requested accuracy could not be reached within the calculation limits."
+                "Export refused: The print output has disconnected pieces. Edit the part before exporting."
             )
             .is_some()
         );

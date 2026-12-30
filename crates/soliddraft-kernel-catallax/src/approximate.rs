@@ -526,13 +526,15 @@ impl Approximate {
             let positions = mesh.positions;
             let triangles = mesh.triangles.into_iter().map(|t| (t.vertices, self.faces[&keys[&t.face]]));
             let mesh = Mesh { unproved: true, ..convert::triangles(&positions, triangles) };
-            return Ok(SampledMesh { mesh, stray_mm: Some(stray) });
+            return Ok(SampledMesh { mesh, stray_mm: Some(stray), open: None });
         }
         // The screen's own sample is where the refinement starts: a finer one is no
         // closer to the faces, and may not close.
         let screen = catallax_mesh::MeshOptions::default();
         let start = if options.chord_tolerance < screen.chord_tolerance { &screen } else { options };
         let sample = self.sample(start)?;
+        // Finer triangles leave a gap of the drawing where it is.
+        let open = if self.kind() == BodyKind::Solid { open_faces(&sample, &self.faces) } else { None };
         // The allowance is for exact work. This ends at its triangle limit, or on Cancel.
         let policy = RequestPolicy::Limited(crate::request::UNLIMITED_WORK);
         let fitted =
@@ -544,7 +546,7 @@ impl Approximate {
             Err(refusal) if refusal.code.contains("deadline") || refusal.code.contains("budget") => {
                 return Err(crate::query_error("tessellate", refusal));
             }
-            Err(_) => return Ok(SampledMesh { mesh: self.mesh(start)?, stray_mm: None }),
+            Err(_) => return Ok(SampledMesh { mesh: self.mesh(start)?, stray_mm: None, open }),
         };
         if fitted.positions.iter().flatten().any(|v| !(*v as f32).is_finite()) {
             return Err(KernelError::Unsupported("The display coordinates cannot be represented on screen".into()));
@@ -554,7 +556,7 @@ impl Approximate {
         let written = far * f64::from(f32::EPSILON);
         let triangles = fitted.triangles.iter().map(|(corners, key)| (*corners, self.faces[key]));
         let mesh = Mesh { unproved: true, ..convert::triangles(&fitted.positions, triangles) };
-        Ok(SampledMesh { mesh, stray_mm: fitted.stray.map(|stray| stray + written) })
+        Ok(SampledMesh { mesh, stray_mm: fitted.stray.map(|stray| stray + written), open })
     }
 
     pub(crate) fn edges(&self, options: &catallax_mesh::MeshOptions) -> KernelResult<Vec<EdgePolyline>> {
@@ -906,6 +908,14 @@ pub(crate) fn on_request_allowance<T>(
 /// Why a display leaves out a face whose boundary runs out and back along one trace.
 const WITHOUT_AREA: &str = "mesh.preview-face-without-area";
 
+/// The faces at which the drawing of a solid does not close, or `None` where it does. Catallax
+/// names the first [`SampledMesh::OPEN_NAMED`] of them by their keys, in words only.
+fn open_faces(sample: &Sample, faces: &BTreeMap<String, FaceId>) -> Option<Vec<FaceId>> {
+    let refusal = sample.closed().err()?;
+    let named = faces.iter().filter(|(key, _)| refusal.detail.contains(&format!("face {key:?} is ")));
+    Some(named.map(|(_, face)| *face).collect())
+}
+
 /// The refusal of a display sample that leaves out a face of the body.
 const INCOMPLETE: &str = "approximate.display-incomplete";
 
@@ -1087,6 +1097,27 @@ fn box_middle(points: impl Iterator<Item = Vec3>) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_drawing_with_a_hole_names_the_faces_around_it() {
+        let keys = ["a", "b", "c", "d"].map(String::from);
+        let faces: BTreeMap<_, _> = keys.iter().cloned().zip((1..).map(FaceId::from_raw)).collect();
+        let whole = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]];
+        let mut sample = Sample {
+            positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            triangles: whole
+                .iter()
+                .zip(&keys)
+                .map(|(v, k)| catallax_mesh::Triangle { vertices: *v, face: k.clone() })
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(open_faces(&sample, &faces), None);
+        sample.triangles.remove(1);
+        assert_eq!(open_faces(&sample, &faces), Some([1, 3, 4].map(FaceId::from_raw).to_vec()));
+        sample.triangles.clear();
+        assert_eq!(open_faces(&sample, &faces), Some(Vec::new()));
+    }
 
     /// A 10 x 8 x 6 mm block's numerical definition, the index of its top face and its
     /// recipe.

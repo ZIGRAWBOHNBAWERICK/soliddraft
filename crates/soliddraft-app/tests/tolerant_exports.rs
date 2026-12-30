@@ -378,10 +378,16 @@ fn a_solid_that_misses_faces_is_no_iges_import_and_gives_no_mesh() {
     let summary = part.ok("model_summary", json!({}));
     let missing = "Face 1 and Face 2 could not be drawn and are missing from the picture.";
     assert_eq!(summary["features"][0]["not_drawn"], missing, "{summary}");
+    let (kernel, body) = (part.state.doc.kernel(), part.state.doc.display_body().unwrap());
+    let sampled = kernel.sampled_mesh(body, &Default::default()).unwrap().unwrap();
+    assert!(sampled.open.is_some_and(|faces| !faces.is_empty()), "the drawing is open beside the missing faces");
     for (format, file) in [("stl", "out.stl"), ("obj", "out.obj"), ("3mf", "out.3mf"), ("3d_pdf", "out.pdf")] {
         let path = part.dir.join(file);
         let refusal = part.call(&format!("export_{format}"), json!({ "path": path })).unwrap_err();
-        assert!(refusal.contains("2 faces of this body could not be drawn"), "{format}: {refusal}");
+        assert!(
+            refusal.contains("Face 1 and ") && refusal.contains("Face 2 could not be drawn, so a mesh"),
+            "{format}: {refusal}"
+        );
         assert!(!path.exists(), "{format}");
     }
 }

@@ -968,6 +968,14 @@ pub struct SampledMesh {
     /// millimetres, at points of every triangle. No bound is proven. `None` where some
     /// face could not be measured.
     pub stray_mm: Option<f64>,
+    /// The faces at which the drawing of a solid does not close, or the first
+    /// [`Self::OPEN_NAMED`] of them. `None` where it closes, and for a body that is no solid.
+    pub open: Option<Vec<FaceId>>,
+}
+
+impl SampledMesh {
+    /// The most faces that [`Self::open`] names.
+    pub const OPEN_NAMED: usize = 8;
 }
 
 /// A triangle mesh of a body, with each triangle labelled by the face it came from.

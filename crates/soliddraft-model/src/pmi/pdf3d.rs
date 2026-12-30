@@ -170,11 +170,14 @@ impl Document {
         let body = self.built_body()?;
         let tolerance = self.settings.export;
         tolerance.check()?;
-        soliddraft_exchange::drawn_whole(self.kernel().as_ref(), body).map_err(|error| error.to_string())?;
+        soliddraft_exchange::drawn_whole(self.kernel().as_ref(), body).map_err(|error| self.export_refusal(&error))?;
         let sampled = self.kernel().sampled_mesh(body, &tolerance.params()).map_err(|error| error.to_string())?;
         let approximate = sampled.is_some();
         let (mesh, chord_height_mm) = match sampled {
-            Some(sampled) => (sampled.mesh, sampled.stray_mm),
+            Some(sampled) => {
+                soliddraft_exchange::closes(&sampled).map_err(|error| self.export_refusal(&error))?;
+                (sampled.mesh, sampled.stray_mm)
+            }
             None => (
                 self.kernel().tessellate(body, &tolerance.params()).map_err(|error| error.to_string())?,
                 Some(tolerance.chord_height),

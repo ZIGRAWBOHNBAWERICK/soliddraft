@@ -420,6 +420,11 @@ impl Document {
         }
     }
 
+    /// Why an export failed, with the faces it is about called by their names in the tree.
+    pub(crate) fn export_refusal(&self, error: &soliddraft_exchange::ExportError) -> String {
+        error.naming(|face| self.face_label(face).map(|label| label.text))
+    }
+
     /// Exports at an explicit mesh accuracy without changing the document settings.
     pub fn export_at(
         &self,
@@ -476,7 +481,7 @@ impl Document {
             self.export_step_with_pmi(body)?
         } else {
             soliddraft_exchange::export(self.kernel.as_ref(), body, &self.name, format, &tolerance)
-                .map_err(|e| e.to_string())?
+                .map_err(|e| self.export_refusal(&e))?
         };
         if out.proof.is_some() {
             out.proof = Some(self.proof_report());

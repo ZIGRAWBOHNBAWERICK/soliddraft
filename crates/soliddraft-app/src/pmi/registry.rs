@@ -281,13 +281,12 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         .app_only("It shows the Manufacturing information pane; the pmi tools change the same items without it"),
         CommandSpec::new(
             "manufacturing_package",
-            "Export manufacturing package",
+            "Export drawing and files",
             Icon::Cad("drawing"),
             "Write the STEP file with its manufacturing information, a drawing of it as PDF and DXF, and its \
              inspection plan as CSV and an AS9102 workbook",
         )
         .tile("Drawing and files")
-        .labels(&["Drawing and files"])
         .on(RibbonTab::Inspect, "Annotate", Rank::Sometimes)
         .shown(|s| !s.in_sketch())
         .run(|_| AppAction::ManufacturingPackage)

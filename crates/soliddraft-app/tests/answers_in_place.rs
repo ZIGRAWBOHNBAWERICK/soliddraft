@@ -196,7 +196,7 @@ fn export_commands_say_export_in_the_search_and_in_the_ribbon() {
         ("export_obj", "Export OBJ", "Export OBJ"),
         ("export_stand_in", "Export mass stand-in", "Export mass stand-in"),
         ("export_flat_dxf", "Export flat pattern as DXF", "Flat DXF"),
-        ("manufacturing_package", "Export manufacturing package", "Drawing and files"),
+        ("manufacturing_package", "Export drawing and files", "Drawing and files"),
         ("assembly_robot_export", "Export robot", "Robot export"),
         ("assembly_export_step", "Export STEP", "Export STEP"),
         ("assembly_export_glb", "Export for Blender", "Export for Blender"),
@@ -221,7 +221,11 @@ fn export_commands_say_export_in_the_search_and_in_the_ribbon() {
         assert_eq!(found[0].command.label, format!("Export drawing as {query}"));
     }
     let earlier = commands::search("Drawing and files", &history);
-    assert_eq!(earlier.first().map(|m| m.command.id), Some("manufacturing_package"));
+    assert_eq!(
+        earlier.first().map(|m| m.command.id),
+        Some("manufacturing_package"),
+        "the old search words still find it"
+    );
     for (width, height) in [(1440.0, 900.0), (960.0, 600.0)] {
         let size = format!("{}x{}", width as u32, height as u32);
         let case = ribbon::case(&format!("export-search-{size}"));

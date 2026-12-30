@@ -327,3 +327,153 @@ fn the_planned_cages_build_to_their_volumes_and_reopen() {
         assert!((reopened - volume(&doc)).abs() < 1e-6, "{name}");
     }
 }
+
+/// Runs one of the six planned parts' scripts, checks that the whole part is sound and can be
+/// written as STEP, and gives its volume.
+fn scripted(name: &str, source: &str) -> f64 {
+    script::use_engine(env!("CARGO_BIN_EXE_soliddraft-app"));
+    let mut doc = Document::new(name, kernel());
+    script::run(&mut doc, source, "").unwrap_or_else(|failure| panic!("{name}: {failure}"));
+    sound(&mut doc);
+    let body = doc.display_body().expect("a solid");
+    doc.kernel().export_step(body, &Default::default()).unwrap_or_else(|error| panic!("{name}: {error}"));
+    volume(&doc)
+}
+
+/// The planned volumes were worked out from the cages, apart from the rounds, which are
+/// OpenCASCADE's and are allowed 1 part in 100,000.
+fn close(found: f64, planned: f64) {
+    assert!((found / planned - 1.0).abs() < 1e-5, "{found} and not {planned}");
+}
+
+#[test]
+fn the_planned_palm_stone_is_cut_and_rounded() {
+    close(scripted("palm stone", include_str!("scripts/form-palm-stone.ts")), 111_836.6);
+}
+
+#[test]
+fn the_planned_grip_is_cut_drilled_and_rounded() {
+    close(scripted("grip", include_str!("scripts/form-grip.ts")), 89_077.2);
+}
+
+#[test]
+fn the_planned_pod_is_cut_joined_and_rounded() {
+    close(scripted("pod", include_str!("scripts/form-pod.ts")), 247_108.7);
+}
+
+#[test]
+fn the_planned_joint_is_cut_drilled_and_rounded() {
+    close(scripted("joint", include_str!("scripts/form-joint.ts")), 139_727.8);
+}
+
+#[test]
+fn the_planned_mouse_shell_is_cut_and_hollowed_open_below() {
+    let material = scripted("mouse", include_str!("scripts/form-mouse.ts"));
+    assert!((material / 21_459.5 - 1.0).abs() < 5e-4, "{material}");
+}
+
+/// Hollowed and then rounded at its base: the 714,270.4 mm³ inside the rounded outside are the
+/// material and the 648.6 ml the bottle holds.
+#[test]
+fn the_planned_bottle_is_cut_hollowed_and_rounded() {
+    let held = 714_270.4 - scripted("bottle", include_str!("scripts/form-bottle.ts"));
+    assert!((held / 648_600.0 - 1.0).abs() < 5e-4, "{held}");
+}
+
+/// The box Freeform starts from, as far up as `height`: two faces each way, 60 across.
+fn start_cage(doc: &Document, height: i32) -> soliddraft_form::Cage {
+    use soliddraft_form::{Cage, Edit, Num, Selection};
+    let sixty = Num::from(60);
+    let cage = Cage::box_cage([sixty; 3], [2; 3]).unwrap();
+    let body = soliddraft_kernel_api::form_bounds(&doc.kernel().form_surface(&cage).unwrap());
+    let cage = cage.apply(&Edit::Resize { body, to: [Some(sixty); 3] }).unwrap();
+    let select = Selection { faces: cage.face_ids().to_vec(), ..Selection::default() };
+    cage.apply(&Edit::Move { select, by: [0, 0, height].map(Num::from) }).unwrap()
+}
+
+/// Lowered into a plate, the box the app starts from meets faces the engine cannot tell apart
+/// from its own, so it cannot be joined there. It is kept as a body of its own, whether it is
+/// new or was joined while it stood clear, unless a later step builds on the joined body.
+#[test]
+fn a_shape_that_cannot_be_joined_is_kept_as_a_body_of_its_own() {
+    let mut doc = Document::new("Plate", kernel());
+    let rectangle = json!({"shape":"rectangle","center":[0,0,0],"width":80,"height":50});
+    call(&mut doc, "sketch", json!({"plane":"top","shapes":[rectangle]}));
+    call(&mut doc, "extrude", json!({"sketch":"Sketch1","depth":10,"flip":false}));
+    call(&mut doc, "hole", json!({"face":"Boss-Extrude1 · End cap","points":[[0,0,10]],"diameter":12}));
+    let plate = 80.0 * 50.0 * 10.0 - std::f64::consts::PI * 36.0 * 10.0;
+    let volumes = |doc: &Document| -> Vec<f64> {
+        let of = |body| doc.kernel().mass_properties(body).unwrap().volume.without_mark();
+        doc.model().live_bodies().iter().map(|&(_, body)| of(body)).collect()
+    };
+    let alone = {
+        let mut alone = Document::new("Alone", kernel());
+        let cage = start_cage(&alone, 0);
+        call(&mut alone, "form", json!({"cage":cage}));
+        volume(&alone)
+    };
+    let apart = |doc: &Document| {
+        let found = volumes(doc);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!((found[0] - plate).abs() < 1e-3 && (found[1] - alone).abs() < 0.1, "{found:?}");
+    };
+
+    // New, where it cannot be joined.
+    let cage = start_cage(&doc, 0);
+    call(&mut doc, "form", json!({"cage":cage}));
+    assert!(doc.kept_apart());
+    apart(&doc);
+    call(&mut doc, "undo", json!({}));
+
+    // Joined while it stands clear, then lowered into the plate.
+    let cage = start_cage(&doc, 60);
+    let faces = cage.face_ids().to_vec();
+    call(&mut doc, "form", json!({"cage":cage}));
+    assert!(!doc.kept_apart() && volumes(&doc).len() == 1);
+    let lower = json!({"feature":"Form1","changes":[{"action":"move","faces":faces,"by":[0,0,-60]}]});
+    call(&mut doc, "edit_form", lower.clone());
+    assert!(doc.kept_apart());
+    apart(&doc);
+    call(&mut doc, "undo", json!({}));
+
+    // With a step on the joined body after it, moving the shape away would change what that
+    // step works on: the change is refused and the part stays as it was.
+    call(&mut doc, "hole", json!({"face":"Boss-Extrude1 · End cap","points":[[25,0,10]],"diameter":6}));
+    let joined = volumes(&doc);
+    let mut book = ProposalBook::default();
+    let refused = CommandTools { doc: &mut doc, book: &mut book, surface: Surface::Mcp, drawing: None }.call(
+        "edit_form",
+        lower,
+        &Caller::Mcp { client: "form test".into() },
+    );
+    assert!(refused.is_error && refused.content.contains("cannot be joined"), "{}", refused.content);
+    assert_eq!(volumes(&doc), joined);
+}
+
+/// A freeform part is written as STL, 3MF and OBJ like any other. The triangles of the STL
+/// enclose the body's volume, and 3MF takes only a closed mesh.
+#[test]
+fn a_freeform_part_is_written_as_meshes() {
+    use soliddraft_exchange::Format;
+    script::use_engine(env!("CARGO_BIN_EXE_soliddraft-app"));
+    let mut doc = Document::new("Meshes", kernel());
+    script::run(&mut doc, include_str!("scripts/form-palm-stone.ts"), "").unwrap_or_else(|failure| panic!("{failure}"));
+    let written = |format| doc.model().export_at(format, None).unwrap_or_else(|error| panic!("{error}")).bytes;
+    // A binary STL: 80 bytes of header, a count, then 50 bytes for each triangle, a normal
+    // and three corners in 32-bit numbers.
+    let stl = written(Format::Stl);
+    let number = |bytes: &[u8]| f64::from(f32::from_le_bytes(bytes.try_into().unwrap()));
+    let enclosed: f64 = stl[84..]
+        .as_chunks::<50>()
+        .0
+        .iter()
+        .map(|triangle| {
+            let corner = |k: usize| [0, 1, 2].map(|a| number(&triangle[12 + 12 * k + 4 * a..][..4]));
+            let [p, q, r] = [corner(0), corner(1), corner(2)];
+            let cross = [q[1] * r[2] - q[2] * r[1], q[2] * r[0] - q[0] * r[2], q[0] * r[1] - q[1] * r[0]];
+            (p[0] * cross[0] + p[1] * cross[1] + p[2] * cross[2]) / 6.0
+        })
+        .sum();
+    assert!((enclosed / volume(&doc) - 1.0).abs() < 1e-3, "{enclosed} and {}", volume(&doc));
+    assert!(!written(Format::ThreeMf).is_empty() && !written(Format::Obj).is_empty());
+}

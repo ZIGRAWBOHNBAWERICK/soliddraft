@@ -933,7 +933,7 @@ impl AssemblyDocument {
         for &body in &bodies {
             // A body that is not exact is compared by its mesh and how far that was found to stray.
             let exact = matches!(kernel.body_accuracy(body), Ok(BodyAccuracy::Exact));
-            let measured = if exact { None } else { kernel.measured_mesh(body, &params).map_err(refused)? };
+            let measured = if exact { None } else { kernel.sampled_mesh(body, &params).map_err(refused)? };
             let about = measured.is_some();
             let (own, chord) = match measured {
                 Some(sampled) => match sampled.stray_mm {

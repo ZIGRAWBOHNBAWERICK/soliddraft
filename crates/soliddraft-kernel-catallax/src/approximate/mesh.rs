@@ -1,4 +1,4 @@
-//! The mesh an imported body that is not exact is written with.
+//! The mesh a body that is not exact is written with.
 //!
 //! The display divides the faces up and may stray from them. Here a side of a triangle that
 //! leaves its face by more than the chord asked for is halved, and the new point carried onto

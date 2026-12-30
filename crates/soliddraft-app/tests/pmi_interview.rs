@@ -34,7 +34,7 @@ fn bare_import(dir: &std::path::Path) -> (AppState, AppState) {
     }
     let mut imported = state("Imported bracket");
     let preview = call(&mut imported, "preview_import", json!({"path": step}));
-    call(&mut imported, "import_step", json!({"path": step, "decline": [], "preview_token": preview["token"]}));
+    call(&mut imported, "import_step", json!({"path": step, "preview_token": preview["token"]}));
     assert_eq!(call(&mut imported, "pmi_list", json!({}))["items"], json!([]), "nothing came in with the file");
     (built, imported)
 }
@@ -405,7 +405,7 @@ fn two_compound_hole_checks_match_direct_values_and_survive_reopen() {
     let import = || {
         let mut imported = state("Bare plate");
         let preview = call(&mut imported, "preview_import", json!({"path": step}));
-        call(&mut imported, "import_step", json!({"path": step, "decline": [], "preview_token": preview["token"]}));
+        call(&mut imported, "import_step", json!({"path": step, "preview_token": preview["token"]}));
         imported
     };
     let mut accepted = import();
@@ -543,7 +543,7 @@ fn a_recess_depth_and_fillet_radius_do_not_answer_edge_intent() {
     call(&mut plate, "export_step", json!({"path": step}));
     let mut imported = state("Bare recess");
     let preview = call(&mut imported, "preview_import", json!({"path": step}));
-    call(&mut imported, "import_step", json!({"path": step, "decline": [], "preview_token": preview["token"]}));
+    call(&mut imported, "import_step", json!({"path": step, "preview_token": preview["token"]}));
     let questions = interview(&mut imported);
     let get = |name: &str| {
         let matching: Vec<_> = questions.iter().filter(|q| asks(q) == name).collect();

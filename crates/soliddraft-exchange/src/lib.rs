@@ -421,6 +421,18 @@ fn sum(mut all: StepReport, one: StepReport) -> StepReport {
     all
 }
 
+/// Refuses a mesh of a body with a face that could not be drawn: it would have a hole there.
+pub fn drawn_whole(kernel: &dyn Kernel, body: BodyId) -> Result<(), ExportError> {
+    let faces = match kernel.undrawn_faces(body)?.iter().filter(|face| !face.empty).count() {
+        0 => return Ok(()),
+        1 => "A face".to_owned(),
+        faces => format!("{faces} faces"),
+    };
+    Err(ExportError::Invalid(format!(
+        "{faces} of this body could not be drawn, so a mesh of it would have a hole. Export it as STEP."
+    )))
+}
+
 /// Exports `body` as `format`. `name` is written where the format supports it; meshes use
 /// `tolerance`, the document's export setting.
 pub fn export(
@@ -438,6 +450,7 @@ pub fn export(
         }
         Format::Stl | Format::ThreeMf | Format::Obj => {
             tolerance.check().map_err(ExportError::Invalid)?;
+            drawn_whole(kernel, body)?;
             let qualified = kernel.print_mesh(body, &tolerance.params())?;
             // An imported part that is not exact states what its own mesh was found to be, never
             // the chord that was asked for.

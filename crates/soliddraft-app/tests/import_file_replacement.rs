@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use soliddraft_app::{
     command_tools::{CommandTools, ProposalBook, Surface},
     document::{Command, Document, FeatureKind, FeatureStatus},
-    import::{Preview, Review, commit},
+    import::{Preview, commit},
 };
 use soliddraft_assistant::{Caller, ToolHost};
 use soliddraft_model::{FaceRef, Generator, sha256_hex};
@@ -101,7 +101,7 @@ fn all_built(doc: &Document) {
 fn imported() -> Document {
     let mut doc = Document::new("Two blocks", soliddraft_app::startup::kernel());
     let preview = Preview::from_bytes(&doc, "blocks.step", STEP.to_vec()).unwrap();
-    commit(&mut doc, &preview, &Review::default()).unwrap();
+    commit(&mut doc, &preview).unwrap();
     assert_eq!(sources(&doc).len(), 2);
     let second = doc.features[1].name.clone();
     let body = doc.model().live_bodies()[1].1;
@@ -139,7 +139,7 @@ fn a_renumbered_file_replaces_both_solids_and_moves_their_references_as_one_step
     let stale = Preview::from_bytes(&doc, "renumbered.step", new.clone()).unwrap().replacing(&doc, first).unwrap();
     doc.apply(Command::Rename { id: fillet, name: "Kept edit".into() }).unwrap();
     let depth = doc.undo_depth();
-    let error = commit(&mut doc, &stale, &Review::default()).unwrap_err();
+    let error = commit(&mut doc, &stale).unwrap_err();
     assert!(error.contains("changed during the preview"), "{error}");
     assert_eq!(sources(&doc), old_sources);
     assert_eq!(fillet_faces(&doc), old_faces);
@@ -148,7 +148,7 @@ fn a_renumbered_file_replaces_both_solids_and_moves_their_references_as_one_step
 
     // Matched again, both solids and the fillet's faces move to the new file together.
     let preview = Preview::from_bytes(&doc, "renumbered.step", new.clone()).unwrap().replacing(&doc, first).unwrap();
-    commit(&mut doc, &preview, &Review::default()).unwrap();
+    commit(&mut doc, &preview).unwrap();
     all_built(&doc);
     assert_eq!(doc.undo_depth(), depth + 1, "the replacement is one undo step");
     let new_sources = sources(&doc);
@@ -194,7 +194,7 @@ fn a_two_solid_file_with_changed_geometry_changes_nothing() {
     assert_ne!(changed, STEP);
     let outcome = Preview::from_bytes(&doc, "changed.step", changed)
         .and_then(|preview| preview.replacing(&doc, first))
-        .and_then(|preview| commit(&mut doc, &preview, &Review::default()));
+        .and_then(|preview| commit(&mut doc, &preview));
     let error = outcome.unwrap_err();
     assert!(error.contains("Nothing was changed"), "{error}");
     assert_eq!(doc.model().to_bytes().unwrap(), saved);
@@ -238,7 +238,7 @@ fn an_mcp_replacement_token_is_bound_to_the_part_it_was_reviewed_against() {
     // Another import of the same file after the review: the matched imports changed.
     let token = preview(&mut doc);
     let again = Preview::from_bytes(&doc, "blocks.step", STEP.to_vec()).unwrap();
-    commit(&mut doc, &again, &Review::default()).unwrap();
+    commit(&mut doc, &again).unwrap();
     assert_eq!(sources(&doc).len(), 4);
     let before = doc.model().to_bytes().unwrap();
     let error = replace(&mut doc, &token).unwrap_err();
@@ -263,34 +263,13 @@ fn a_suppressed_feature_keeps_its_state_through_a_replacement() {
     let faces = fillet_faces(&doc);
     let new = renumbered(STEP);
     let preview = Preview::from_bytes(&doc, "renumbered.step", new.clone()).unwrap().replacing(&doc, first).unwrap();
-    commit(&mut doc, &preview, &Review::default()).unwrap();
+    commit(&mut doc, &preview).unwrap();
     assert_eq!(doc.feature(fillet).unwrap().status, FeatureStatus::Inactive, "suppression is kept");
     let new_sha = sha256_hex(&new);
     assert!(sources(&doc).iter().all(|(sha, _)| *sha == new_sha));
     assert_eq!(fillet_faces(&doc), faces, "the suppressed fillet's references are kept");
     doc.apply(Command::Suppress { id: fillet, suppressed: false }).unwrap();
     all_built(&doc);
-}
-
-/// A whole-file replacement carries no repair answers yet, so imports whose file was
-/// answered are refused with nothing changed. The two-block file asks no question, so
-/// the test gives one import an answer in the tree it is matched from.
-#[test]
-fn imports_with_repair_answers_refuse_a_file_replacement_and_change_nothing() {
-    let mut doc = imported();
-    let first = doc.features[0].id;
-    let FeatureKind::ImportStep(import) = &mut doc.features[0].kind else { panic!("the first feature is an import") };
-    import.decisions.insert("repair:example:g0".into(), "decline".into());
-    let saved = doc.model().to_bytes().unwrap();
-    let (old_sources, old_faces, depth) = (sources(&doc), fillet_faces(&doc), doc.undo_depth());
-    let error = Preview::from_bytes(&doc, "renumbered.step", renumbered(STEP))
-        .and_then(|preview| preview.replacing(&doc, first))
-        .unwrap_err();
-    assert!(error.contains("repairs, which replacing") || error.contains("imported with repairs"), "{error}");
-    assert_eq!(doc.model().to_bytes().unwrap(), saved);
-    assert_eq!(sources(&doc), old_sources);
-    assert_eq!(fillet_faces(&doc), old_faces);
-    assert_eq!(doc.undo_depth(), depth);
 }
 
 const SEAM: &[u8] = include_bytes!("../../../ci/fixtures/import/block-seam-4um.step");
@@ -323,30 +302,22 @@ fn two_seamed_blocks() -> Vec<u8> {
     out.into_bytes()
 }
 
-/// A replacement cannot carry repair answers. The original small seams open tolerantly;
-/// the replacement's wider seams require review, and declining one must change nothing.
+/// A replacement whose faces do not meet as closely as the old file's opens as it is, like a new
+/// import, and keeps every reference it can.
 #[test]
-fn a_reviewed_new_file_with_repair_answers_refuses_and_changes_nothing() {
+fn a_new_file_with_wider_seams_replaces_the_old_one() {
     let file = two_seamed_blocks();
     let mut doc = Document::new("Seamed blocks", soliddraft_app::startup::kernel());
     let preview = Preview::from_bytes(&doc, "seams.step", file.clone()).unwrap();
-    commit(&mut doc, &preview, &Review::default()).unwrap();
+    commit(&mut doc, &preview).unwrap();
     assert_eq!(sources(&doc).len(), 2);
     all_built(&doc);
     let first = doc.features[0].id;
-    let saved = doc.model().to_bytes().unwrap();
-    let (old_sources, depth, revision) = (sources(&doc), doc.undo_depth(), doc.revision());
-    let reviewed = String::from_utf8(renumbered(&file)).unwrap().replace("10.004", "10.02");
-    let error = Preview::from_bytes(&doc, "renumbered.step", reviewed.into_bytes())
-        .unwrap()
-        .replacing(&doc, first)
-        .unwrap_err();
-    assert!(error.contains("repairs, which replacing"), "{error}");
-    assert!(!error.contains("import.invalid-decision") && !error.contains("import_0"), "{error}");
-    assert_eq!(doc.model().to_bytes().unwrap(), saved);
-    assert_eq!(sources(&doc), old_sources);
-    assert_eq!((doc.undo_depth(), doc.revision()), (depth, revision));
+    let wider = String::from_utf8(renumbered(&file)).unwrap().replace("10.004", "10.02").into_bytes();
+    let preview = Preview::from_bytes(&doc, "wider.step", wider.clone()).unwrap().replacing(&doc, first).unwrap();
+    commit(&mut doc, &preview).unwrap();
     all_built(&doc);
+    assert!(sources(&doc).iter().all(|(sha, _)| *sha == sha256_hex(&wider)));
 }
 
 /// A 40 x 30 mm block from z = 0 to `height`, centred on the origin, with an 8 mm hole
@@ -415,7 +386,7 @@ fn near(a: f64, b: f64) -> bool {
 fn holed_block() -> Document {
     let mut doc = Document::new("Holed block", soliddraft_app::startup::kernel());
     let preview = Preview::from_bytes(&doc, "block.step", block_step(20.0, Some([0.0, 0.0]))).unwrap();
-    commit(&mut doc, &preview, &Review::default()).unwrap();
+    commit(&mut doc, &preview).unwrap();
     assert_eq!(sources(&doc).len(), 1);
     let corner = edge_named(&doc, |m| near(m.x, 20.0) && near(m.y, 15.0));
     call(&mut doc, "fillet", json!({"edges":[corner],"radius":2})).unwrap();
@@ -444,7 +415,7 @@ fn replace(doc: &mut Document, bytes: Vec<u8>) -> Vec<String> {
     let import = doc.features[0].id;
     let preview = Preview::from_bytes(doc, "new.step", bytes).unwrap().replacing(doc, import).unwrap();
     let lost = preview.lost().iter().map(ToString::to_string).collect();
-    commit(doc, &preview, &Review::default()).unwrap();
+    commit(doc, &preview).unwrap();
     lost
 }
 
@@ -583,7 +554,7 @@ fn two_holes_that_move_past_each_other_keep_their_identities() {
     let new = [([1.0, 0.0], 2.0), ([-5.0, 0.0], 4.0)];
     let mut doc = Document::new("Two holes", soliddraft_app::startup::kernel());
     let preview = Preview::from_bytes(&doc, "holes.step", holes_step(20.0, &old)).unwrap();
-    commit(&mut doc, &preview, &Review::default()).unwrap();
+    commit(&mut doc, &preview).unwrap();
     let rim = edge_named(&doc, |m| near(m.z, 20.0) && near(((m.x + 10.0).powi(2) + m.y * m.y).sqrt(), 1.0));
     call(&mut doc, "chamfer", json!({"edges":[rim],"distance":0.5})).unwrap();
     all_built(&doc);
@@ -618,7 +589,7 @@ fn a_drawing_dimension_survives_a_file_replacement() {
 
     let mut doc = Document::new("Drawn block", soliddraft_app::startup::kernel());
     let preview = Preview::from_bytes(&doc, "block.step", block_step(20.0, Some([0.0, 0.0]))).unwrap();
-    commit(&mut doc, &preview, &Review::default()).unwrap();
+    commit(&mut doc, &preview).unwrap();
     let ctx = PartContext::new(&doc).unwrap();
     let part = ctx.part();
     let template = soliddraft_drawing::Template::by_id("iso-a3").unwrap();

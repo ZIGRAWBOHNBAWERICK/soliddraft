@@ -143,7 +143,6 @@ mod tests {
             area: 600.0,
             centroid: Vec3::new(5.0, 5.0, 5.0),
             inertia: Some([[0.0; 3]; 3]),
-            inertia_enclosure: None,
         }
     }
 

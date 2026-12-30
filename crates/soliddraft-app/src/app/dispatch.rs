@@ -1322,6 +1322,11 @@ impl SolidDraftApp {
                     }
                 }
             }
+            AppAction::MakeExact(feature) => {
+                if !self.state.in_sketch() && !self.state.doc.proof_pending() {
+                    crate::import::make_exact(ctx, &mut self.state, feature);
+                }
+            }
             AppAction::ImportScene(path) => {
                 let path = path.or_else(|| {
                     crate::platform::open_path(

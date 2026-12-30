@@ -48,6 +48,9 @@ impl Opened {
         self.bodies.iter().all(|index| match self.file.body(*index) {
             Some(BodyView::Certified { model, body }) => model.body(body).kind == catallax_topology::BodyKind::Surface,
             Some(BodyView::Numerical(body)) => body.kind() == catallax_topology::BodyKind::Surface,
+            Some(BodyView::Tolerant { import, body }) => {
+                import.bodies()[body].kind() == catallax_topology::BodyKind::Surface
+            }
             _ => false,
         })
     }
@@ -684,7 +687,6 @@ impl Approximate {
         let made = Approximate {
             geometry: Geometry::Opened(Opened { file, bodies, written, left_out: Vec::new() }),
             stated: Some(stated),
-            fitted: None,
             faces,
             edges,
             vertices,
@@ -695,7 +697,6 @@ impl Approximate {
             mass: OnceLock::new(),
             input: OnceLock::new(),
             file_mm,
-            facts: None,
             readings: OnceLock::new(),
             fit: OnceLock::new(),
         };
@@ -704,6 +705,73 @@ impl Approximate {
 }
 
 impl Approximate {
+    /// What moving a face made where the result holds within a stated tolerance: the file it was
+    /// written to. A face with a key that the body had before keeps its id and its names.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn moved(
+        stated: &catallax_import::direct::Stated,
+        modified: &[String],
+        previous: &BTreeMap<String, FaceId>,
+        previous_origins: &BTreeMap<FaceId, Vec<Origin>>,
+        tag: &OpTag,
+        seq: u64,
+        history: &mut Vec<HistoryRecord>,
+        next: &mut u64,
+    ) -> Self {
+        let file = Arc::clone(&stated.opened);
+        let outline = Outline::of(&file, &[0]);
+        let mut id = || {
+            *next += 1;
+            *next
+        };
+        let mut own: BTreeMap<String, FaceId> = BTreeMap::new();
+        let mut faces = BTreeMap::new();
+        for face in outline.faces {
+            let key = stated.keys.get(&face.key).unwrap_or(&face.key);
+            let known = own.get(key).or_else(|| previous.get(key)).copied();
+            let face_id = known.unwrap_or_else(|| FaceId::from_raw(id()));
+            own.insert(key.clone(), face_id);
+            faces.insert(face.key, face_id);
+        }
+        let edges: BTreeMap<_, _> = outline.edges.into_iter().map(|e| (e.key, EdgeId::from_raw(id()))).collect();
+        let vertices: BTreeMap<_, _> = outline.vertices.into_iter().map(|v| (v.0, VertexId::from_raw(id()))).collect();
+        let face_origins =
+            own.values().map(|face| (*face, previous_origins.get(face).cloned().unwrap_or_default())).collect();
+        let mut face_changes = changes(&own, std::iter::empty(), Some(previous));
+        face_changes.modified = modified.iter().filter_map(|key| own.get(key).copied()).collect();
+        let walls = face_changes.created.iter().map(|face| FaceOrigin { face: *face, role: FaceRole::Other }).collect();
+        history.push(HistoryRecord {
+            seq,
+            tag: tag.clone(),
+            op: OpKind::DirectFace,
+            faces: face_changes,
+            edges: changes(&edges, std::iter::empty(), None),
+            vertices: changes(&vertices, std::iter::empty(), None),
+            face_roles: walls,
+        });
+        Self {
+            geometry: Geometry::Opened(Opened {
+                file,
+                bodies: vec![0],
+                written: Some(Arc::new(stated.bytes.clone())),
+                left_out: Vec::new(),
+            }),
+            stated: Some(BodyAccuracy::Tolerant),
+            faces,
+            edges,
+            vertices,
+            face_origins,
+            samples: crate::MeshCache::new(),
+            topology: OnceLock::new(),
+            reading: OnceLock::new(),
+            mass: OnceLock::new(),
+            input: OnceLock::new(),
+            file_mm: None,
+            readings: OnceLock::new(),
+            fit: OnceLock::new(),
+        }
+    }
+
     /// Which piece of the body each of its faces is of.
     fn pieces(&self) -> BTreeMap<FaceId, usize> {
         let mut pieces = BTreeMap::new();

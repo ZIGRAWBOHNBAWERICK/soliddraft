@@ -64,13 +64,7 @@ impl Names {
 
 fn mass(state: &AppState) -> soliddraft_kernel_api::MassProperties {
     let doc = state.doc.model();
-    // Use the desktop mass worker's allowance, separate from construction and export.
-    let (result, work) =
-        soliddraft_kernel_catallax::with_request_allowance(soliddraft_app::measure::MASS_WORK_LIMIT, || {
-            doc.kernel().mass_properties(doc.body().unwrap())
-        });
-    assert!(!work.exhausted, "mass oracle exhausted the desktop allowance: {work:?}");
-    result.unwrap()
+    doc.kernel().mass_properties(doc.body().unwrap()).unwrap()
 }
 
 fn exports(state: &mut AppState, dir: &Path, label: &str, mesh_accuracy_mm: Option<f64>) {

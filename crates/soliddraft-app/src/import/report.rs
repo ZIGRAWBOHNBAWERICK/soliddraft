@@ -6,7 +6,7 @@
 //! open, it lists what that scene import left out.
 
 use crate::windows::Place;
-use soliddraft_kernel_api::{Approval, BodyKind, ImportFormat};
+use soliddraft_kernel_api::{BodyKind, ImportFormat};
 use soliddraft_model::import_record::ImportNote;
 use soliddraft_model::{AppearanceTarget, RepairReason};
 
@@ -16,7 +16,7 @@ use crate::state::{AppAction, AppState, NoteKind};
 /// What an imported file opened as, from best to worst.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tier {
-    /// Its geometry passed certification.
+    /// It is known exactly.
     Exact,
     /// It closed after stated repairs, each with its bound.
     Repaired,
@@ -26,9 +26,6 @@ pub enum Tier {
     Surface,
     /// It did not open.
     Refused,
-    /// One of several bodies of a file whose record lists repairs it does not attribute
-    /// to one body, and no face repair is attributed to this body.
-    FileRepaired,
     /// It is suppressed, rolled back or not built yet, so it has no reliable tier.
     NotEvaluated,
 }
@@ -41,7 +38,6 @@ impl Tier {
             Tier::Tolerant => "Tolerant solid",
             Tier::Surface => "Surface body",
             Tier::Refused => "Refused",
-            Tier::FileRepaired => "Solid, file repaired",
             Tier::NotEvaluated => "Not evaluated",
         }
     }
@@ -233,72 +229,21 @@ fn opened_as(doc: &Document, id: FeatureId) -> (Tier, String) {
     {
         return (Tier::Tolerant, crate::document::TOLERANT_WORDS.into());
     }
-    let Some(record) = doc.model().import_record(model_id(id)) else {
-        return (Tier::Exact, "Closed as it is.".into());
-    };
-    if record.tolerant.is_some() {
-        return (Tier::Exact, "Read as a solid by the default reader. Source admission evidence is recorded.".into());
-    }
+    let exact = (Tier::Exact, "Exact, as the file states it.".to_owned());
+    let Some(record) = doc.model().import_record(model_id(id)) else { return exact };
     // A file of several solids shares one record. A repaired face names its solid, so it
-    // belongs to that body; a gap change names only source entities, so it stays the
-    // file's and is never spread over every body the file gave.
+    // belongs to that body.
     let solid = match &feature.kind {
         FeatureKind::ImportStep(import) => import.source_solid.as_deref(),
         _ => None,
     };
     let own = |of: &str| solid.is_none_or(|solid| solid == of);
     let faces = record.face_tolerances.iter().filter(|f| own(&f.solid)).count();
-    let changes: Vec<String> = record.changes.iter().map(change_text).collect();
-    let file_repaired = record.changes.iter().any(|c| c.approval != Approval::Declined);
-    let mut why: Vec<String> = Vec::new();
-    if solid.is_none() {
-        why.extend(changes);
+    if faces == 0 {
+        return exact;
     }
-    if faces > 0 {
-        why.push(format!(
-            "{faces} {} repaired within a stated deviation from the source",
-            if faces == 1 { "face" } else { "faces" }
-        ));
-    }
-    let mut text = capitalised(&why.join("; "));
-    if !text.is_empty() {
-        text.push('.');
-    }
-    if solid.is_some() && !record.changes.is_empty() {
-        let file = record.changes.iter().map(change_text).collect::<Vec<_>>().join("; ");
-        if faces == 0 {
-            text.push_str("No face repairs are attributed to this body.");
-        }
-        text.push_str(&format!(" The file's record also lists repairs it does not attribute to one body: {file}."));
-    }
-    let own_repaired = faces > 0 || (solid.is_none() && file_repaired);
-    let tier = if own_repaired {
-        Tier::Repaired
-    } else if solid.is_some() && file_repaired {
-        Tier::FileRepaired
-    } else {
-        Tier::Exact
-    };
-    if text.is_empty() { (tier, "Closed as it is.".into()) } else { (tier, text.trim_start().to_owned()) }
-}
-
-/// A gap change in words.
-fn change_text(change: &soliddraft_kernel_api::RepairChange) -> String {
-    let kind = super::kind_name(&change.kind);
-    match change.approval {
-        Approval::Declined => format!("declined {kind}; the solid stays open"),
-        Approval::Automatic => format!("{kind} closed automatically within {} mm", change.tolerance_mm),
-        Approval::User => format!(
-            "{kind} closed within {} mm, approved by {}",
-            change.tolerance_mm,
-            change.approver.as_deref().unwrap_or("the reviewer")
-        ),
-    }
-}
-
-fn capitalised(text: &str) -> String {
-    let mut chars = text.chars();
-    chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect())
+    let faces = if faces == 1 { "1 face was".to_owned() } else { format!("{faces} faces were") };
+    (Tier::Repaired, format!("{faces} moved within a stated distance of the file to close the solid."))
 }
 
 /// The status bar's link asks for the report through this flag, read by [`window`].
@@ -391,11 +336,14 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                     ui.add(egui::Label::new(&row.why).wrap());
                     ui.horizontal(|ui| {
                         if let Some(feature) = row.feature {
+                            if super::exact_command(&state.doc, feature).is_ok() && ui.button("Make exact").clicked() {
+                                action = Some(AppAction::MakeExact(feature));
+                            }
                             if ui.button("Show in tree").clicked() {
-                                action = Some(Err(feature));
+                                action = Some(AppAction::Select(Some(Selection::Feature(feature))));
                             }
                             if !cfg!(target_arch = "wasm32") && ui.button("Replace file…").clicked() {
-                                action = Some(Ok(feature));
+                                action = Some(AppAction::ReplaceImport { feature, path: None });
                             }
                         }
                     });
@@ -404,10 +352,8 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
             });
         });
     });
-    match action {
-        Some(Err(feature)) => state.push(AppAction::Select(Some(Selection::Feature(feature)))),
-        Some(Ok(feature)) => state.push(AppAction::ReplaceImport { feature, path: None }),
-        None => {}
+    if let Some(action) = action {
+        state.push(action);
     }
     state.import_report = open;
 }

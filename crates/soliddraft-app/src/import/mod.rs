@@ -1,4 +1,4 @@
-//! Review immutable STEP or IGES source bytes before committing the imported feature.
+//! Importing the bodies of a file, replacing the file of an import, and making a body exact.
 
 pub mod report;
 
@@ -11,12 +11,11 @@ use crate::windows::Place;
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
-use soliddraft_assistant::tools::schema::{array, object, optional, string};
+use soliddraft_assistant::tools::schema::{optional, string};
 use soliddraft_kernel_api::{
-    Approval, Disposition, FaceRole, FileReplacement, FileReplacementRequest, ImportFormat, ImportOptions, KernelError,
-    Proposal, ProposalSet, RepairChange, RepairRecord, ReplacedImport,
+    FaceRole, FileReplacement, FileReplacementRequest, ImportFormat, KernelError, RepairRecord, ReplacedImport,
 };
 use soliddraft_model::{ImportStepFeature, InheritedName, sha256_hex};
 
@@ -25,23 +24,12 @@ use crate::state::{AppState, NoteKind};
 
 pub fn params() -> Vec<(&'static str, Value)> {
     let mut params = preview_params();
-    params.push((
-        "preview_token",
-        string("The token returned by preview_import for this source and its repair questions."),
-    ));
-    params.push(("decline", optional(array(string("Gap id to decline, such as g0."), "Repairs to leave open."))));
-    params.push((
-        "accept",
-        optional(array(
-            object(&[
-                ("id", string("Gap id to repair, such as g0.")),
-                ("tolerance_mm", string("The allowed movement in millimetres, a plain decimal of at least the gap.")),
-                ("approver", string("The person who approved this repair.")),
-            ]),
-            "Repairs that need approval and that the user approved.",
-        )),
-    ));
+    params.push(("preview_token", string("The token returned by preview_import for this source.")));
     params
+}
+
+pub fn exact_params() -> Vec<(&'static str, Value)> {
+    vec![("feature", string("The imported feature whose body to make exact."))]
 }
 
 pub fn preview_params() -> Vec<(&'static str, Value)> {
@@ -70,27 +58,6 @@ pub fn source_format(input: &Value) -> Result<ImportFormat, String> {
 pub fn source_path(input: &Value) -> Result<std::path::PathBuf, String> {
     let path = input["path"].as_str().filter(|p| !p.trim().is_empty()).ok_or("missing import source path")?;
     Ok(path.into())
-}
-
-/// One repair the reviewer approved.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Approved {
-    /// The gap, such as `g0`.
-    pub id: String,
-    /// The allowed movement in millimetres, as a plain decimal.
-    pub tolerance_mm: String,
-    /// Who approved it.
-    pub approver: String,
-}
-
-/// The reviewer's answers to the proposed repairs.
-#[derive(Clone, Debug, Default)]
-pub struct Review {
-    /// Gaps to leave open. A declined gap leaves its solid unbuilt.
-    pub decline: Vec<String>,
-    /// Asked repairs to apply.
-    pub accept: Vec<Approved>,
 }
 
 /// A changed file matched to every import of the file it replaces.
@@ -129,50 +96,15 @@ pub struct Preview {
     /// Why a changed single-solid file could not be matched to the old one, so its
     /// references will need repair.
     unmatched: Option<String>,
-    proposals: ProposalSet,
+    /// The solids and surface bodies the file holds.
+    bodies: usize,
     revision: u64,
     document: soliddraft_document::DocumentId,
-    /// The dialog's allowed movement of each asked repair, by gap id.
-    allowed: BTreeMap<String, String>,
-    /// The dialog's approver.
-    approver: String,
 }
 
 /// An import failure as the interface says it.
 fn plain(error: KernelError) -> String {
     crate::geometry_message::for_user(&error.to_string())
-}
-
-/// A gap in the file whose repair cannot be approved by hand.
-const NO_HAND_REPAIR: &str = "This gap cannot be closed here, so export the file again as one closed solid.";
-
-/// Repairs the kernel can certify after an explicit tolerance approval.
-fn approvable(proposal: &Proposal) -> bool {
-    proposal.kind == "seam_close"
-}
-
-fn gap_name(proposal: &Proposal) -> String {
-    let number = proposal.id.strip_prefix('g').and_then(|n| n.parse::<usize>().ok()).unwrap_or(0) + 1;
-    format!("Gap {number}")
-}
-
-fn kind_name(kind: &str) -> &'static str {
-    match kind {
-        "seam_close" => "seam",
-        "body_gap" => "gap between bodies",
-        _ => "opening",
-    }
-}
-
-/// True for a plain decimal that covers the measured gap. The kernel checks it exactly.
-fn covers_gap(allowed: &str, proposal: &Proposal) -> bool {
-    let reaches = |gap: f64| allowed.parse::<f64>().is_ok_and(|value| value >= gap);
-    plain_mm(allowed) && proposal.distance_max_mm.parse().is_ok_and(reaches)
-}
-
-/// A plain decimal number of millimetres, such as `0.03`, as an approval is saved.
-fn plain_mm(text: &str) -> bool {
-    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit() || b == b'.') && text.parse::<f64>().is_ok()
 }
 
 fn read_file(path: &Path) -> Result<(std::borrow::Cow<'_, str>, Vec<u8>), String> {
@@ -195,10 +127,11 @@ impl Preview {
     }
 
     pub fn from_source(doc: &Document, name: &str, source: Vec<u8>, format: ImportFormat) -> Result<Self, String> {
-        Self::propose(doc.kernel().as_ref(), doc.model().id(), doc.revision(), name, source, format)
+        Self::check(doc.kernel().as_ref(), doc.model().id(), doc.revision(), name, source, format)
     }
 
-    fn propose(
+    /// Reads the file, so one that cannot be read says so before anything changes.
+    fn check(
         kernel: &dyn soliddraft_kernel_api::Kernel,
         document: soliddraft_document::DocumentId,
         revision: u64,
@@ -208,28 +141,16 @@ impl Preview {
     ) -> Result<Self, String> {
         let mut feature = ImportStepFeature::new(name, source);
         feature.format = format;
-        let proposals =
-            kernel.propose_import_source(format, &feature.source, &ImportOptions::default()).map_err(plain)?;
-        if proposals.source_sha256 != feature.sha256 {
-            return Err("the repair preview does not match the source file".into());
-        }
-        let asked = proposals.proposals.iter().filter(|p| p.disposition == Disposition::Ask);
-        let allowed = asked.map(|p| (p.id.clone(), p.tolerance_mm.clone())).collect();
-        let approver = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
-        Ok(Self {
-            feature,
-            replacement: None,
-            file: None,
-            unmatched: None,
-            proposals,
-            revision,
-            document,
-            allowed,
-            approver,
-        })
+        let bodies = kernel.source_solids(format, &feature.source).map_err(plain)?.len().max(1);
+        Ok(Self { feature, replacement: None, file: None, unmatched: None, bodies, revision, document })
     }
 
-    /// Review a new source for an existing import, discarding the previous source's decisions.
+    /// The file's name.
+    fn name(&self) -> &str {
+        &self.feature.source_name
+    }
+
+    /// Review a new source for an existing import.
     pub fn replacing(mut self, doc: &Document, id: FeatureId) -> Result<Self, String> {
         let Some(FeatureKind::ImportStep(old)) = doc.feature(id).map(|f| &f.kind) else {
             return Err("Choose an imported feature to replace.".into());
@@ -266,24 +187,17 @@ impl Preview {
     }
 
     pub fn token(&self) -> String {
-        let reviewed = serde_json::to_vec(&(
-            "soliddraft-import-review/1",
-            &self.feature.source_name,
-            &self.feature.sha256,
-            &self.proposals,
-        ))
-        .expect("import previews serialize");
+        let reviewed =
+            serde_json::to_vec(&("soliddraft-import-review/2", &self.feature.source_name, &self.feature.sha256))
+                .expect("import previews serialize");
         if self.replacement.is_some() || self.feature.format != ImportFormat::Step {
             // A replacement is bound to the part it was reviewed against: its document and
             // revision, and for a whole file the imports it matched and how they matched. A
             // review rebuilt after any change gives another token.
             let target = self.replacement.map(|_| (&self.document, self.revision));
             let file = self.file.as_ref().map(|swap| {
-                let imports: Vec<_> = swap
-                    .imports
-                    .iter()
-                    .map(|(id, import)| (id, &import.sha256, &import.source_solid, &import.decisions))
-                    .collect();
+                let imports: Vec<_> =
+                    swap.imports.iter().map(|(id, import)| (id, &import.sha256, &import.source_solid)).collect();
                 (imports, &swap.replaced)
             });
             return sha256_hex(
@@ -303,7 +217,7 @@ impl Preview {
 
     pub fn summary(&self) -> Value {
         let mut summary = json!({"source_name": self.feature.source_name, "source_sha256": self.feature.sha256,
-               "proposals": self.proposals.proposals, "replacement": self.replacement, "token": self.token()});
+               "bodies": self.bodies, "replacement": self.replacement, "token": self.token()});
         if self.file.is_some() {
             summary["needs_repair"] = json!(self.lost());
         }
@@ -333,11 +247,6 @@ fn match_file(doc: &Document, old: &ImportStepFeature, new: &ImportStepFeature) 
             _ => None,
         })
         .collect();
-    // The transaction matches the files without repair answers, so imports whose old file
-    // needed them cannot be matched faithfully yet.
-    if imports.iter().any(|(_, import)| !import.decisions.is_empty()) {
-        return Err("This file was imported with repairs, which replacing the whole file would lose, so import the new file instead.".into());
-    }
     let solids: Vec<Option<String>> = imports.iter().map(|(_, import)| import.source_solid.clone()).collect();
     if old.format != new.format && solids.iter().any(Option::is_some) {
         return Err("This body selects a solid from the original file, which the new file has no list of.".into());
@@ -680,13 +589,8 @@ fn follow(
 
 /// Moves every import of the old file to the reviewed new file, its matched faces keeping
 /// their names, as one undo step. References listed as lost are left for repair.
-fn commit_file(doc: &mut Document, swap: &FileSwap, reviewed: &ImportStepFeature) -> Result<FeatureId, String> {
+fn commit_file(doc: &mut Document, swap: &FileSwap) -> Result<FeatureId, String> {
     let stale = || "the part changed during the preview; review the replacement again".to_owned();
-    if !reviewed.decisions.is_empty() {
-        return Err(
-            "The new file needs repairs, which replacing the whole file cannot make, so import it instead.".into()
-        );
-    }
     for (id, matched) in &swap.imports {
         match doc.feature(*id).map(|feature| &feature.kind) {
             Some(FeatureKind::ImportStep(now)) if now == matched => {}
@@ -700,7 +604,7 @@ fn commit_file(doc: &mut Document, swap: &FileSwap, reviewed: &ImportStepFeature
 /// Why an import was not committed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CommitError {
-    /// The review is incomplete or out of date. Answering it again can succeed.
+    /// The part changed since the review. Reviewing it again can succeed.
     Review(String),
     /// The file, or the body it makes, was refused. The import report keeps it.
     Refused(String),
@@ -722,24 +626,24 @@ impl From<CommitError> for String {
     }
 }
 
-pub fn commit(doc: &mut Document, preview: &Preview, review: &Review) -> Result<FeatureId, String> {
-    commit_reviewed(doc, preview, review).map_err(String::from)
+pub fn commit(doc: &mut Document, preview: &Preview) -> Result<FeatureId, String> {
+    commit_reviewed(doc, preview).map_err(String::from)
 }
 
-/// Commits a reviewed import, telling a review to answer again from a refused file.
-pub fn commit_reviewed(doc: &mut Document, preview: &Preview, review: &Review) -> Result<FeatureId, CommitError> {
-    let feature = answered(doc, preview, review).map_err(CommitError::Review)?;
-    admit(doc, preview, feature).map(|(id, _)| id).map_err(CommitError::Refused)
+/// Commits a reviewed import, telling a review to do again from a refused file.
+pub fn commit_reviewed(doc: &mut Document, preview: &Preview) -> Result<FeatureId, CommitError> {
+    current(doc, preview).map_err(CommitError::Review)?;
+    admit(doc, preview).map(|(id, _)| id).map_err(CommitError::Refused)
 }
 
 /// Commits an import from the dialog. A refused file becomes a row of the import report,
 /// and a file that imports clears its earlier refusal.
-pub fn commit_in(state: &mut AppState, preview: &Preview, review: &Review) -> Result<FeatureId, CommitError> {
+pub fn commit_in(state: &mut AppState, preview: &Preview) -> Result<FeatureId, CommitError> {
     let file = preview.feature.source_name.clone();
     let format = preview.feature.format;
-    let result = answered(&state.doc, preview, review)
+    let result = current(&state.doc, preview)
         .map_err(CommitError::Review)
-        .and_then(|feature| admit(&mut state.doc, preview, feature).map_err(CommitError::Refused));
+        .and_then(|()| admit(&mut state.doc, preview).map_err(CommitError::Refused));
     finish_in(state, file, format, result)
 }
 
@@ -762,74 +666,73 @@ fn finish_in(
     result.map(|(id, _)| id)
 }
 
-/// The source feature with the review's answers, or why the review must be answered again.
-fn answered(doc: &Document, preview: &Preview, review: &Review) -> Result<ImportStepFeature, String> {
+/// Whether the part is still the one the file was reviewed for.
+fn current(doc: &Document, preview: &Preview) -> Result<(), String> {
     if doc.revision() != preview.revision || doc.model().id() != preview.document || doc.proof_pending() {
         return Err("the part changed during the preview; review the import again".into());
     }
-    let find = |id: &String| {
-        let proposals = &preview.proposals.proposals;
-        proposals.iter().find(|p| &p.id == id).ok_or_else(|| format!("no repair named {id} in this file"))
-    };
-    let mut feature = preview.feature.clone();
-    for id in &review.decline {
-        feature = feature.declined(&find(id)?.question);
-    }
-    for approved in &review.accept {
-        let proposal = find(&approved.id)?;
-        let approver = approved.approver.trim();
-        if proposal.disposition != Disposition::Ask {
-            return Err(format!("{} is repaired automatically and takes no approval", approved.id));
-        }
-        if review.decline.contains(&approved.id) {
-            return Err(format!("{} is both accepted and declined", approved.id));
-        }
-        if !approvable(proposal) {
-            return Err(NO_HAND_REPAIR.into());
-        }
-        if approver.is_empty() {
-            return Err("an approved repair needs the name of who approved it".into());
-        }
-        if !plain_mm(approved.tolerance_mm.trim()) {
-            return Err("The allowed movement must be a number of millimetres, such as 0.03.".into());
-        }
-        feature = feature.accepted(&proposal.question, approved.tolerance_mm.trim(), approver);
-    }
-    let answered = |p: &Proposal| review.decline.contains(&p.id) || review.accept.iter().any(|a| a.id == p.id);
-    if preview.proposals.proposals.iter().any(|p| p.disposition == Disposition::Ask && !answered(p)) {
-        return Err("this repair needs an explicit tolerance approval before it can be imported".into());
-    }
-    Ok(feature)
+    Ok(())
 }
 
-/// Builds the answered import on a scratch copy of the part and commits it, or says why
-/// the file or its body was refused.
-fn admit(
-    doc: &mut Document,
-    preview: &Preview,
-    feature: ImportStepFeature,
-) -> Result<(FeatureId, Vec<String>), String> {
+/// Builds the import on a scratch copy of the part and commits it, or says why the file or its
+/// body was refused.
+fn admit(doc: &mut Document, preview: &Preview) -> Result<(FeatureId, Vec<String>), String> {
     if let Some(swap) = &preview.file {
-        // Answers cannot go through a match yet. A single-solid import takes the answered
-        // file as a plain replacement instead, its references left for repair.
-        let single = swap.imports.iter().all(|(_, import)| import.source_solid.is_none());
-        if feature.decisions.is_empty() || !single {
-            return commit_file(doc, swap, &feature).map(|id| (id, Vec::new()));
-        }
+        return commit_file(doc, swap).map(|id| (id, Vec::new()));
     }
-    let prepared = prepare(doc, preview, feature)?;
-    prepared.commit(doc)
+    prepare(doc, preview)?.commit(doc)
+}
+
+/// The edit that asks for the body of import `id` to be exact, or why it cannot be asked.
+pub(crate) fn exact_command(doc: &Document, id: FeatureId) -> Result<Command, String> {
+    let Some(FeatureKind::ImportStep(import)) = doc.feature(id).map(|f| &f.kind) else {
+        return Err("Choose an imported feature.".into());
+    };
+    if !doc.model().import_proof_left(crate::document::model_id(id)) {
+        return Err("This body is exact already, or its file does not hold it closely enough to make it exact.".into());
+    }
+    let kind = FeatureKind::ImportStep(ImportStepFeature { prove: true, ..import.clone() });
+    Ok(Command::EditFeature { id, kind })
+}
+
+/// Works out the body of import `id` exactly. The part changes only when that succeeds.
+pub(crate) fn make_exact(ctx: &egui::Context, state: &mut AppState, id: FeatureId) {
+    let command = match exact_command(&state.doc, id) {
+        Ok(command) => command,
+        Err(why) => return state.note(why, NoteKind::Error),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Command::EditFeature { kind: FeatureKind::ImportStep(feature), .. } = command {
+        let (revision, document) = (state.doc.revision(), state.doc.model().id());
+        let preview =
+            Preview { feature, replacement: Some(id), file: None, unmatched: None, bodies: 1, revision, document };
+        opening::start_exact(ctx, state, id, preview);
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = ctx;
+        let name = state.doc.feature(id).map(|f| f.name.clone()).unwrap_or_default();
+        let made = state.doc.apply_form(command).map(drop);
+        show_exact(state, &name, made);
+    }
+}
+
+fn show_exact(state: &mut AppState, name: &str, made: Result<(), String>) {
+    match made {
+        Ok(()) => state.note(format!("The body of {name} is exact"), NoteKind::Info),
+        Err(why) => state.note(why, NoteKind::Error),
+    }
 }
 
 struct Prepared {
     command: Command,
     model: soliddraft_model::Document,
     replacement: Option<FeatureId>,
-    declined_record: Option<RepairRecord>,
     refusals: Vec<String>,
 }
 
-fn prepare(doc: &Document, preview: &Preview, feature: ImportStepFeature) -> Result<Prepared, String> {
+fn prepare(doc: &Document, preview: &Preview) -> Result<Prepared, String> {
+    let feature = preview.feature.clone();
     let mut command = match preview.replacement {
         Some(id) => Command::EditFeature { id, kind: FeatureKind::ImportStep(feature) },
         None => {
@@ -838,7 +741,11 @@ fn prepare(doc: &Document, preview: &Preview, feature: ImportStepFeature) -> Res
             } else {
                 doc.kernel().source_solids(feature.format, &feature.source).map_err(plain)?
             };
-            if solids.len() > 1 {
+            // An imported body comes first in its own body of the part, so one more needs a new one.
+            let begun = doc.model().live_bodies().iter().any(|(key, _)| *key == doc.active_body);
+            if solids.len() < 2 && begun {
+                Command::ImportBodies(vec![feature])
+            } else if solids.len() > 1 {
                 Command::ImportBodies(
                     solids
                         .into_iter()
@@ -854,8 +761,8 @@ fn prepare(doc: &Document, preview: &Preview, feature: ImportStepFeature) -> Res
             }
         }
     };
-    // Keep independently admitted STEP bodies; replacements and explicit repair reviews
-    // still validate their entire transaction before changing the part.
+    // Keep the STEP bodies that open beside one that does not; a replacement is checked whole
+    // before the part changes.
     let mut trial = doc.scratch();
     let mut trial_result = trial.apply(command.clone());
     let mut refusals = Vec::new();
@@ -869,7 +776,6 @@ fn prepare(doc: &Document, preview: &Preview, feature: ImportStepFeature) -> Res
         use crate::document::FeatureStatus;
         let added = || trial.features.iter().filter(|f| doc.feature(f.id).is_none());
         let partial = preview.feature.format == ImportFormat::Step
-            && preview.feature.decisions.is_empty()
             && added().count() == imports.len()
             && added().all(|f| matches!(f.status, FeatureStatus::Ok | FeatureStatus::Error(_)))
             && added().any(|f| f.status == FeatureStatus::Ok);
@@ -905,43 +811,16 @@ fn prepare(doc: &Document, preview: &Preview, feature: ImportStepFeature) -> Res
             _ => "The replacement could not be built. Restore the full feature tree and review it again.".into(),
         });
     }
-    let record = trial.model().import_record(soliddraft_model::FeatureId(imported.id as u32));
-    let declined = trial_result.is_err()
-        && record.is_some_and(|r| {
-            !r.changes.is_empty()
-                && r.derivative.is_none()
-                && r.changes.iter().all(|c| c.approval == Approval::Declined)
-        });
-    if !declined {
-        trial_result?;
-    }
-    Ok(Prepared {
-        command,
-        declined_record: declined.then(|| record.cloned()).flatten(),
-        model: trial.into_model(),
-        replacement: preview.replacement,
-        refusals,
-    })
+    trial_result?;
+    Ok(Prepared { command, model: trial.into_model(), replacement: preview.replacement, refusals })
 }
 
 impl Prepared {
     fn commit(self, doc: &mut Document) -> Result<(FeatureId, Vec<String>), String> {
-        let Self { command, model, replacement, declined_record, refusals } = self;
+        let Self { command, model, replacement, refusals } = self;
         doc.reuse_builds_from(&model);
         let before: Vec<FeatureId> = doc.features.iter().map(|f| f.id).collect();
-        let id = match doc.apply(command) {
-            Ok(Some(id)) => Ok(id),
-            Err(error) => {
-                let imported = doc.features.last().ok_or("the import made no feature")?;
-                let record = doc.model().import_record(soliddraft_model::FeatureId(imported.id as u32));
-                if declined_record.is_some() && record == declined_record.as_ref() {
-                    Ok(imported.id)
-                } else {
-                    Err(error)
-                }
-            }
-            Ok(None) => replacement.ok_or_else(|| "the import made no feature".into()),
-        }?;
+        let id = doc.apply(command)?.or(replacement).ok_or("the import made no feature")?;
         // New imports bring the file's manufacturing information. Replacements keep the
         // part's own: its items follow the faces the replacement matched.
         if replacement.is_none() {
@@ -952,78 +831,17 @@ impl Prepared {
     }
 }
 
-/// The repair record as rows of the feature's properties: how each gap was answered and the
-/// limit it was held to, how far its vertices moved, and how far each repaired face lies from
-/// the source. Output error belongs to an export, and later features are not covered.
+/// The import's record as rows of the feature's properties: how far each face moved to close the
+/// solid lies from the source. Output error belongs to an export, and later features are not covered.
 pub fn record_rows(record: &RepairRecord) -> Vec<(String, String)> {
-    let mut rows = Vec::new();
-    if record.tolerant.is_some() {
-        rows.push((
-            "Admission".into(),
-            if record.derivative.is_some() {
-                "Solid. Source admission evidence is recorded.".into()
-            } else {
-                crate::document::TOLERANT_WORDS.into()
-            },
-        ));
-    }
-    for (index, change) in record.changes.iter().enumerate() {
-        let gap = format!("Gap {}", index + 1);
-        rows.push((gap.clone(), answer_text(change)));
-        if change.approval != Approval::Declined {
-            rows.push((format!("{gap} approved limit"), format!("{} mm", change.tolerance_mm)));
-            rows.push((format!("{gap} vertex movement"), format!("{} mm", change.max_movement_mm)));
-        }
-    }
-    for face in &record.face_tolerances {
-        rows.push((format!("Face {} from source", face.face), format!("up to {} mm", face.deviation_upper_mm)));
-    }
-    if !record.changes.is_empty() || !record.face_tolerances.is_empty() {
+    let row = |face: &soliddraft_kernel_api::FaceTolerance| {
+        (format!("Face {} from source", face.face), format!("up to {} mm", face.deviation_upper_mm))
+    };
+    let mut rows: Vec<_> = record.face_tolerances.iter().map(row).collect();
+    if !rows.is_empty() {
         rows.push(("Repair figures".into(), "Cover the import only. Each export reports its own error.".into()));
     }
     rows
-}
-
-fn answer_text(change: &RepairChange) -> String {
-    let kind = kind_name(&change.kind);
-    match change.approval {
-        Approval::Automatic => format!("Repaired {kind} automatically"),
-        Approval::User => {
-            format!("Repaired {kind}, approved by {}", change.approver.as_deref().unwrap_or("the reviewer"))
-        }
-        Approval::Declined => format!("Declined {kind}; the solid stays open"),
-    }
-}
-
-fn proposal_group(ui: &mut egui::Ui, proposal: &Proposal, allowed: &mut BTreeMap<String, String>) {
-    ui.label(format!("{}: {}", gap_name(proposal), kind_name(&proposal.kind)));
-    ui.label(if proposal.distance_min_mm == proposal.distance_max_mm {
-        format!("Measured {} mm", proposal.distance_max_mm)
-    } else {
-        format!("Measured {} to {} mm", proposal.distance_min_mm, proposal.distance_max_mm)
-    });
-    match (proposal.disposition, allowed.get_mut(&proposal.id)) {
-        (Disposition::Ask, Some(_)) if !approvable(proposal) => {
-            ui.label(NO_HAND_REPAIR);
-        }
-        (Disposition::Ask, Some(value)) => {
-            ui.horizontal(|ui| {
-                let label = ui.label("Allowed movement");
-                ui.add(crate::look::outlined(egui::TextEdit::singleline(value).desired_width(90.0)))
-                    .labelled_by(label.id);
-                ui.label("mm");
-            });
-            if !covers_gap(value.trim(), proposal) {
-                ui.label(format!("Enter at least {} mm", proposal.distance_max_mm));
-            }
-        }
-        _ => {
-            ui.label(format!("Repaired automatically, within {} mm", proposal.tolerance_mm));
-        }
-    }
-    let mut reason = proposal.reason.chars();
-    ui.label(reason.next().map_or(String::new(), |first| first.to_uppercase().chain(reason).collect()));
-    ui.label(format!("File entities {}", proposal.entities.join(", ")));
 }
 
 /// What the status bar says after a new import that did not open as an exact solid.
@@ -1038,10 +856,9 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
     if opening::window(ctx, state) {
         return;
     }
-    let Some(mut preview) = state.import_dialog.take() else { return };
+    let Some(preview) = state.import_dialog.take() else { return };
     let mut open = true;
-    let mut choice = None;
-    let mut cancelled = false;
+    let (mut accepted, mut cancelled) = (false, false);
     let format = preview.feature.format;
     let title = if preview.replacement.is_some() {
         "Replace imported file".to_owned()
@@ -1051,7 +868,10 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
     crate::look::dim_page(ctx);
     egui::Window::new(title).collapsible(false).in_middle(ctx).open(&mut open).show(ctx, |ui| {
         ui.label(&preview.feature.source_name);
-        ui.label("Review repairs before importing. The original file stays unchanged.");
+        if preview.replacement.is_none() {
+            let bodies = if preview.bodies == 1 { "1 body".to_owned() } else { format!("{} bodies", preview.bodies) };
+            ui.label(format!("Adds {bodies} to this part. The original file stays unchanged."));
+        }
         if format == ImportFormat::Mesh {
             ui.label("STL and OBJ coordinates are read in millimetres. The mesh must form one closed solid, up to 200,000 triangles.");
         }
@@ -1069,65 +889,29 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
             }
             ui.label("References to a changed file will need repair. You can undo the replacement.");
         }
-        let Preview { proposals, allowed, approver, .. } = &mut preview;
-        let asked = || proposals.proposals.iter().filter(|p| p.disposition == Disposition::Ask);
-        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-            for proposal in &proposals.proposals {
-                ui.group(|ui| proposal_group(ui, proposal, allowed));
-            }
-            if proposals.proposals.is_empty() {
-                ui.label("No repairs proposed.");
-            }
-        });
-        if asked().any(approvable) {
-            ui.horizontal(|ui| {
-                let label = ui.label("Approved by");
-                ui.text_edit_singleline(approver).labelled_by(label.id);
-            });
-        }
-        let ready =
-            asked().all(|p| approvable(p) && !approver.trim().is_empty() && covers_gap(allowed[&p.id].trim(), p));
         ui.horizontal(|ui| {
-            let accept = ui.add_enabled(ready, egui::Button::new("Accept"));
+            let accept = ui.button("Accept");
             #[cfg(target_arch = "wasm32")]
-            if ready {
-                crate::web::show_control("Accept import", accept.rect);
-            }
-            if accept.clicked() {
-                choice = Some(false);
-            }
-            if ui.add_enabled(!proposals.proposals.is_empty(), egui::Button::new("Decline")).clicked() {
-                choice = Some(true);
-            }
+            crate::web::show_control("Accept import", accept.rect);
+            accepted = accept.clicked();
             if ui.button("Cancel").clicked() {
                 cancelled = true;
             }
         });
     });
-    if let Some(decline) = choice {
-        take(ctx, state, preview, decline);
+    if accepted {
+        take(ctx, state, preview);
     } else if open && !cancelled {
         state.import_dialog = Some(preview);
     }
 }
 
-/// Imports the reviewed file, its repairs all accepted or all declined.
-fn take(ctx: &egui::Context, state: &mut AppState, preview: Preview, decline: bool) {
-    let review = if decline {
-        let proposals = &preview.proposals.proposals;
-        Review { decline: proposals.iter().map(|p| p.id.clone()).collect(), accept: Vec::new() }
-    } else {
-        let accept = preview.allowed.iter().map(|(id, tolerance_mm)| Approved {
-            id: id.clone(),
-            tolerance_mm: tolerance_mm.clone(),
-            approver: preview.approver.clone(),
-        });
-        Review { decline: Vec::new(), accept: accept.collect() }
-    };
+/// Imports the reviewed file.
+fn take(ctx: &egui::Context, state: &mut AppState, preview: Preview) {
     #[cfg(not(target_arch = "wasm32"))]
     if preview.feature.format == ImportFormat::Step && preview.replacement.is_none() {
-        match answered(&state.doc, &preview, &review) {
-            Ok(feature) => opening::start_admission(ctx, state, preview, feature, decline),
+        match current(&state.doc, &preview) {
+            Ok(()) => opening::start_admission(ctx, state, preview),
             Err(message) => {
                 state.note(message, NoteKind::Error);
                 state.import_dialog = Some(preview);
@@ -1136,17 +920,15 @@ fn take(ctx: &egui::Context, state: &mut AppState, preview: Preview, decline: bo
         return;
     }
     let _ = ctx;
-    let committed = commit_in(state, &preview, &review);
-    show_result(state, preview, decline, committed);
+    let committed = commit_in(state, &preview);
+    show_result(state, preview, committed);
 }
 
-/// Shows a file File > Open read: at once in an empty part, when it leaves nothing for the
-/// user to decide. A file that asks something, or that joins a part with work in it, is
-/// reviewed first, as File > Import does.
+/// Shows a file File > Open read: at once in an empty part. A file that joins a part with work in
+/// it is reviewed first, as File > Import does.
 pub(crate) fn show_or_review(ctx: &egui::Context, state: &mut AppState, preview: Preview, opened: bool) {
-    let asks = preview.proposals.proposals.iter().any(|p| p.disposition == Disposition::Ask);
-    if opened && !asks && state.doc.features.is_empty() {
-        take(ctx, state, preview, false);
+    if opened && state.doc.features.is_empty() {
+        take(ctx, state, preview);
     } else {
         state.import_dialog = Some(preview);
     }
@@ -1169,7 +951,7 @@ fn remarks(doc: &Document, id: FeatureId) -> crate::file_notice::Remarks {
     remarks
 }
 
-fn show_result(state: &mut AppState, preview: Preview, decline: bool, committed: Result<FeatureId, CommitError>) {
+fn show_result(state: &mut AppState, preview: Preview, committed: Result<FeatureId, CommitError>) {
     let format = preview.feature.format;
     if committed.is_ok() && preview.replacement.is_none() {
         // A new import is framed, however small it is.
@@ -1191,9 +973,7 @@ fn show_result(state: &mut AppState, preview: Preview, decline: bool, committed:
             state.note_import(note, NoteKind::Info)
         }
         Ok(_) => state.note(
-            if decline {
-                "Import saved with declined repairs; the solid stays open".into()
-            } else if !preview.lost().is_empty() {
+            if !preview.lost().is_empty() {
                 let count = preview.lost().len();
                 format!(
                     "Replaced imported file. {count} {} repair.",
@@ -1209,12 +989,12 @@ fn show_result(state: &mut AppState, preview: Preview, decline: bool, committed:
             NoteKind::Info,
         ),
         Err(CommitError::Review(error)) => {
-            // The review can be answered again, so the dialog stays.
+            // The file can be reviewed again, so the dialog stays.
             state.note(error, NoteKind::Error);
             state.import_dialog = Some(preview);
         }
         Err(CommitError::Refused(error)) => {
-            // Answering again cannot help: the dialog closes, and the refusal stays in
+            // Trying again cannot help: the dialog closes, and the refusal stays in
             // the import report, which the notice links to.
             state.note_import(format!("{} was refused: {error}", preview.feature.source_name), NoteKind::Error);
         }

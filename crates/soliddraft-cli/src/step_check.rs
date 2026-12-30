@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::document::{DisplayMesh, Document, PickEntry, Selection};
 use soliddraft_app::geometry_message::refusal;
-use soliddraft_app::import::{Preview, Review, commit_in};
+use soliddraft_app::import::{Preview, commit_in};
 use soliddraft_app::startup::kernel;
 use soliddraft_app::state::AppState;
 use soliddraft_assembly::StepImport;
@@ -109,7 +109,7 @@ fn check(log: &Log, file: &Path, out: &Path, hole: bool) -> Result<(), String> {
         None => {
             let preview = window.run(|| Preview::from_source(&state.doc, &name, source, ImportFormat::Step))?;
             log.say("proposed", json!({}));
-            window.run(|| commit_in(&mut state, &preview, &Review::default())).map_err(String::from)?;
+            window.run(|| commit_in(&mut state, &preview)).map_err(String::from)?;
             // What a file holds beside the bodies that opened, as the import report tells it.
             let problems: Vec<_> = state.import_refusals.iter().map(|refusal| refusal.reason.clone()).collect();
             let (solids, surfaces) = held(&state.doc);

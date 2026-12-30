@@ -9,7 +9,7 @@ use soliddraft_app::app_tools::AppTools;
 use soliddraft_app::document::Document;
 use soliddraft_app::state::AppState;
 use soliddraft_assistant::{Caller, ToolHost};
-use soliddraft_kernel_api::{BodyAccuracy, StepOptions, Vec3};
+use soliddraft_kernel_api::{BodyAccuracy, StepOptions, SurfaceKind, Vec3};
 
 /// A 20 x 16 x 6 mm block with a 6 mm bore down its middle, one corner written 0.003 mm high.
 const BLOCK: &str = include_str!("data/bored-block.step");
@@ -69,7 +69,7 @@ impl Part {
         std::fs::write(&path, source).unwrap();
         let preview = self.ok("preview_import", json!({ "path": path, "format": format }));
         let tool = format!("import_{format}");
-        self.ok(&tool, json!({ "path": path, "preview_token": preview["token"], "decline": [] }));
+        self.ok(&tool, json!({ "path": path, "preview_token": preview["token"] }));
     }
 
     fn opened(name: &str) -> Self {
@@ -127,13 +127,17 @@ impl Part {
         bytes
     }
 
-    /// The part's IGES, read back into a new part, holds `volume`. The reader takes a file
-    /// whose faces close, so not one with a corner written off them.
+    /// The part's IGES, read back into a new part, holds `volume`, and still does once that part
+    /// was saved and opened again.
     fn iges_holds(&mut self, volume: f64) {
         let bytes = self.iges();
         let mut read = Self::new(&format!("{}-read", self.dir.file_name().unwrap().to_str().unwrap()));
         read.import("iges", &bytes);
         assert!((read.volume() - volume).abs() < 2e-3, "IGES holds {} of {volume}", read.volume());
+        let path = read.dir.join("read.dwprt");
+        soliddraft_app::file::save(&mut read.state.doc, &path).unwrap();
+        read.state = AppState::new(soliddraft_app::file::open(&path, soliddraft_app::startup::kernel(), None).unwrap());
+        assert!((read.volume() - volume).abs() < 2e-3, "reopened, IGES holds {} of {volume}", read.volume());
     }
 
     /// The STL and the 3D PDF hold closed meshes of `volume`, within their chords.
@@ -188,13 +192,16 @@ fn u3d(pdf: &[u8]) -> Triangles {
     (0..faces).map(|face| [1, 3, 5].map(|field| point(word(first + 28 * face + 4 * field) as usize))).collect()
 }
 
-/// Whether every side of a triangle is run once each way.
+/// Whether every side of a triangle is run once each way. One shorter than the rounding is a point.
 fn closed(mesh: &[[Vec3; 3]]) -> bool {
     let at = |p: Vec3| [p.x, p.y, p.z].map(|v| (v * 1e4).round() as i64);
     let mut sides = std::collections::BTreeMap::new();
     for [a, b, c] in mesh {
         for (from, to) in [(a, b), (b, c), (c, a)] {
             let (from, to) = (at(*from), at(*to));
+            if from == to {
+                continue;
+            }
             *sides.entry((from.min(to), from.max(to))).or_insert(0) += if from < to { 1 } else { -1 };
         }
     }
@@ -213,18 +220,13 @@ fn a_hollow_opened_part_goes_into_iges_stl_and_3d_pdf() {
         part.tolerant();
         assert!((part.volume() - volume).abs() < 2e-3, "{name}: {} of {volume}", part.volume());
         part.meshes_hold(volume);
-        // The reader of IGES does not take a solid with a hollow inside it.
-        if open {
-            part.iges_holds(volume);
-        } else {
-            part.iges();
-        }
+        part.iges_holds(volume);
         let mut opened = Part::new(&format!("{name}-file"));
         opened.import("step", off_corner(&part.step(), [10.0, 8.0, 0.0], 0.003).as_bytes());
         opened.tolerant();
         assert!((opened.volume() - volume).abs() < 2e-3, "{name} opened: {} of {volume}", opened.volume());
         opened.meshes_hold(volume);
-        opened.iges();
+        opened.iges_holds(volume);
     }
 }
 
@@ -315,5 +317,71 @@ fn the_feature_finder_reads_a_hollow_opened_part() {
         opened.import("step", off_corner(&walls.step(), [10.0, 8.0, 0.0], 0.02).as_bytes());
         opened.tolerant();
         assert_eq!(found(&mut opened), expected, "opened hollow, open: {open}");
+    }
+}
+
+/// A lofted vase with corners 0.003 mm off its faces, hollowed to a wall of 0.8 mm with its
+/// curved side open, by the command and by a script. Only the two end plates can be left. It is
+/// refused and the part stays as it was, or the plates come out whole, also in the files.
+#[test]
+fn a_loose_lofted_part_is_hollowed_whole_or_not_at_all() {
+    const PLATES: f64 = 832.0;
+    soliddraft_app::script::use_engine(env!("CARGO_BIN_EXE_soliddraft-app"));
+    let mut refusal: Option<String> = None;
+    for way in ["command", "script"] {
+        let mut part = Part::new(&format!("loft-{way}"));
+        part.import("step", include_bytes!("data/loose-loft.step"));
+        let doc = &part.state.doc;
+        let faces = doc.kernel().topology(doc.display_body().unwrap()).unwrap().faces;
+        let side: Vec<_> = faces.iter().filter(|face| face.surface != SurfaceKind::Plane).collect();
+        assert_eq!((faces.len(), side.len()), (3, 1));
+        let side = doc.any_face_ref(side[0].id).unwrap().label;
+        let before = doc.model().part_json();
+        let hollow = json!({ "open_faces": [side], "thickness": 0.8 });
+        let made = if way == "command" {
+            part.call("shell", hollow).map(drop)
+        } else {
+            let source = format!("part.shell({hollow});");
+            soliddraft_app::script::run(&mut part.state.doc, &source, "").map(drop).map_err(|why| why.to_string())
+        };
+        if let Err(why) = made {
+            // Both name the line first. A script that does not run at all is no refusal of the part.
+            let why = why.split_once(": ").expect("the line and the reason").1.to_owned();
+            assert_eq!(*refusal.get_or_insert_with(|| why.clone()), why, "{way}");
+            assert_eq!(part.state.doc.model().part_json(), before, "{way}: a refusal changes nothing");
+            continue;
+        }
+        assert_eq!(refusal, None, "{way}: made, though the command was refused");
+        assert!((part.volume() - PLATES).abs() < 1.0, "{way}: {} of {PLATES}", part.volume());
+        part.meshes_hold(PLATES);
+        let (step, _) = part.export("step");
+        let mut read = Part::new(&format!("loft-{way}-read"));
+        read.import("step", &step);
+        assert!((read.volume() - PLATES).abs() < 1.0, "{way}: STEP holds {} of {PLATES}", read.volume());
+    }
+}
+
+/// A cylinder with a spline side, one rim of which its file writes as a sliver of the circle, so
+/// two of its faces have no boundary. An IGES file like that is refused. The same solid as STEP
+/// opens, says which faces it misses, and gives no mesh, which would have holes.
+#[test]
+fn a_solid_that_misses_faces_is_no_iges_import_and_gives_no_mesh() {
+    let mut part = Part::new("sliver");
+    let path = part.dir.join("in.iges");
+    std::fs::write(&path, include_bytes!("data/sliver-rim.iges")).unwrap();
+    let preview = part.ok("preview_import", json!({ "path": path, "format": "iges" }));
+    let refusal = part.call("import_iges", json!({ "path": path, "preview_token": preview["token"] })).unwrap_err();
+    assert!(refusal.contains("This IGES file holds a kind of surface or curve that cannot be read"), "{refusal}");
+    assert!(part.state.doc.features.is_empty());
+
+    part.import("step", include_bytes!("data/sliver-rim.step"));
+    let summary = part.ok("model_summary", json!({}));
+    let missing = "Face 1 and Face 2 could not be drawn and are missing from the picture.";
+    assert_eq!(summary["features"][0]["not_drawn"], missing, "{summary}");
+    for (format, file) in [("stl", "out.stl"), ("obj", "out.obj"), ("3mf", "out.3mf"), ("3d_pdf", "out.pdf")] {
+        let path = part.dir.join(file);
+        let refusal = part.call(&format!("export_{format}"), json!({ "path": path })).unwrap_err();
+        assert!(refusal.contains("2 faces of this body could not be drawn"), "{format}: {refusal}");
+        assert!(!path.exists(), "{format}");
     }
 }

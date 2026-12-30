@@ -213,16 +213,7 @@ impl<'a> Evidence<'a> {
         let root = self.directory.as_ref().ok_or("scenario measurement requires --bundle")?;
         let dir = root.join(format!("{:04}", self.sequence));
         let doc = &self.host.state.doc;
-        let (mass, work) =
-            soliddraft_kernel_catallax::with_request_allowance(soliddraft_app::measure::MASS_WORK_LIMIT, || {
-                doc.display_body().map(|body| doc.kernel().mass_properties(body)).transpose()
-            });
-        if work.exhausted {
-            return Err(
-                format!("mass_properties: numbers.operation-budget: {} work units exhausted", work.limit).into()
-            );
-        }
-        let mass = mass?;
+        let mass = doc.display_body().map(|body| doc.kernel().mass_properties(body)).transpose()?;
         let mut result = json!({
             "backend":doc.kernel().backend(), "live_document":true,
             "request":self.sequence, "revision":doc.revision(),

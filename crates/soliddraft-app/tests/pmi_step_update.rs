@@ -62,7 +62,7 @@ fn refused(state: &mut AppState, tool: &str, arguments: Value) -> String {
 
 fn import(state: &mut AppState, path: &Path) -> Value {
     let preview = call(state, "preview_import", json!({"path": path}));
-    call(state, "import_step", json!({"path": path, "decline": [], "preview_token": preview["token"]}))
+    call(state, "import_step", json!({"path": path, "preview_token": preview["token"]}))
 }
 
 fn lines(file: &str) -> BTreeSet<&str> {

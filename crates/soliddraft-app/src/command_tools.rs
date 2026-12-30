@@ -4991,7 +4991,7 @@ fn params_json(doc: &Document, kind: &FeatureKind) -> Value {
         FeatureKind::ImportStep(i) => {
             let mut value = json!({
             "type": match i.format { soliddraft_kernel_api::ImportFormat::Step => "import_step", soliddraft_kernel_api::ImportFormat::Iges => "import_iges", soliddraft_kernel_api::ImportFormat::Mesh => "import_mesh" }, "source_name": i.source_name, "sha256": i.sha256,
-            "bytes": i.source.len(), "decisions": i.decisions,
+            "bytes": i.source.len(), "made_exact": i.prove,
             });
             if let Some(entity) = &i.source_solid {
                 value["source_solid"] = entity.clone().into();
@@ -5165,8 +5165,8 @@ impl CommandTools<'_> {
         if let Some(accuracy) = doc.feature(id).and_then(|f| f.body).and_then(|body| crate::fit::json(doc, body)) {
             result["accuracy"] = accuracy;
         }
-        if let Some(enclosure) = mass.inertia_enclosure {
-            result["inertia_enclosure_mm5"] = json!(enclosure);
+        if let Some(inertia) = mass.inertia {
+            result["inertia_mm5"] = json!(inertia);
         }
         Ok(result)
     }
@@ -5349,21 +5349,23 @@ impl ToolHost for CommandTools<'_> {
                 let preview = if let Some(id) = replacement { preview.replacing(self.doc, id)? } else { preview };
                 if preview.token() != expected {
                     return Err(
-                        "the source or repair questions changed since review; run preview_import again".into()
+                        "the source or the part changed since review; run preview_import again".into()
                     );
                 }
-                let decline = serde_json::from_value(input.get("decline").cloned().unwrap_or(json!([])))
-                    .map_err(|e| format!("bad decline list: {e}"))?;
-                let accept = serde_json::from_value(input.get("accept").cloned().unwrap_or(json!([])))
-                    .map_err(|e| format!("bad accept list: {e}"))?;
                 self.doc.pmi_import = None;
-                crate::import::commit(self.doc, &preview, &crate::import::Review { decline, accept })?;
+                crate::import::commit(self.doc, &preview)?;
                 let mut summary = self.summary();
                 if let Some(report) = &self.doc.pmi_import {
                     summary["manufacturing_information"] =
                         json!({ "summary": crate::pmi::import_summary(report), "report": crate::brief::pmi_report(report) });
                 }
                 Ok(summary)
+            })(),
+            "make_exact" if mcp => (|| {
+                let id = feature_by_name(self.doc, input["feature"].as_str().unwrap_or_default())?;
+                let command = crate::import::exact_command(self.doc, id)?;
+                self.doc.apply_form(command)?;
+                Ok(self.summary())
             })(),
             "model_summary" => Ok(self.summary()),
             "feature" => {

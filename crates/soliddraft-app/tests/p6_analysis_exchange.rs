@@ -87,15 +87,11 @@ fn fitted_ring(state: &mut AppState) {
 
 fn inertia(state: &mut AppState) {
     let name = state.doc.features.last().unwrap().name.clone();
-    let (measured, work) =
-        soliddraft_kernel_catallax::with_request_allowance(soliddraft_app::measure::MASS_WORK_LIMIT, || {
-            tool(state, "mass_properties", json!({"name":name}))
-        });
-    assert!(!work.exhausted);
-    let tensor: [[[f64; 2]; 3]; 3] = serde_json::from_value(measured["inertia_enclosure_mm5"].clone()).unwrap();
+    let measured = tool(state, "mass_properties", json!({"name":name}));
+    let tensor: [[f64; 3]; 3] = serde_json::from_value(measured["inertia_mm5"].clone()).unwrap();
     for (i, row) in tensor.iter().enumerate() {
-        assert!(row[i][0] > 0.0, "{name}: {tensor:?}");
-        assert!(row.iter().all(|[lo, hi]| lo.is_finite() && hi.is_finite() && lo <= hi));
+        assert!(row[i] > 0.0, "{name}: {tensor:?}");
+        assert!(row.iter().all(|moment| moment.is_finite()));
     }
 }
 

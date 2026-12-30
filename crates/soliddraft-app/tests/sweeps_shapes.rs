@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
 use soliddraft_app::document::{Command, Document, EndKind, ExtrudeParams, FeatureKind, FeatureStatus};
 use soliddraft_app::geometry_message::for_user;
-use soliddraft_app::import::{Preview, Review, commit};
+use soliddraft_app::import::{Preview, commit};
 use soliddraft_assistant::{Caller, ToolHost, ToolOutput};
 use soliddraft_kernel_api::{BodyAccuracy, BodyKind, FaceId, ShapeEdit, SurfaceKind};
 
@@ -790,15 +790,9 @@ fn an_extrusion_stops_on_a_twisted_loft_side() {
         10.0 - 10.0 * u * v
     };
     let expected = integral(|y, z| 30.0 - hit(y, z), [-2.0, 2.0], [8.0, 12.0]);
-    // The post's end is a trimmed piece of the side, which has no proven measure. The post is
-    // exact, but its volume is an estimate and says how far it may be off.
-    let mass = doc.kernel().mass_properties(doc.model().live_bodies()[1].1).unwrap();
-    let stated = mass.estimate().and_then(|estimate| estimate.volume_error).expect("an estimate");
-    assert_eq!(
-        (mass.volume.without_mark(), doc.kernel().body_accuracy(doc.model().live_bodies()[1].1)),
-        (post, Ok(BodyAccuracy::Exact))
-    );
-    assert!((post - expected).abs() <= stated * expected && stated < 3e-3, "{post} != {expected} within {stated}");
+    // The post's end is a trimmed piece of the side, and is weighed as it is.
+    assert_eq!(doc.kernel().body_accuracy(doc.model().live_bodies()[1].1), Ok(BodyAccuracy::Exact));
+    assert!((post - expected).abs() <= 1e-5 * expected, "{post} != {expected}");
 }
 #[test]
 fn changing_the_retained_side_in_the_property_panel() {
@@ -888,7 +882,7 @@ fn spline_sheet_extensions_and_signed_offsets() {
 #9=B_SPLINE_SURFACE_WITH_KNOTS('',2,2,((#1,#36,#4),(#37,#38,#39),(#2,#40,#3)),.UNSPECIFIED.,.F.,.F.,.U.,(3,3),(3,3),(0.,1.),(0.,1.),.UNSPECIFIED.);");
     let mut doc = blank();
     let source = Preview::from_bytes(&doc, "surface.step", sheet.into_bytes()).unwrap();
-    commit(&mut doc, &source, &Review::default()).unwrap();
+    commit(&mut doc, &source).unwrap();
     refused(&mut doc, "extend_surface", json!({"along_v":false,"target":0.5}), "Choose a boundary");
     apply(&mut doc, "extend_surface", json!({"along_v":false,"target":1.25}));
     checked(&doc, BodyKind::Sheet);

@@ -8,7 +8,7 @@ use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_model::sketch::{ConstraintKind, EntityKind, P2, PointRef, Sketch, solve::solve};
 use soliddraft_model::{
     BLENDS_MEET, BlendFeature, Command, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FeatureId,
-    FeatureKind, FeatureStatus, HoleFeature, ProfileSource, SketchFeature, SketchPlane, plane_on_face,
+    FeatureKind, FeatureStatus, HoleFeature, ProfileSource, SketchFeature, SketchPlane, builds_at, plane_on_face,
 };
 
 fn add(d: &mut Document, kind: FeatureKind) -> FeatureId {
@@ -113,10 +113,18 @@ fn a_blend_that_would_cross_a_hole_names_it_and_the_size_to_stay_under() {
     let why = refusal(&d, id);
     assert!(why.contains("radius limit 3 mm; runs into Hole1"), "{why}");
     d.execute(Command::DeleteFeature { id }).unwrap();
+    let smaller = blend(&d, front, builds_at(&why).expect("a radius that builds"));
+    let id = add(&mut d, FeatureKind::Fillet(smaller));
+    assert_eq!(d.status(id), Some(&FeatureStatus::Ok), "the radius it names builds");
+    d.execute(Command::DeleteFeature { id }).unwrap();
     let chamfer = blend(&d, front, 3.5);
     let id = add(&mut d, FeatureKind::Chamfer(chamfer));
     let why = refusal(&d, id);
     assert!(why.contains("radius limit 3 mm; runs into Hole1"), "{why}");
+    d.execute(Command::DeleteFeature { id }).unwrap();
+    let smaller = blend(&d, front, builds_at(&why).expect("a setback that builds"));
+    let id = add(&mut d, FeatureKind::Chamfer(smaller));
+    assert_eq!(d.status(id), Some(&FeatureStatus::Ok), "the setback it names builds");
     d.execute(Command::DeleteFeature { id }).unwrap();
     let fillet = blend(&d, front, 2.0);
     let id = add(&mut d, FeatureKind::Fillet(fillet));
@@ -218,14 +226,15 @@ fn blends_of_picked_edges_that_meet_say_so_and_name_no_face() {
     assert_eq!(rims.len(), 16);
     let rims = BlendFeature { edges: rims, size: 9.0, other_distance: None, fillet_style: Default::default() };
     let why = refused(&mut d, rims, FeatureKind::Chamfer);
-    assert!(why.ends_with(&format!("radius limit 6 mm{BLENDS_MEET}")), "{why}");
+    assert!(why.contains(&format!("radius limit 6 mm{BLENDS_MEET} at Hole1")), "{why}");
 
     // Two edges 10 apart: rounds of 6 meet in the middle of the face.
     let mut d = plate(40.0, 10.0);
     let mut both = blend(&d, Vec3::new(0.0, -5.0, 10.0), 6.0);
     both.edges.extend(blend(&d, Vec3::new(0.0, 5.0, 10.0), 6.0).edges);
     let why = refused(&mut d, both, FeatureKind::Fillet);
-    assert!(why.ends_with(&format!("radius limit 5 mm{BLENDS_MEET}")), "{why}");
+    let (_, sides) = why.split_once(&format!("radius limit 5 mm{BLENDS_MEET} at ")).unwrap_or_else(|| panic!("{why}"));
+    assert_eq!(sides.matches("Side of").count(), 2, "{why}");
 }
 
 /// A hole 5 mm in from the front top edge of a plate 10 thick. What is in the way of a blend

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use soliddraft_app::{
     command_tools::{CommandTools, ProposalBook, Surface},
     document::{Document, FeatureKind, FeatureStatus},
-    import::{Preview, Review, commit},
+    import::{Preview, commit},
     state::AppAction,
 };
 use soliddraft_assistant::{Caller, ToolHost};
@@ -29,15 +29,13 @@ fn call(doc: &mut Document, name: &str, input: Value) -> Result<Value, String> {
 fn imported() -> (Document, u64) {
     let mut doc = Document::new("Replacement", soliddraft_app::startup::kernel());
     let preview = Preview::from_bytes(&doc, "part.step", BLOCK.to_vec()).unwrap();
-    let id = commit(&mut doc, &preview, &Review::default()).unwrap();
+    let id = commit(&mut doc, &preview).unwrap();
     (doc, id)
 }
 
 /// A changed file with the same faces keeps the import's identity and every reference.
-/// A file whose review answers a repair question cannot be matched yet, so it replaces
-/// the source with the old references marked for repair, as one undo step.
 #[test]
-fn replaced_source_keeps_identity_and_matching_references_and_marks_the_rest_for_repair() {
+fn replaced_source_keeps_identity_and_matching_references() {
     let (mut doc, id) = imported();
     call(&mut doc, "fillet", json!({"edges":["Import1 · Edge 10"],"radius":2})).unwrap();
     call(
@@ -48,7 +46,7 @@ fn replaced_source_keeps_identity_and_matching_references_and_marks_the_rest_for
     .unwrap();
     let revision = doc.revision();
     let same = Preview::from_bytes(&doc, "same.step", BLOCK.to_vec()).unwrap().replacing(&doc, id).unwrap();
-    assert_eq!(commit(&mut doc, &same, &Review::default()).unwrap(), id);
+    assert_eq!(commit(&mut doc, &same).unwrap(), id);
     assert!(doc.features.iter().all(|f| f.status == FeatureStatus::Ok));
     assert!(doc.revision() > revision);
 
@@ -58,13 +56,12 @@ fn replaced_source_keeps_identity_and_matching_references_and_marks_the_rest_for
     let preview = Preview::from_bytes(&doc, "new.step", changed.clone()).unwrap().replacing(&doc, id).unwrap();
     assert!(preview.lost().is_empty(), "{:?}", preview.lost());
     let untouched = doc.model().to_bytes().unwrap();
-    assert_eq!(commit(&mut doc, &preview, &Review::default()).unwrap(), id);
+    assert_eq!(commit(&mut doc, &preview).unwrap(), id);
     assert_eq!(doc.features.len(), 3);
     assert_eq!(doc.features[0].name, "Import1");
     assert!(doc.features.iter().all(|f| f.status == FeatureStatus::Ok));
     let FeatureKind::ImportStep(source) = &doc.features[0].kind else { panic!("import") };
     assert_eq!(source.source, changed);
-    assert!(source.decisions.is_empty());
     let saved = doc.model().to_bytes().unwrap();
     let reopened =
         soliddraft_app::file::open_bytes("replacement.dwprt", &saved, soliddraft_app::startup::kernel(), None).unwrap();
@@ -72,30 +69,6 @@ fn replaced_source_keeps_identity_and_matching_references_and_marks_the_rest_for
     doc.undo().unwrap();
     assert_eq!(doc.model().to_bytes().unwrap(), untouched);
     doc.redo().unwrap();
-    assert!(doc.features.iter().all(|f| f.status == FeatureStatus::Ok));
-
-    // A wider seam needs an approved repair, which a match cannot carry yet.
-    let wide = include_bytes!("../../../ci/fixtures/import/block-seam-20um.step");
-    let preview = Preview::from_bytes(&doc, "wide.step", wide.to_vec()).unwrap().replacing(&doc, id).unwrap();
-    assert!(preview.summary()["unmatched"].is_string(), "{}", preview.summary());
-    let before = doc.model().to_bytes().unwrap();
-    let approved = soliddraft_app::import::Approved {
-        id: "g0".into(),
-        tolerance_mm: "0.03".into(),
-        approver: "Release reviewer".into(),
-    };
-    let review = Review { decline: Vec::new(), accept: vec![approved] };
-    assert_eq!(commit(&mut doc, &preview, &review).unwrap(), id);
-    assert_eq!(doc.features[0].status, FeatureStatus::Ok);
-    assert!(matches!(doc.features[1].status, FeatureStatus::NeedsRepair(_)));
-    assert!(matches!(doc.features[2].status, FeatureStatus::NeedsRepair(_)));
-    let saved = doc.model().to_bytes().unwrap();
-    let reopened =
-        soliddraft_app::file::open_bytes("replacement.dwprt", &saved, soliddraft_app::startup::kernel(), None).unwrap();
-    assert!(matches!(reopened.features[1].status, FeatureStatus::NeedsRepair(_)));
-    assert!(matches!(reopened.features[2].status, FeatureStatus::NeedsRepair(_)));
-    doc.undo().unwrap();
-    assert_eq!(doc.model().to_bytes().unwrap(), before);
     assert!(doc.features.iter().all(|f| f.status == FeatureStatus::Ok));
 }
 
@@ -107,14 +80,7 @@ fn replacement_preview_is_bound_to_target_revision_and_reviewed_bytes() {
     assert!(Preview::from_bytes(&doc, "bad.step", b"broken".to_vec()).is_err());
     assert_eq!(doc.features.len(), 1);
     call(&mut doc, "rename", json!({"feature":"Import1","name":"Imported part"})).unwrap();
-    assert!(commit(&mut doc, &preview, &Review::default()).unwrap_err().contains("changed"));
-    let original = doc.model().to_bytes().unwrap();
-    let wide = include_bytes!("../../../ci/fixtures/import/block-seam-20um.step");
-    let preview = Preview::from_bytes(&doc, "wide.step", wide.to_vec()).unwrap().replacing(&doc, id).unwrap();
-    assert!(commit(&mut doc, &preview, &Review::default()).is_err());
-    assert_eq!(doc.model().to_bytes().unwrap(), original);
-    assert!(commit(&mut doc, &preview, &Review { decline: vec!["g0".into()], accept: Vec::new() }).is_err());
-    assert_eq!(doc.model().to_bytes().unwrap(), original);
+    assert!(commit(&mut doc, &preview).unwrap_err().contains("changed"));
 }
 
 #[test]
@@ -134,7 +100,7 @@ fn closed_mesh_review_accepts_displays_saves_reopens_and_exports_an_exact_solid(
     app.run_steps(3);
     app.state_mut().state.push(AppAction::ImportMesh(Some(source.clone())));
     app.run_steps(4);
-    app.get_by_label("No repairs proposed.");
+    app.get_by_label("Adds 1 body to this part. The original file stays unchanged.");
     assert!(app.state().state.doc.features.is_empty());
     app.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
     app.run_steps(3);
@@ -187,7 +153,7 @@ fn closed_mesh_review_accepts_displays_saves_reopens_and_exports_an_exact_solid(
         export.text.into_bytes(),
     )
     .unwrap();
-    assert!(preview.summary()["proposals"].as_array().unwrap().is_empty());
+    assert_eq!(preview.summary()["bodies"], 1);
     app.state_mut().state.doc.undo().unwrap();
     assert!(app.state().state.doc.features.is_empty());
 }
@@ -198,7 +164,7 @@ fn source_cleanup_keeps_its_certificate_and_saved_record() {
     let source = include_str!("../../soliddraft-kernel-catallax/tests/fixtures/planar-source-incidence.step")
         .replace("(0.000001,0,1)", "(0.00000000001,0,1)");
     let preview = Preview::from_bytes(&doc, "incidence.step", source.into_bytes()).unwrap();
-    let id = commit(&mut doc, &preview, &Review::default()).unwrap();
+    let id = commit(&mut doc, &preview).unwrap();
     let record = doc.model().import_record(soliddraft_model::FeatureId(id as u32)).unwrap();
     assert_eq!(
         doc.kernel().body_accuracy(doc.display_body().unwrap()).unwrap(),
@@ -236,7 +202,7 @@ fn ascii_and_binary_stl_take_the_same_review_and_saved_solid_path() {
     for bytes in [ascii.into_bytes(), binary] {
         let mut doc = Document::new("STL solid", soliddraft_app::startup::kernel());
         let preview = Preview::from_source(&doc, "tetrahedron.stl", bytes.clone(), ImportFormat::Mesh).unwrap();
-        commit(&mut doc, &preview, &Review::default()).unwrap();
+        commit(&mut doc, &preview).unwrap();
         assert!(
             (doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark() - 1000.0 / 6.0)
                 .abs()
@@ -282,7 +248,7 @@ fn cleanup_beyond_the_certified_limit_is_tolerant_not_certified() {
         .replace("(0.000001,0,1)", "(0.003,0,1)");
     let bytes = source.into_bytes();
     let preview = Preview::from_bytes(&doc, "tilted.step", bytes.clone()).unwrap();
-    commit(&mut doc, &preview, &Review::default()).unwrap();
+    commit(&mut doc, &preview).unwrap();
     let body = doc.display_body().unwrap();
     assert_eq!(doc.kernel().body_accuracy(body).unwrap(), soliddraft_kernel_api::BodyAccuracy::Tolerant);
     assert!(doc.body_tolerance(0).is_none());
@@ -298,7 +264,7 @@ fn closed_mesh_downstream_boss_edits_reopens_and_exports_as_a_solid() {
     let kernel = Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new());
     let mut doc = Document::new("Mesh with boss", kernel.clone());
     let preview = Preview::from_source(&doc, "tetrahedron.obj", MESH.to_vec(), ImportFormat::Mesh).unwrap();
-    commit(&mut doc, &preview, &Review::default()).unwrap();
+    commit(&mut doc, &preview).unwrap();
     call(
         &mut doc,
         "sketch",

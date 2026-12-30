@@ -510,8 +510,11 @@ fn physical_analysis_shows_the_inertia_of_fitted_blends() {
         app.get_by_label("Inertia about centroid (mm⁵ at unit density)").click();
         app.run_steps(6);
         let texts = painted_texts(&app);
-        for axis in ["X: [", "Y: [", "Z: ["] {
-            assert!(texts.iter().any(|t| t.starts_with(axis)), "{name}: no {axis} row: {texts:?}");
+        for (at, axis) in ["X: ", "Y: ", "Z: "].into_iter().enumerate() {
+            let row = texts.iter().find_map(|text| text.strip_prefix(axis));
+            let row = row.unwrap_or_else(|| panic!("{name}: no {axis} row: {texts:?}"));
+            let moments: Vec<f64> = row.split_whitespace().map(|moment| moment.parse().unwrap()).collect();
+            assert!(moments.len() == 3 && moments[at] > 0.0, "{name}: {axis}{row}");
         }
         app.key_press(egui::Key::Escape);
         app.run_steps(4);

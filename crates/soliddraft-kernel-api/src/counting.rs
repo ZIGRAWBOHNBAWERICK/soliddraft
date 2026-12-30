@@ -144,10 +144,6 @@ impl Kernel for Counting {
         self.inner.body_relation(a, b, clearance, contact)
     }
 
-    fn propose_import(&self, source: &[u8], options: &crate::ImportOptions) -> KernelResult<crate::ProposalSet> {
-        self.inner.propose_import(source, options)
-    }
-
     fn import_step(
         &self,
         tag: &OpTag,
@@ -155,15 +151,6 @@ impl Kernel for Counting {
     ) -> KernelResult<crate::ImportStepResult> {
         self.op(tag);
         self.inner.import_step(tag, request)
-    }
-
-    fn propose_import_source(
-        &self,
-        format: crate::ImportFormat,
-        source: &[u8],
-        options: &crate::ImportOptions,
-    ) -> KernelResult<crate::ProposalSet> {
-        self.inner.propose_import_source(format, source, options)
     }
 
     fn source_solids(&self, format: crate::ImportFormat, source: &[u8]) -> KernelResult<Vec<String>> {

@@ -316,7 +316,7 @@ fn import_exported_step(name: &str, faces: usize) -> (KernelResult<f64>, Aabb) {
     let body = doc.display_body().unwrap();
     let tier = report::rows(doc, &[])[0].tier;
     match doc.kernel().body_accuracy(body).unwrap() {
-        BodyAccuracy::Exact => assert!(matches!(tier, Tier::Exact | Tier::Repaired | Tier::FileRepaired)),
+        BodyAccuracy::Exact => assert!(matches!(tier, Tier::Exact | Tier::Repaired)),
         BodyAccuracy::Tolerant => {
             assert_eq!(tier, Tier::Tolerant);
             assert!(doc.body_tolerance(0).is_none(), "local fits are not a whole-body bound");
@@ -501,7 +501,7 @@ fn phase6_cases(group: &str) {
     fn imported_step(bytes: Vec<u8>) -> Part {
         let mut imported = Part::new("Imported Phase 6 solid");
         let preview = soliddraft_app::import::Preview::from_bytes(imported.doc(), "part.step", bytes).unwrap();
-        soliddraft_app::import::commit(&mut imported.state.doc, &preview, &Default::default()).unwrap();
+        soliddraft_app::import::commit(&mut imported.state.doc, &preview).unwrap();
         imported
     }
 
@@ -962,7 +962,7 @@ fn owner_pocket_rim_saves_reopens_edits_and_keeps_its_solid_when_an_edit_is_refu
     let refused = part.tool("edit_fillet", json!({ "feature": fillet, "radius": 5.0 }));
     assert!(refused.is_error, "R5 must not build: {}", refused.content);
     let why = soliddraft_app::geometry_message::for_user(&refused.content);
-    assert!(why.contains("Try a radius under"), "{why}");
+    assert!(why.contains("Try a radius of"), "{why}");
     assert!(!["fillet.", "features.", "numbers."].iter().any(|code| why.contains(code)), "{why}");
     assert_eq!(part.doc().model().part_json(), kept, "a refused edit changed the part");
     assert_eq!(rounds(part.doc(), &fillet), names);
@@ -1208,8 +1208,11 @@ fn owner_pocket_rim_at_r5_names_the_face_it_reaches_and_the_radius_that_fits() {
     let (mut part, rim) = owner_part();
     let mut row = part.fillet("owner-pocket-rim", rim, 5.0);
     let message = row.message.clone();
-    let limit =
-        message.split("under ").nth(1).and_then(|rest| rest.split(" mm").next()).and_then(|n| n.parse::<f64>().ok());
+    let limit = message
+        .split("a radius of ")
+        .nth(1)
+        .and_then(|rest| rest.split(" mm").next())
+        .and_then(|n| n.parse::<f64>().ok());
     let plain = !["fillet.", "features.", "intersect.", "numbers.", "shapes.", "Catallax"]
         .iter()
         .any(|code| message.contains(code));
@@ -1245,10 +1248,10 @@ fn owner_pocket_rim_without_the_thin_wall_edge_takes_r5() {
 }
 
 /// At R8 the two arcs of that five-edge rim no longer end on the thin wall: the ball's
-/// contact with the pocket wall would leave it. The refusal comes at once, in plain words,
-/// with the radius that fits.
+/// contact with the pocket wall would leave it. The refusal comes in plain words, with a
+/// radius that was built first, so it takes as long as that one fillet.
 #[test]
-fn owner_pocket_rim_without_the_thin_wall_edge_refuses_r8_at_once() {
+fn owner_pocket_rim_without_the_thin_wall_edge_refuses_r8_with_a_radius_that_builds() {
     let (mut part, rim) = owner_part();
     let topology = part.topology();
     let thin_wall_edge = topology
@@ -1260,12 +1263,15 @@ fn owner_pocket_rim_without_the_thin_wall_edge_refuses_r8_at_once() {
     let edges: Vec<String> = rim.into_iter().filter(|e| *e != thin_wall_edge).collect();
     let mut row = part.fillet("owner-pocket-rim-five", edges, 8.0);
     let message = row.message.clone();
-    let limit =
-        message.split("under ").nth(1).and_then(|rest| rest.split(" mm").next()).and_then(|n| n.parse::<f64>().ok());
+    let limit = message
+        .split("a radius of ")
+        .nth(1)
+        .and_then(|rest| rest.split(" mm").next())
+        .and_then(|n| n.parse::<f64>().ok());
     let plain = !["fillet.", "features.", "intersect.", "numbers.", "shapes.", "Catallax"]
         .iter()
         .any(|code| message.contains(code));
-    if row.result == "refused" && plain && limit.is_some_and(|l| (7.9..=8.0).contains(&l)) && row.seconds < 5.0 {
+    if row.result == "refused" && plain && limit.is_some_and(|l| (7.9..=8.0).contains(&l)) && row.seconds < 15.0 {
         row.result = "pass";
     } else if row.result == "refused" {
         row.result = "unclear";

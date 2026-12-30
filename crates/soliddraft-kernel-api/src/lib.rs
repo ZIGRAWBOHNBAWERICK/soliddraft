@@ -87,10 +87,9 @@ pub use history::{EntityChanges, FaceOrigin, FaceRole, HistoryRecord, HolePart, 
 pub use ids::{BodyId, EdgeId, FaceId, OpTag, VertexId};
 pub use iges::{IgesExport, IgesOptions, IgesReport};
 pub use import::{
-    Approval, DecimalBounds, Decision, Disposition, EarlierFace, EarlierNumbering, FaceTolerance, FileReplacement,
-    FileReplacementRequest, ImportFormat, ImportOptions, ImportPose, ImportRoute, ImportStepRequest, ImportStepResult,
-    ImportedBody, PROPOSALS_FORMAT, Proposal, ProposalSet, REPAIR_FORMAT, RepairChange, RepairDerivative, RepairRecord,
-    RepairSource, ReplacedImport, SharedJson, question_id, question_index,
+    EarlierFace, EarlierNumbering, FaceTolerance, FileReplacement, FileReplacementRequest, ImportFormat, ImportPose,
+    ImportStepRequest, ImportStepResult, ImportedBody, RepairDerivative, RepairRecord, RepairSource, ReplacedImport,
+    SharedJson,
 };
 pub use interrupt::{Interrupt, Registration, Stopper};
 pub use lookup::Lookup;
@@ -1367,8 +1366,6 @@ pub struct MassProperties {
     /// Inertia tensor about the centroid, along world axes, at unit density.
     /// Absent when the backend cannot yet compute inertia.
     pub inertia: Option<[[f64; 3]; 3]>,
-    /// Outward-rounded lower and upper endpoints for each fitted inertia component, in mm⁵.
-    pub inertia_enclosure: Option<[[[f64; 2]; 3]; 3]>,
 }
 
 /// How [`MassProperties`] is written out: `volume` is a plain number, and `estimate` stands
@@ -1381,23 +1378,21 @@ struct MassFields {
     #[serde(default)]
     inertia: Option<[[f64; 3]; 3]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    inertia_enclosure: Option<[[[f64; 2]; 3]; 3]>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     estimate: Option<MassEstimate>,
 }
 
 impl From<MassFields> for MassProperties {
     fn from(fields: MassFields) -> Self {
-        let MassFields { volume, area, centroid, inertia, inertia_enclosure, estimate } = fields;
-        Self { volume: Amount::new(volume, estimate), area, centroid, inertia, inertia_enclosure }
+        let MassFields { volume, area, centroid, inertia, estimate } = fields;
+        Self { volume: Amount::new(volume, estimate), area, centroid, inertia }
     }
 }
 
 impl From<MassProperties> for MassFields {
     fn from(mass: MassProperties) -> Self {
-        let MassProperties { volume, area, centroid, inertia, inertia_enclosure } = mass;
+        let MassProperties { volume, area, centroid, inertia } = mass;
         let (volume, estimate) = (volume.without_mark(), volume.estimate());
-        Self { volume, area, centroid, inertia, inertia_enclosure, estimate }
+        Self { volume, area, centroid, inertia, estimate }
     }
 }
 
@@ -2683,33 +2678,11 @@ pub trait Kernel: Send + Sync {
 
     // Exchange.
 
-    /// Measures an imported STEP file and classifies every gap, moving no geometry. The
-    /// default reports `Unsupported`.
-    fn propose_import(&self, source: &[u8], options: &ImportOptions) -> KernelResult<ProposalSet> {
-        let _ = (source, options);
-        Err(KernelError::not_offered("File repair"))
-    }
-
-    /// Reads a STEP file as a body: automatic repairs and accepted decisions applied, a
-    /// declined proposal leaving the file's own geometry. The default reports
-    /// `Unsupported`.
+    /// Reads one body of a STEP file: exact where that takes little or was asked for, and
+    /// otherwise within a stated tolerance. The default reports `Unsupported`.
     fn import_step(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {
         let _ = (tag, request);
         Err(KernelError::not_offered("STEP import"))
-    }
-
-    /// Measures the explicitly selected source format without changing its geometry.
-    fn propose_import_source(
-        &self,
-        format: ImportFormat,
-        source: &[u8],
-        options: &ImportOptions,
-    ) -> KernelResult<ProposalSet> {
-        match format {
-            ImportFormat::Step => self.propose_import(source, options),
-            ImportFormat::Iges => Err(KernelError::Unsupported("IGES import".into())),
-            ImportFormat::Mesh => Err(KernelError::Unsupported("mesh solid import".into())),
-        }
     }
 
     /// Stable entity keys in the original STEP or IGES bytes, before repair.

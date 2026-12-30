@@ -218,7 +218,7 @@ mod tests {
                 serde_json::from_str(&out.content).unwrap_or(Value::Null)
             };
             let token = call("preview_import", json!({ "path": path, "format": "step" }))["token"].clone();
-            call("import_step", json!({ "path": path, "preview_token": token, "decline": [] }));
+            call("import_step", json!({ "path": path, "preview_token": token }));
             std::fs::remove_file(path).unwrap();
         };
         import(&mut doc, "allowed", &BLOCK.replacen("LENGTH_MEASURE(1.E-6)", "LENGTH_MEASURE(0.01)", 1));

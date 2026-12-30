@@ -5,10 +5,10 @@ use std::sync::Arc;
 use catallax_numbers::Decider;
 use catallax_recipe::{Axis, Number, Operation, Pose, SplitSide};
 use catallax_shapes::spline_tools::RationalSplineSurface;
-use catallax_topology::numerical::surface::{OFFSET_MAY_FOLD, SplineSurfaceBody, certified_offset};
+use catallax_topology::numerical::surface::{OFFSET_MAY_FOLD, certified_offset};
 use soliddraft_kernel_api::*;
 
-use crate::{CatallaxKernel, RequestPolicy, Solid, Stored, approximate::Approximate, native};
+use crate::{CatallaxKernel, RequestPolicy, Solid, Stored, approximate::Approximate, native, sheet::Sheet};
 
 /// A face the kernel cannot tell apart from its neighbours, which came from one face.
 fn face_in_pieces() -> KernelError {
@@ -348,7 +348,7 @@ pub(super) enum SheetEdit {
     Extend { along_v: bool, parameter: f64 },
 }
 
-fn imported_sheet(solid: &Solid, edit: SheetEdit, dec: &mut Decider) -> KernelResult<SplineSurfaceBody> {
+fn imported_sheet(solid: &Solid, edit: SheetEdit, dec: &mut Decider) -> KernelResult<Sheet> {
     let built = solid.app.checkpoint.built();
     let model = &built.model;
     let faces = model.faces_of_body(built.result);
@@ -381,10 +381,10 @@ fn imported_sheet(solid: &Solid, edit: SheetEdit, dec: &mut Decider) -> KernelRe
         dec,
     )
     .map_err(refused)?;
-    SplineSurfaceBody::new("Surface", source, Default::default(), dec).map_err(refused)
+    Sheet::new("Surface", source, Default::default(), dec).map_err(refused)
 }
 
-fn change(sheet: &SplineSurfaceBody, edit: SheetEdit, dec: &mut Decider) -> KernelResult<SplineSurfaceBody> {
+fn change(sheet: &Sheet, edit: SheetEdit, dec: &mut Decider) -> KernelResult<Sheet> {
     let refused = |refusal: catallax_numbers::Refusal| sheet_refusal(edit, &refusal);
     match edit {
         SheetEdit::Extend { along_v, parameter } => {
@@ -394,14 +394,14 @@ fn change(sheet: &SplineSurfaceBody, edit: SheetEdit, dec: &mut Decider) -> Kern
             if (low..=high).contains(&target.value()) {
                 return Err(KernelError::InvalidInput(format!("Choose a boundary below {low} or above {high}")));
             }
-            sheet.extend(axis, target.value().clone(), dec).map_err(refused)
+            sheet.extend(axis, target.value(), dec).map_err(refused)
         }
         SheetEdit::Offset(distance) => {
             let distance = native::number(distance, "Distance")?;
             let options = sheet.body().options();
             let certified = certified_offset(sheet.surface(), distance.value().clone(), &options.tolerance_mm, dec)
                 .map_err(refused)?;
-            SplineSurfaceBody::new("Offset", certified.net().clone(), options.clone(), dec).map_err(refused)
+            Sheet::new("Offset", certified.net().clone(), options.clone(), dec).map_err(refused)
         }
     }
 }

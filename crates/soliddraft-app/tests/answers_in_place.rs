@@ -45,6 +45,7 @@ fn a_refusal_shows_beside_the_tile_or_in_the_open_panel_and_on_the_bar() {
             ribbon::status_lines(app).iter().any(|line| line.contains("Select a planar face")),
             "the status bar shows the refusal"
         );
+        app.run_steps(3);
         case.frame(app, "answer-beside-tile");
 
         ribbon::show_pane(app, Pane::Props);
@@ -54,6 +55,7 @@ fn a_refusal_shows_beside_the_tile_or_in_the_open_panel_and_on_the_bar() {
         let answer = app.get_by_label(said).rect();
         let view = app.state().state.viewport.rect;
         assert!(answer.center().x < view.left(), "the answer is inside the side panel: {answer:?} vs {view:?}");
+        app.run_steps(3);
         case.frame(app, "answer-in-panel");
     });
 }
@@ -105,9 +107,9 @@ fn the_file_menu_is_as_tall_as_it_needs_up_to_the_window() {
                 ribbon::window(app).contains_rect(export),
                 "{width}x{height}: Export is below the fold: {export:?}"
             );
-            assert!(export.bottom() > 400.0 || width > 1000.0, "the menu is taller than the old 400 px cap");
+            assert!(export.bottom() > 400.0, "the menu is taller than the old 400 px cap");
             if width > 1000.0 {
-                let quit = app.get_by_label("Quit").rect();
+                let quit = app.query_all_by_label_contains("Quit").next().expect("Quit in the File menu").rect();
                 assert!(ribbon::window(app).contains_rect(quit), "the whole menu shows: Quit at {quit:?}");
             }
             case.frame(app, &format!("file-menu-{}x{}", width as u32, height as u32));
@@ -156,12 +158,12 @@ fn export_commands_say_export_in_the_search_and_in_the_ribbon() {
         ("drawing_export_pdf", "Export drawing as PDF", "PDF"),
         ("drawing_export_dxf", "Export drawing as DXF", "DXF"),
         ("drawing_export_svg", "Export drawing as SVG", "SVG"),
-        ("export_step", "Export STEP", "STEP"),
-        ("export_iges", "Export IGES", "IGES"),
-        ("export_stl", "Export STL", "STL"),
-        ("export_3mf", "Export 3MF", "3MF"),
-        ("export_obj", "Export OBJ", "OBJ"),
-        ("export_stand_in", "Export mass stand-in", "Mass stand-in"),
+        ("export_step", "Export STEP", "Export STEP"),
+        ("export_iges", "Export IGES", "Export IGES"),
+        ("export_stl", "Export STL", "Export STL"),
+        ("export_3mf", "Export 3MF", "Export 3MF"),
+        ("export_obj", "Export OBJ", "Export OBJ"),
+        ("export_stand_in", "Export mass stand-in", "Export mass stand-in"),
         ("export_flat_dxf", "Export flat pattern as DXF", "Flat DXF"),
         ("manufacturing_package", "Export manufacturing package", "Drawing and files"),
         ("assembly_robot_export", "Export robot", "Robot export"),
@@ -219,6 +221,7 @@ fn notices_stay_clear_of_bars_and_panels_at_both_sizes() {
                 "{width}x{height}: notice {notice:?} covers the view buttons"
             );
             assert!(ribbon::window(app).contains_rect(notice), "{width}x{height}: notice is off screen");
+            app.run_steps(3);
             case.frame(app, &format!("notices-{}x{}", width as u32, height as u32));
         });
     }

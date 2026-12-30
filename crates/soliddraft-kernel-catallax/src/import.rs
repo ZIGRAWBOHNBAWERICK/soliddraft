@@ -107,6 +107,23 @@ pub(super) fn source_solids(kernel: &CatallaxKernel, format: ImportFormat, sourc
     source_format(format).solid_entities(source).map_err(|error| refusal(format, error))
 }
 
+/// The names the file gives its bodies, by the keys [`source_solids`] gives.
+pub(super) fn source_body_labels(format: ImportFormat, source: &[u8]) -> KernelResult<BTreeMap<String, String>> {
+    let labels = match format {
+        ImportFormat::Mesh => BTreeMap::new(),
+        ImportFormat::Iges => catallax_import::read_iges_names(source).map_err(|error| refusal(format, error))?,
+        ImportFormat::Step => crate::approximate::step_body_names(source),
+    };
+    // A name a writer gives every body says nothing of this one.
+    let written = |name: &str| {
+        !["", "none", "unknown", "numerical approximate", "numerical approximate surface"]
+            .iter()
+            .any(|generic| name.eq_ignore_ascii_case(generic))
+            && name != "unit-density mass surrogate"
+    };
+    Ok(labels.into_iter().map(|(key, name)| (key, name.trim().to_owned())).filter(|(_, name)| written(name)).collect())
+}
+
 /// Reads the file of an import ahead of its build.
 pub(super) fn read_ahead(
     kernel: &CatallaxKernel,

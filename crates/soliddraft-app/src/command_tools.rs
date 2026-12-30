@@ -4588,6 +4588,7 @@ pub fn find_entity(doc: &Document, name: &str) -> Option<Selection> {
     ]
     .iter()
     .any(|body| name.eq_ignore_ascii_case(body))
+        || doc.display_body().is_some() && name == doc.body_name(doc.active_body)
     {
         return doc.display_body().map(|_| Selection::Body);
     }

@@ -455,8 +455,11 @@ impl Undo {
 pub struct CommandSpec {
     /// Unique, lower snake case. Also the MCP tool's name and the recipe line's `op`.
     pub id: &'static str,
-    /// The ribbon's label.
+    /// The command's name, as search, the command line and the menus show it.
     pub label: &'static str,
+    /// Its shorter name on a ribbon tile, where the tile's panel says the rest: "PDF" in the
+    /// drawing's Export panel.
+    pub tile: Option<&'static str>,
     /// The label now, for a button whose label follows the state, such as "Auto update
     /// on". The ribbon shows it; search and the CLI use `label`.
     pub label_now: fn(&AppState) -> Option<String>,
@@ -521,6 +524,7 @@ impl CommandSpec {
             label,
             label_now: |_| None,
             labels: &[],
+            tile: None,
             workspace: Workspace::Part,
             outside_sketch: false,
             in_menu: false,
@@ -590,6 +594,11 @@ impl CommandSpec {
 
     pub(crate) fn label_now(mut self, label: fn(&AppState) -> Option<String>) -> Self {
         self.label_now = label;
+        self
+    }
+
+    pub(crate) fn tile(mut self, tile: &'static str) -> Self {
+        self.tile = Some(tile);
         self
     }
 
@@ -671,6 +680,14 @@ impl CommandSpec {
             self.id
         );
         label
+    }
+
+    /// The name on the command's ribbon tile now.
+    pub fn tile_in(&self, state: &AppState) -> String {
+        match self.tile {
+            Some(tile) if (self.label_now)(state).is_none() => tile.to_owned(),
+            _ => self.label_in(state),
+        }
     }
 
     /// Whether the keyboard shortcut can be changed in Preferences.
@@ -1684,8 +1701,7 @@ fn registry() -> Vec<CommandSpec> {
                 tools::sketch_geometry_params,
             )
 .undo(Undo::Step),
-        cmd("exit_sketch", "Exit", Icon::Cad("exit_sketch"), "Exit the sketch")
-            .on(Sketch, "Sketch", Core)
+        cmd("exit_sketch", "Close sketch", Icon::Cad("exit_sketch"), "Close the sketch")
             .run(|_| AppAction::ExitSketch)
             .when(AppState::in_sketch)
             .app_only(EDITOR),
@@ -2327,7 +2343,8 @@ fn registry() -> Vec<CommandSpec> {
             .agents(Agents::Verb, "Twist around the axis by a signed angle over a reference length.", tools::twist_params)
             .undo(Undo::Step),
         // Pattern.
-        cmd("linear_pattern", "Linear", Icon::Cad("linear"), "Repeat a feature or body along a direction").outside_sketch()
+        cmd("linear_pattern", "Linear pattern", Icon::Cad("linear"), "Repeat a feature or body along a direction").outside_sketch()
+            .tile("Linear")
             .on(Solid, "Pattern", Core)
             .run(|_| AppAction::Body(crate::app::BodyAction::StartPattern { circular: false }))
             .when(|s| has_body(s) && field_open(s))
@@ -2335,7 +2352,8 @@ fn registry() -> Vec<CommandSpec> {
             .hint(|s| after_field(s).or_else(|| (!has_body(s)).then(|| "Pattern needs a body".into())))
             .agents(Agents::Verb, "Repeat the named source feature, or omit source to copy the body.", tools::linear_pattern_params)
             .undo(Undo::Step),
-        cmd("circular_pattern", "Circular", Icon::Cad("circular"), "Repeat a feature or body around an axis").outside_sketch()
+        cmd("circular_pattern", "Circular pattern", Icon::Cad("circular"), "Repeat a feature or body around an axis").outside_sketch()
+            .tile("Circular")
             .on(Solid, "Pattern", Core)
             .run(|_| AppAction::Body(crate::app::BodyAction::StartPattern { circular: true }))
             .when(|s| has_body(s) && field_open(s))
@@ -2357,7 +2375,8 @@ fn registry() -> Vec<CommandSpec> {
             )
             .undo(Undo::Step),
         // Reference geometry.
-        cmd("reference_plane", "Plane", Icon::Cad("plane"), "Add a reference plane")
+        cmd("reference_plane", "Reference plane", Icon::Cad("plane"), "Add a reference plane")
+            .tile("Plane")
             .on(Solid, "Reference", Core)
             .outside_sketch()
             .run(|_| AppAction::Body(crate::app::BodyAction::StartReferencePlane))
@@ -2475,10 +2494,11 @@ fn registry() -> Vec<CommandSpec> {
 .undo(Undo::Step),
         cmd(
             "mass_properties",
-            "Mass props",
+            "Mass properties",
             Icon::Cad("mass"),
             "Volume, area, mass and centre of mass of what is selected, or of the part",
         )
+        .tile("Mass props")
         .on(Inspect, "Measure", Core)
         .run(|_| AppAction::MeasureMassProperties)
 .agents(
@@ -2514,7 +2534,8 @@ fn registry() -> Vec<CommandSpec> {
             .lit(crate::precision::shown)
             .when(|s| s.assembly.is_active() || s.doc.display_body().is_some())
             .app_only("Precision window"),
-        cmd("section", "Section", Icon::Cad("section"), "Cut the view open on a plane")
+        cmd("section", "Section view", Icon::Cad("section"), "Cut the view open on a plane")
+            .tile("Section")
             .on(Inspect, "Check", Core)
             .run(|_| AppAction::ToggleSection)
             .when(|s| !s.doc.meshes.is_empty() && s.editor.is_none() && !s.in_sketch())
@@ -2533,15 +2554,17 @@ fn registry() -> Vec<CommandSpec> {
                 crate::plastic::registry::check_params,
             ),
         // View.
-        cmd("view_isometric", "Isometric", Icon::Glyph("iso"), "Isometric view")
+        cmd("view_isometric", "Isometric view", Icon::Glyph("iso"), "Isometric view")
             .model()
+            .tile("Isometric")
             .on(Tab::AssemblyView, "Orientation", Core)
             .on(View, "Orientation", Core)
             .key(Scope::Model, none, Key::I)
             .run(|_| AppAction::SetView(StandardView::Isometric))
             .app_only(CAMERA),
-        cmd("zoom_fit", "Fit", Icon::Glyph("fit"), "Zoom to fit")
+        cmd("zoom_fit", "Zoom to fit", Icon::Glyph("fit"), "Zoom to fit")
             .both()
+            .tile("Fit")
             .on(View, "Orientation", Core)
             .on(DrawingTab::View, "Zoom", Core)
             .on(Tab::AssemblyView, "Orientation", Core)
@@ -2559,22 +2582,25 @@ fn registry() -> Vec<CommandSpec> {
                 }
             })
             .app_only(CAMERA),
-        cmd("view_front", "Front", Icon::Glyph("iso"), "Front view")
+        cmd("view_front", "Front view", Icon::Glyph("iso"), "Front view")
             .model()
+            .tile("Front")
             .on(Tab::AssemblyView, "Orientation", Core)
             .on(View, "Orientation", Core)
             .key(Scope::Model, none, Key::F)
             .run(|_| AppAction::SetView(StandardView::Front))
             .app_only(CAMERA),
-        cmd("view_top", "Top", Icon::Glyph("iso"), "Top view")
+        cmd("view_top", "Top view", Icon::Glyph("iso"), "Top view")
             .model()
+            .tile("Top")
             .on(Tab::AssemblyView, "Orientation", Core)
             .on(View, "Orientation", Core)
             .key(Scope::Model, none, Key::T)
             .run(|_| AppAction::SetView(StandardView::Top))
             .app_only(CAMERA),
-        cmd("view_right", "Right", Icon::Glyph("iso"), "Right view")
+        cmd("view_right", "Right view", Icon::Glyph("iso"), "Right view")
             .model()
+            .tile("Right")
             .on(Tab::AssemblyView, "Orientation", Core)
             .on(View, "Orientation", Core)
             .key(Scope::Model, none, Key::R)
@@ -2586,14 +2612,17 @@ fn registry() -> Vec<CommandSpec> {
             .key(Scope::Part, none, Key::N)
             .run(|_| AppAction::NormalTo)
             .app_only(CAMERA),
-        cmd("view_back", "Back", Icon::Glyph("iso"), "Back view").run(|_| AppAction::SetView(StandardView::Back))
+        cmd("view_back", "Back view", Icon::Glyph("iso"), "Back view").run(|_| AppAction::SetView(StandardView::Back))
             .model()
+            .tile("Back")
             .app_only(CAMERA),
-        cmd("view_left", "Left", Icon::Glyph("iso"), "Left view").run(|_| AppAction::SetView(StandardView::Left))
+        cmd("view_left", "Left view", Icon::Glyph("iso"), "Left view").run(|_| AppAction::SetView(StandardView::Left))
             .model()
+            .tile("Left")
             .app_only(CAMERA),
-        cmd("view_bottom", "Bottom", Icon::Glyph("iso"), "Bottom view").run(|_| AppAction::SetView(StandardView::Bottom))
+        cmd("view_bottom", "Bottom view", Icon::Glyph("iso"), "Bottom view").run(|_| AppAction::SetView(StandardView::Bottom))
             .model()
+            .tile("Bottom")
             .app_only(CAMERA),
         cmd("display_shaded_edges", "Shaded, edges", Icon::Views, "Shaded with edges")
             .model()
@@ -2836,27 +2865,27 @@ fn registry() -> Vec<CommandSpec> {
             .key(Scope::Part, ctrl_shift, Key::S)
             .run(|_| AppAction::SaveAs(None))
 .agents(Agents::Mcp, "Saves the part to the file, as save does.", tools::part_path_params),
-        cmd("export_step", "STEP", Icon::Save, "Export the part as STEP AP242, with its deviation report")
+        cmd("export_step", "Export STEP", Icon::Save, "Export the part as STEP AP242, with its deviation report")
             .run(|_| AppAction::Export { format: ExportFormat::Step, path: None })
             .when(can_export)
 .agents(Agents::Mcp, "The result carries the deviation report.", app::step_path_params),
-        cmd("export_iges", "IGES", Icon::Save, "Export the part as IGES 5.3, with its deviation report")
+        cmd("export_iges", "Export IGES", Icon::Save, "Export the part as IGES 5.3, with its deviation report")
             .run(|_| AppAction::Export { format: ExportFormat::Iges, path: None })
             .when(can_export)
             .agents(Agents::Mcp, "The result carries the deviation report. Unsupported definitions are refused.", app::iges_path_params),
-        cmd("export_stl", "STL", Icon::Save, "Export the part's mesh as binary STL at the export tolerance")
+        cmd("export_stl", "Export STL", Icon::Save, "Export the part's mesh as binary STL at the export tolerance")
             .run(|_| AppAction::Export { format: ExportFormat::Stl, path: None })
             .when(can_export)
 .agents(Agents::Mcp, "The result carries the mesh report.", app::stl_path_params),
-        cmd("export_3mf", "3MF", Icon::Save, "Export the part's mesh as 3MF at the export tolerance")
+        cmd("export_3mf", "Export 3MF", Icon::Save, "Export the part's mesh as 3MF at the export tolerance")
             .run(|_| AppAction::Export { format: ExportFormat::ThreeMf, path: None })
             .when(can_export)
 .agents(Agents::Mcp, "The result carries the mesh report.", app::three_mf_path_params),
-        cmd("export_obj", "OBJ", Icon::Save, "Export the part's mesh as OBJ at the export tolerance")
+        cmd("export_obj", "Export OBJ", Icon::Save, "Export the part's mesh as OBJ at the export tolerance")
             .run(|_| AppAction::Export { format: ExportFormat::Obj, path: None })
             .when(can_export)
 .agents(Agents::Mcp, "The result carries the mesh report.", app::obj_path_params),
-        cmd("export_stand_in", "Mass stand-in", Icon::Save, "Export the field's mass stand-in as STEP, not its boundary")
+        cmd("export_stand_in", "Export mass stand-in", Icon::Save, "Export the field's mass stand-in as STEP, not its boundary")
             .run(|_| AppAction::Export { format: ExportFormat::StandIn, path: None })
             .when(|s| can_export(s) && s.doc.model().active_field().is_some())
             .hint(|s| s.doc.model().active_field().is_none().then(|| "A mass stand-in needs a lattice or gyroid".into()))
@@ -3277,7 +3306,8 @@ fn drawing_registry() -> Vec<CommandSpec> {
         )
         .on(Views, "Standard", Core)
             .app_only(CANVAS),
-        cmd("drawing_projected", "Projected", Icon::OnPlane, "Fold a view off the selected view in one of eight directions")
+        cmd("drawing_projected", "Projected view", Icon::OnPlane, "Fold a view off the selected view in one of eight directions")
+            .tile("Projected")
             .on(Views, "Derived", Core)
             .run(|s| {
                 let parent = sheet_view(s).map(|v| v.id).expect("enabled with a selected view");
@@ -3337,21 +3367,24 @@ fn drawing_registry() -> Vec<CommandSpec> {
         )
         .undo(Undo::Steps),
         drawing_tool!(
-            "drawing_auxiliary", "Auxiliary", Icon::Plane, "Pick an edge; the view unfolds square to it",
+            "drawing_auxiliary", "Auxiliary view", Icon::Plane, "Pick an edge; the view unfolds square to it",
             DrawingTool::Auxiliary => DrawingTool::Auxiliary
         )
+        .tile("Auxiliary")
         .on(Views, "Derived", Often)
             .app_only(CANVAS),
         drawing_tool!(
-            "drawing_broken_out", "Broken-out", Icon::Cut, "Cut away a circle of a view to a depth and hatch the cut",
+            "drawing_broken_out", "Broken-out section", Icon::Cut, "Cut away a circle of a view to a depth and hatch the cut",
             DrawingTool::BrokenOut => DrawingTool::BrokenOut
         )
+        .tile("Broken-out")
         .on(Views, "Derived", Often)
             .app_only(CANVAS),
         drawing_tool!(
-            "drawing_crop", "Crop", Icon::Rectangle, "Keep only a rectangle of a view",
+            "drawing_crop", "Crop view", Icon::Rectangle, "Keep only a rectangle of a view",
             DrawingTool::Crop => DrawingTool::Crop
         )
+        .tile("Crop")
         .on(Views, "Derived", Sometimes)
         .run(|s| match sheet_view(s).filter(|v| v.crop.is_some()) {
             Some(v) => AppAction::Drawing(DrawingAction::Command(DrawingCommand::SetViewCrop { view: v.id, crop: None })),
@@ -3379,7 +3412,8 @@ fn drawing_registry() -> Vec<CommandSpec> {
             })
             .when(|s| sheet_view(s).is_some_and(|v| v.alignment.is_some()))
 .agents(Agents::Mcp, "A view is named as model_summary lists it under drawing.", app::view_params).undo(Undo::Step),
-        cmd("drawing_scale", "Scale", Icon::Measure, "Scale and display style are in the property panel")
+        cmd("drawing_scale", "View scale", Icon::Measure, "Scale and display style are in the property panel")
+            .tile("Scale")
             .on(Views, "Arrange", Core)
             .run(|s| {
                 let view = sheet_view(s).map(|v| v.id).expect("enabled with a selected view");
@@ -3498,22 +3532,25 @@ fn drawing_registry() -> Vec<CommandSpec> {
             .run(|_| AppAction::Drawing(DrawingAction::ModelItems))
 .agents(Agents::Mcp, "Into the views of the current sheet.", Vec::new).undo(Undo::Steps),
         drawing_tool!(
-            "drawing_ordinate", "Ordinate", Icon::Line, "Distances from an origin, written at leaders",
+            "drawing_ordinate", "Ordinate dimensions", Icon::Line, "Distances from an origin, written at leaders",
             DrawingTool::DimensionSet(SetKind::Ordinate) => DrawingTool::DimensionSet(SetKind::Ordinate)
         )
+        .tile("Ordinate")
         .on(Annotate, "Dimension", Often)
         .key(Scope::Drawing, none, Key::O)
             .app_only(CANVAS),
         drawing_tool!(
-            "drawing_baseline", "Baseline", Icon::Line, "Stacked dimensions from an origin",
+            "drawing_baseline", "Baseline dimensions", Icon::Line, "Stacked dimensions from an origin",
             DrawingTool::DimensionSet(SetKind::Baseline) => DrawingTool::DimensionSet(SetKind::Baseline)
         )
+        .tile("Baseline")
         .on(Annotate, "Dimension", Sometimes)
             .app_only(CANVAS),
         drawing_tool!(
-            "drawing_chain", "Chain", Icon::Relation, "Dimensions end to end along a line",
+            "drawing_chain", "Chain dimensions", Icon::Relation, "Dimensions end to end along a line",
             DrawingTool::DimensionSet(SetKind::Chain) => DrawingTool::DimensionSet(SetKind::Chain)
         )
+        .tile("Chain")
         .on(Annotate, "Dimension", Sometimes)
             .app_only(CANVAS),
         drawing_tool!(
@@ -3552,9 +3589,10 @@ fn drawing_registry() -> Vec<CommandSpec> {
         .on(Annotate, "Notes", Rare)
             .app_only(CANVAS),
         drawing_tool!(
-            "drawing_chamfer_dimension", "Chamfer", Icon::Chamfer, "Dimension a chamfer in profile",
+            "drawing_chamfer_dimension", "Chamfer dimension", Icon::Chamfer, "Dimension a chamfer in profile",
             DrawingTool::Chamfer => DrawingTool::Chamfer
         )
+        .tile("Chamfer")
         .on(Annotate, "Notes", Sometimes)
         .app_only(CANVAS),
         drawing_tool!(
@@ -3665,20 +3703,23 @@ fn drawing_registry() -> Vec<CommandSpec> {
             .on(Sheet, "Format", Core)
             .run(|_| AppAction::Drawing(DrawingAction::ShowForm(DrawingSel::Format)))
             .app_only(PANEL),
-        cmd("drawing_export_pdf", "PDF", Icon::Save, "Write this sheet as a PDF at the paper size")
+        cmd("drawing_export_pdf", "Export drawing as PDF", Icon::Save, "Write this sheet as a PDF at the paper size")
+            .tile("PDF")
             .on(Sheet, "Export", Core)
             .run(|_| AppAction::Drawing(DrawingAction::Export { format: Format::Pdf, path: None }))
 .agents(Agents::Mcp, "Every sheet is a page.", app::pdf_path_params),
         cmd(
             "drawing_export_dxf",
-            "DXF",
+            "Export drawing as DXF",
             Icon::Save,
             "Write this sheet as DXF R12 on VISIBLE, HIDDEN, CENTER, DIMENSION, TEXT and FORMAT layers",
         )
+        .tile("DXF")
         .on(Sheet, "Export", Core)
         .run(|_| AppAction::Drawing(DrawingAction::Export { format: Format::Dxf, path: None }))
 .agents(Agents::Mcp, "The current sheet.", app::dxf_path_params),
-        cmd("drawing_export_svg", "SVG", Icon::Save, "Write this sheet as SVG")
+        cmd("drawing_export_svg", "Export drawing as SVG", Icon::Save, "Write this sheet as SVG")
+            .tile("SVG")
             .on(Sheet, "Export", Sometimes)
             .run(|_| AppAction::Drawing(DrawingAction::Export { format: Format::Svg, path: None }))
 .agents(Agents::Mcp, "The current sheet.", app::svg_path_params),

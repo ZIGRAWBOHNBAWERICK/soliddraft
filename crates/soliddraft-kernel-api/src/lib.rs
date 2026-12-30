@@ -2700,6 +2700,17 @@ pub trait Kernel: Send + Sync {
         self.source_solids(format, source)
     }
 
+    /// The names the file itself gives its bodies, by the keys of
+    /// [`source_solids`](Self::source_solids). A body the file leaves unnamed has no entry.
+    fn source_body_labels(
+        &self,
+        format: ImportFormat,
+        source: &[u8],
+    ) -> KernelResult<std::collections::BTreeMap<String, String>> {
+        let _ = (format, source);
+        Ok(Default::default())
+    }
+
     /// Reads the file of an import that is about to be built, as the import will, and keeps the
     /// read for it. A build may do less work than the first import of the file could, so the
     /// caller asks for this before the build's allowance starts.

@@ -714,14 +714,14 @@ fn shortcuts_page_lists_registry_searches_assigns_clears_resets_swaps_and_preset
     w.run_steps(2);
     w.get_by_role_and_label(Role::TextInput, "Search commands").type_text("fit");
     w.run_steps(3);
-    click(&mut w, "Clear Fit");
-    assert!(w.query_by_label("Fit: None").is_some());
+    click(&mut w, "Clear Zoom to fit");
+    assert!(w.query_by_label("Zoom to fit: None").is_some());
     click(&mut w, "Reset all");
-    assert!(w.query_by_label("Fit: F6").is_some(), "Reset all restores the chosen preset");
+    assert!(w.query_by_label("Zoom to fit: F6").is_some(), "Reset all restores the chosen preset");
 
     w.get_by_role_and_label(Role::RadioButton, "SolidDraft").click();
     w.run_steps(3);
-    assert!(w.query_by_label("Fit: Z").is_some());
+    assert!(w.query_by_label("Zoom to fit: Z").is_some());
     assert_eq!(shortcut(&w, "view_front"), "F");
     assert_eq!(shortcut(&w, "normal_to"), "N");
     assert_eq!(file_json(&dir)["shortcuts"]["preset"], "soliddraft");
@@ -741,7 +741,7 @@ fn reset_warns_for_secondary_workspace_aliases_and_restores_all_of_them() {
     w.run_steps(2);
     w.get_by_role_and_label(Role::TextInput, "Search commands").type_text("fit");
     w.run_steps(3);
-    click(&mut w, "Reset Fit");
+    click(&mut w, "Reset Zoom to fit");
     let conflict = w.state().shortcut_conflict.as_ref().expect("drawing Z requires confirmation");
     assert_eq!(conflict.with, ["drawing_section"], "model Front's F does not conflict with drawing Fit's F");
     assert_eq!(file_json(&dir)["shortcuts"]["overrides"]["drawing_section"], "Z", "nothing displaced yet");
@@ -752,6 +752,6 @@ fn reset_warns_for_secondary_workspace_aliases_and_restores_all_of_them() {
     assert!(shortcuts.keys_of("drawing_section").is_empty());
     assert_eq!(shortcuts.shortcut_text("view_front").as_deref(), Some("F"), "Front keeps its unrelated key");
     assert_eq!(settings::shortcuts(), *shortcuts, "all restored aliases survive a reload");
-    click(&mut w, "Reset Fit");
+    click(&mut w, "Reset Zoom to fit");
     assert!(w.state().shortcut_conflict.is_none(), "resetting an unchanged default has no false conflict");
 }

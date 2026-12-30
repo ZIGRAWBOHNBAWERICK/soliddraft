@@ -8,6 +8,8 @@
 mod agreed_cases;
 #[path = "ai_settings.rs"]
 mod ai_settings;
+#[path = "answers_in_place.rs"]
+mod answers_in_place;
 #[path = "app_tools.rs"]
 mod app_tools;
 #[path = "appearance_panel.rs"]

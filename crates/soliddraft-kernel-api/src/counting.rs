@@ -165,6 +165,14 @@ impl Kernel for Counting {
         self.inner.source_solid_names(format, source)
     }
 
+    fn source_body_labels(
+        &self,
+        format: crate::ImportFormat,
+        source: &[u8],
+    ) -> KernelResult<std::collections::BTreeMap<String, String>> {
+        self.inner.source_body_labels(format, source)
+    }
+
     fn read_import(&self, format: crate::ImportFormat, request: &crate::ImportStepRequest<'_>) -> KernelResult<()> {
         self.inner.read_import(format, request)
     }

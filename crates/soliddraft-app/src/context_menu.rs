@@ -686,7 +686,7 @@ fn label(state: &AppState, command: &CommandSpec) -> String {
         "drawing_detail" => "Detail view".into(),
         "drawing_smart_dimension" => "Smart Dimension".into(),
         "mouse_buttons" => "Mouse buttons…".into(),
-        _ => command.label_in(state),
+        _ => command.tile_in(state),
     }
 }
 

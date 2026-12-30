@@ -314,6 +314,7 @@ fn pane_header(ui: &mut egui::Ui, state: &AppState, pane: Pane) -> bool {
 
 /// Mount point for the Feature Panel & Appearance controls inside the `Props` stacked pane.
 fn props_pane(ui: &mut egui::Ui, state: &mut AppState) {
+    crate::answers::host(ui, state, crate::answers::Host::Props);
     egui::ScrollArea::vertical().id_salt("d1_props_scroll").auto_shrink([false, false]).show(ui, |ui| {
         egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 8)).show(ui, |ui| {
             if state.assembly.is_active() {

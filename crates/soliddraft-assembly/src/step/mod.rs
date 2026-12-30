@@ -408,14 +408,17 @@ pub(crate) fn import_solids(
             ImportFormat::Mesh => Vec::new(),
             format => kernel.source_solid_names(format, &file.source).map_err(|e| e.to_string())?,
         };
+        let labels = kernel.source_body_labels(file.format, &file.source).unwrap_or_default();
+        let named = |solid: Option<&String>| {
+            let mut one = file.clone();
+            one.source_solid = solid.cloned().or(one.source_solid);
+            one.take_body_name(&solids, &labels);
+            one
+        };
         if solids.len() > 1 {
-            selected.extend(solids.into_iter().map(|entity| {
-                let mut one = file.clone();
-                one.source_solid = Some(entity);
-                one
-            }));
+            selected.extend(solids.iter().map(|entity| named(Some(entity))));
         } else {
-            selected.push(file.clone());
+            selected.push(named(None));
         }
     }
     let import = |imports: &[ImportStepFeature]| -> Result<PartDocument, String> {

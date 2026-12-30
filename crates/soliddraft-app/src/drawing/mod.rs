@@ -713,6 +713,8 @@ pub struct DrawingSession {
     pub snap: bool,
     pub needs_fit: bool,
     pub message: Option<(String, Instant)>,
+    /// A refusal not yet shown where the user is looking.
+    pub(crate) answer: Option<(String, crate::state::NoteKind)>,
     /// Where exports go without asking; set by automation.
     pub export_dir: Option<PathBuf>,
     pub last_export: Option<PathBuf>,
@@ -772,6 +774,7 @@ impl DrawingSession {
             snap: true,
             needs_fit: true,
             message: None,
+            answer: None,
             export_dir: None,
             last_export: None,
             seen_version: 0,
@@ -802,9 +805,12 @@ impl DrawingSession {
         self.message = Some((text.into(), Instant::now()));
     }
 
-    /// Shows why something was refused, in the user's words.
+    /// Shows why something was refused, or what to do first, in the user's words: on the
+    /// status bar, and where the user is looking.
     pub fn refuse(&mut self, why: impl AsRef<str>) {
-        self.say(crate::geometry_message::for_user(why.as_ref()));
+        let why = crate::geometry_message::for_user(why.as_ref());
+        self.answer = Some((why.clone(), crate::state::NoteKind::Refused));
+        self.say(why);
     }
 
     fn commit_title_draft(&mut self) -> Result<(), String> {
@@ -1524,12 +1530,12 @@ fn review_revisions(state: &mut AppState, baseline: Option<PathBuf>) {
     use crate::review::{SavedDrawing, SavedRevision};
     let Some(s) = state.drawing.session.as_mut() else { return };
     let Some(drawing_path) = s.doc.path.clone().filter(|_| !s.doc.dirty) else {
-        s.say("Save the drawing first: the review reads the saved drawing");
+        s.refuse("Save the drawing first: the review reads the saved drawing");
         return;
     };
     // The candidate is the saved revision the drawing shows, not a live part with its id.
     let Some(candidate_path) = s.saved_model_file() else {
-        s.say("The saved part revision this drawing shows was not found, so there is no candidate to review");
+        s.refuse("The saved part revision this drawing shows was not found, so there is no candidate to review");
         return;
     };
     let baseline =
@@ -1686,7 +1692,7 @@ pub fn apply(state: &mut AppState, ctx: &egui::Context, action: DrawingAction) {
     match action {
         DrawingAction::MakeDrawing => {
             if state.doc.display_body().is_none() {
-                state.note("Make drawing needs a body; extrude something first", NoteKind::Info);
+                state.note("Make drawing needs a body; extrude something first", NoteKind::Refused);
                 return;
             }
             state.editor = None;
@@ -1786,7 +1792,7 @@ pub fn apply(state: &mut AppState, ctx: &egui::Context, action: DrawingAction) {
             if let Some(s) = state.drawing.session.as_mut() {
                 match undo(s) {
                     Some(l) => s.say(format!("Undid {l}")),
-                    None => s.say("Nothing to undo"),
+                    None => s.refuse("Nothing to undo"),
                 }
             }
         }
@@ -1794,7 +1800,7 @@ pub fn apply(state: &mut AppState, ctx: &egui::Context, action: DrawingAction) {
             if let Some(s) = state.drawing.session.as_mut() {
                 match redo(s) {
                     Some(l) => s.say(format!("Redid {l}")),
-                    None => s.say("Nothing to redo"),
+                    None => s.refuse("Nothing to redo"),
                 }
             }
         }
@@ -1829,7 +1835,7 @@ pub fn apply(state: &mut AppState, ctx: &egui::Context, action: DrawingAction) {
                 if let DrawingTool::PlaceView(PlaceKind::Projected { parent }) = &t
                     && s.doc.drawing.view(*parent).is_none()
                 {
-                    s.say("Select the view to fold the new view off first");
+                    s.refuse("Select the view to fold the new view off first");
                     return;
                 }
                 let prompt = t.prompt(0);
@@ -1937,7 +1943,7 @@ pub fn apply(state: &mut AppState, ctx: &egui::Context, action: DrawingAction) {
                 path.or_else(|| crate::platform::save_path("Save markup", "Review markup", "json", "review.json"));
             let Some(path) = path else { return };
             match review.save_markup(&path) {
-                Ok(()) => state.note(format!("Saved {}", path.display()), NoteKind::Ok),
+                Ok(()) => state.note(format!("Saved {}", path.display()), NoteKind::Answer),
                 Err(e) => state.note(format!("The markup was not saved: {e}"), NoteKind::Error),
             }
         }
@@ -2268,7 +2274,7 @@ pub(crate) fn export_sheet(state: &mut AppState, format: export::Format, path: O
                 n => format!(" · {n} curve{} approximate", if n == 1 { "" } else { "s" }),
             };
             s.say(format!("Exported {}{approximate}", path.display()));
-            state.note(format!("Exported {}", path.display()), NoteKind::Ok);
+            state.note(format!("Exported {}", path.display()), NoteKind::Answer);
         }
         Err(e) => {
             s.refuse(&e);

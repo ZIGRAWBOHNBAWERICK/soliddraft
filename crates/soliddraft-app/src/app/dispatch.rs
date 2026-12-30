@@ -191,10 +191,11 @@ impl SolidDraftApp {
     }
 
     /// Opens the form OK closed again, with the values it had and why they were refused.
-    /// The reason shows in the form's message area, not the status bar, and is no
-    /// diagnostic: the shape is unsupported, nothing went wrong.
+    /// The reason shows in the form's message area, and the status bar keeps its copy; it
+    /// is no diagnostic: the shape is unsupported, nothing went wrong.
     fn refuse(&mut self, Reopen { target, params, then_feature, left_sketch, opened }: Reopen, why: String) {
         self.open_editor(target, params);
+        self.state.note_shown_in_form(why.as_str(), NoteKind::Refused);
         if let Some(editor) = self.state.editor.as_mut() {
             (editor.opened, editor.opening) = (opened, false);
             editor.then_feature = then_feature;
@@ -520,7 +521,7 @@ impl SolidDraftApp {
                 use crate::assembly::{AssemblyAction, ComponentPart};
                 let path = path.or_else(|| self.state.assembly.session.as_ref().and_then(crate::assembly::edit_target));
                 let Some(path) = path else {
-                    return self.state.note("Select a component to edit its part in context", NoteKind::Info);
+                    return self.state.note("Select a component to edit its part in context", NoteKind::Refused);
                 };
                 // What an earlier request still waited for goes with it.
                 (self.state.assembly.entering, self.state.assembly.sketch_on) = (None, None);
@@ -540,7 +541,7 @@ impl SolidDraftApp {
             }
             AppAction::Assembly(crate::assembly::AssemblyAction::Sketch) => {
                 let Some((path, face)) = crate::assembly::flat_face(&self.state) else {
-                    return self.state.note("Click a flat face of a part first", NoteKind::Info);
+                    return self.state.note("Click a flat face of a part first", NoteKind::Refused);
                 };
                 let edit = crate::assembly::AssemblyAction::EditPartInContext(Some(path.clone()));
                 self.apply(ctx, AppAction::Assembly(edit));
@@ -578,7 +579,7 @@ impl SolidDraftApp {
                         self.apply(ctx, AppAction::Assembly(AssemblyAction::ShowPart));
                         self.open_bytes(&name, &bytes);
                     }
-                    Err(why) => self.state.note(why, NoteKind::Info),
+                    Err(why) => self.state.note(why, NoteKind::Refused),
                 }
             }
             AppAction::CancelBuild => {
@@ -598,7 +599,8 @@ impl SolidDraftApp {
             }
             AppAction::Undo if self.state.form().is_some() => {
                 if !self.state.form().is_some_and(crate::form::FormEditor::undo) {
-                    self.state.note("Nothing to undo in the shape. Cancel leaves the part as it was", NoteKind::Info);
+                    self.state
+                        .note("Nothing to undo in the shape. Cancel leaves the part as it was", NoteKind::Refused);
                 }
             }
             AppAction::Redo if self.state.form().is_some() => {
@@ -764,7 +766,7 @@ impl SolidDraftApp {
                         .and_then(|f| f.sketch())
                         .is_some_and(|s| s.sketch.constraint(constraint).is_some_and(|c| c.is_reference()));
                     if measured {
-                        return self.state.note("A measured dimension: change a driving one", NoteKind::Info);
+                        return self.state.note("A measured dimension: change a driving one", NoteKind::Refused);
                     }
                     self.apply(ctx, AppAction::EditSketch(sketch));
                     if crate::sketch_values::links(self.state.doc.model(), sketch).contains_key(&constraint) {
@@ -806,7 +808,7 @@ impl SolidDraftApp {
                     return;
                 };
                 match crate::pmi::ribbon_package(&mut self.state, &path) {
-                    Ok(text) => self.state.note(text, NoteKind::Info),
+                    Ok(text) => self.state.note(text, NoteKind::Answer),
                     Err(error) => self.state.note(error, NoteKind::Error),
                 }
             }
@@ -1079,7 +1081,7 @@ impl SolidDraftApp {
                     Some(n) => {
                         self.state.viewport.camera.look_along(glam::Vec3::new(n.x as f32, n.y as f32, n.z as f32))
                     }
-                    None => self.state.note("Select a planar face, a plane or a sketch first", NoteKind::Info),
+                    None => self.state.note("Select a planar face, a plane or a sketch first", NoteKind::Refused),
                 }
             }
             AppAction::ZoomFit => {
@@ -1470,7 +1472,7 @@ impl SolidDraftApp {
                 match written {
                     Ok(size) => {
                         let text = crate::sheet_metal::tools::size_text(size);
-                        self.state.note(format!("Exported {} · {text}", path.display()), NoteKind::Ok);
+                        self.state.note(format!("Exported {} · {text}", path.display()), NoteKind::Answer);
                     }
                     Err(e) => {
                         self.state.note(format!("Export: {}", crate::geometry_message::for_user(&e)), NoteKind::Error)
@@ -1573,7 +1575,7 @@ impl SolidDraftApp {
                     match soliddraft_document::journal::export(&source, &path) {
                         Ok(()) => self.state.note(
                             "Crash report journal saved with personal paths replaced. Review it before sharing.",
-                            NoteKind::Ok,
+                            NoteKind::Answer,
                         ),
                         Err(e) => self.state.note(format!("Cannot save crash report journal: {e}"), NoteKind::Error),
                     }

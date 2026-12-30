@@ -2567,6 +2567,14 @@ impl Kernel for CatallaxKernel {
         self.observe("source_solids", || import::source_solids(self, format, source))
     }
 
+    fn source_body_labels(
+        &self,
+        format: ImportFormat,
+        source: &[u8],
+    ) -> KernelResult<std::collections::BTreeMap<String, String>> {
+        self.observe("source_body_labels", || import::source_body_labels(format, source))
+    }
+
     fn read_import(&self, format: ImportFormat, request: &ImportStepRequest<'_>) -> KernelResult<()> {
         self.observe("source_solids", || import::read_ahead(self, format, request))
     }

@@ -604,7 +604,7 @@ fn file_menu_contents(ui: &mut egui::Ui, st: &mut AppState) {
         if crate::sheet_metal::tools::is_sheet_metal(&st.doc) {
             menu_command(ui, st, "export_flat_dxf", "Export flat pattern DXF…");
         }
-        menu_command(ui, st, "manufacturing_package", "Export manufacturing package…");
+        menu_command(ui, st, "manufacturing_package", "Export drawing and files…");
     }
 
     ui.separator();

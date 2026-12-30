@@ -263,7 +263,7 @@ pub(crate) fn poll(state: &mut AppState) {
 /// in the answer it waits for or with the next message.
 fn ended(state: &mut AppState, job: &Job, done: Result<(Glb, String), (String, NoteKind)>) {
     let (said, kind) = match &done {
-        Ok((made, said)) => (said.clone(), if made.notes.is_empty() { NoteKind::Ok } else { NoteKind::Info }),
+        Ok((_, said)) => (said.clone(), NoteKind::Answer),
         Err((why, kind)) => (why.clone(), *kind),
     };
     behind::wrote(state, &job.path, done.as_ref().map(|_| vec![job.path.clone()]).map_err(|(why, _)| why.clone()));

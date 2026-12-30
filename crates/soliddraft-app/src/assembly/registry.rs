@@ -141,13 +141,15 @@ pub(super) fn registry() -> Vec<CommandSpec> {
             .when(|s| crate::assembly::aimed_part(s).is_some())
             .hint(|s| crate::assembly::aimed_part(s).is_none().then(|| "Select a part".to_owned()))
             .app_only("It shows the part's tab; agents open the part file itself"),
-        cmd("assembly_move", "Move", Icon::Pan, "Type where the selected component is and how it is turned")
+        cmd("assembly_move", "Move component", Icon::Pan, "Type where the selected component is and how it is turned")
+            .tile("Move")
             .assembly()
             .run(|_| AppAction::Assembly(AssemblyAction::Move))
             .when(|s| crate::assembly::held(s).is_none())
             .hint(crate::assembly::held)
             .app_only("It opens the placement fields; assembly_drag moves a component without them"),
-        cmd("assembly_hide", "Hide", Icon::Eye, "Hide the selected components, or show them again")
+        cmd("assembly_hide", "Hide component", Icon::Eye, "Hide the selected components, or show them again")
+            .tile("Hide")
             .assembly()
             .label_now(|s| crate::assembly::all_hidden(s).then(|| "Show".to_owned()))
             .run(|s| AppAction::Assembly(AssemblyAction::HideChosen(!crate::assembly::all_hidden(s))))
@@ -226,7 +228,8 @@ pub(super) fn registry() -> Vec<CommandSpec> {
                 fixed_params,
             )
             .undo(Undo::Step),
-        cmd("assembly_update", "Update", Icon::Tree, "Take the newest version of every part together and solve the mates on them")
+        cmd("assembly_update", "Update components", Icon::Tree, "Take the newest version of every part together and solve the mates on them")
+            .tile("Update")
             .assembly()
             .on(Tab::Assembly, "Component", Core)
             .run(|_| AppAction::Assembly(AssemblyAction::Update))

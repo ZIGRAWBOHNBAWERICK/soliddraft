@@ -1222,6 +1222,11 @@ pub(crate) fn readout(ui: &mut egui::Ui, text: impl Into<String>) {
     ui.add(egui::Label::new(&text).truncate()).on_hover_text(text);
 }
 
+/// What to do, or what will be done, in a sentence: read whole, so it wraps where a value is cut.
+fn instruction(ui: &mut egui::Ui, text: &str) {
+    ui.add(egui::Label::new(text).wrap());
+}
+
 fn axis(ui: &mut egui::Ui, name: &str, value: &mut soliddraft_kernel_api::Vec3) {
     use soliddraft_kernel_api::Vec3;
     choice(
@@ -1428,7 +1433,7 @@ fn shared(
         }
         Key::Contours => {
             if choices.thin.is_some() {
-                readout(ui, "A thin feature follows every curve of the sketch");
+                instruction(ui, "A thin feature follows every curve of the sketch");
                 return;
             }
             if context.contours.is_empty() {
@@ -2289,9 +2294,7 @@ pub(crate) fn render(
                 actions.push(AppAction::StartSketchOn(SketchPlane::Feature { feature: id, offset: 0.0 }));
             }
         }
-        (EditorParams::PickSketch(_), Key::SketchPrompt) => {
-            readout(ui, "Pick a sketch, or a plane or face to draw one on")
-        }
+        (EditorParams::PickSketch(_), Key::SketchPrompt) => instruction(ui, "Pick a sketch, plane or flat face"),
         (EditorParams::PickSketch(feature), Key::NewSketch) => {
             if ui.button("New sketch").on_hover_text("Draw the profile on a plane or flat face").clicked() {
                 actions.push(AppAction::NewSketchFor(*feature));

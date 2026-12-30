@@ -255,6 +255,16 @@ impl AssemblyState {
         self.session.as_ref().is_some_and(AssemblySession::holding)
     }
 
+    /// Closes whatever panel has the properties' place. One has it at a time, so a command that
+    /// opens one calls this first and then [`AppState::show_properties`].
+    pub(crate) fn close_panels(&mut self) {
+        (self.mate.open, self.form.open, self.interference.open, self.configure.open) = (false, false, false, false);
+        self.report.open = None;
+        self.part_ops = Default::default();
+        self.cuts = Default::default();
+        self.screws = Default::default();
+    }
+
     fn checks(&self) -> Checks {
         Checks {
             collision: self.collision_drag,
@@ -1180,6 +1190,8 @@ fn install(state: &mut AppState, mut session: AssemblySession) {
     session.viewport.references = state.viewport.references;
 
     state.assembly.opening = None;
+    // Its panels were about the assembly before it.
+    state.assembly.close_panels();
     state.assembly.form = crate::subassembly::Draft::default();
     crate::interference::motion::stop(state, crate::interference::motion::Asker::Panel);
     crate::interference::beside::stop(state, crate::interference::motion::Asker::Panel);
@@ -1188,9 +1200,6 @@ fn install(state: &mut AppState, mut session: AssemblySession) {
     state.assembly.last_part = None;
     state.assembly.mate.clear_controller_values();
     state.assembly.in_context = None;
-    state.assembly.part_ops = Default::default();
-    state.assembly.cuts = Default::default();
-    state.assembly.screws = Default::default();
     state.assembly.keep_unsaved_of(&session.doc);
     state.assembly.session = Some(session);
     state.assembly.active = true;
@@ -1313,18 +1322,14 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
         }
         AssemblyAction::Move => {
             let a = &mut state.assembly;
-            // The panels that take the placement fields' room.
-            (a.mate.open, a.form.open, a.interference.open, a.configure.open) = (false, false, false, false);
-            (a.report.open, a.part_ops.open, a.cuts.open) = (None, None, None);
-            a.screws = Default::default();
+            // The panels take the placement fields' room.
+            a.close_panels();
             let push = a.physical_dynamics;
             if let Some(s) = a.session.as_mut() {
                 s.type_placement = true;
                 s.show_handle(true, push);
             }
-            if !state.pane_shown(crate::panels::Pane::Props) {
-                state.options_details = true;
-            }
+            state.show_properties();
         }
         AssemblyAction::SetConfiguration(component, name) => {
             if let Some(s) = state.assembly.session.as_mut() {

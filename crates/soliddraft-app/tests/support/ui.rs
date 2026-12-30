@@ -493,9 +493,6 @@ pub fn run_command(app: &mut App, id: &str) {
     let command = soliddraft_app::commands::get(id).unwrap_or_else(|| panic!("unregistered command {id}"));
     app.state_mut().state.run_command(command);
     settle_command(app);
-    if matches!(id, "sketch_diagnostics" | "check_sketch_feature") && app.state().state.in_sketch() {
-        open_options(app);
-    }
 }
 
 // Projection-based clicks must use the camera pose that will receive them.

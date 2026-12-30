@@ -15,7 +15,7 @@ fn chosen(s: &AppState) -> bool {
 }
 
 fn lit(s: &AppState, operation: Operation) -> bool {
-    s.assembly.part_ops.open == Some(operation)
+    s.assembly.part_ops.open == Some(operation) && s.properties_shown()
 }
 
 pub(crate) fn commands() -> Vec<CommandSpec> {

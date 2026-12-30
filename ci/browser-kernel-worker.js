@@ -4,9 +4,10 @@
 //
 // Mass properties run in the browser's kernel worker, not on the interface thread: the
 // page asks, the worker rebuilds the part on its own kernel and answers, and no task on
-// the page's thread runs long meanwhile. Each measurement ends when the Details panel
-// draws the worker's volume, read from the rows it drew (`shown_details`), since the
-// canvas has no text. A worker that fails leaves the page its part, and the next request
+// the page's thread runs long meanwhile. The Props pane starts closed; Mass props opens
+// it, for a selected feature and, with nothing selected, for the part's body. Each
+// measurement ends when that pane draws the worker's volume, read from the rows it drew
+// (`shown_details`), since the canvas has no text. A worker that fails leaves the page its part, and the next request
 // starts a new worker. The user reads plain words, under a dimension (`shown_notes`) and
 // in the feature's Error row, and the reason goes to the console. An answer that arrives after its part was
 // replaced is not shown, and a measured block's volume is not shown for an identical
@@ -168,18 +169,33 @@ async function openDetails(title, what) {
   check(drawn && drawn.selected === title && drawn.details, `${what}: ${title} is not selected with Details drawn`);
   await click([Math.round(drawn.details.x), Math.round(drawn.details.y)]);
 }
-// Selects a feature tree row while the options panel is closed, and waits until Details
-// draws the feature `title` for it.
-async function select(row, title, what) {
-  await click([TREE, row]);
-  await openDetails(title, what);
+// Whether Mass props has opened the Props pane, which then stays and draws the same rows as
+// the options panel.
+let pane = false;
+async function titled(title, what) {
   let drawn = null;
   for (let i = 0; i < 100; i++) {
+    if (pane) await nudge();
     drawn = await shown();
-    if (drawn && drawn.title === title) return close(what);
+    if ((drawn && drawn.title) === title) return;
     await page.wait(100);
   }
-  throw new Error(`${what}: Details shows ${JSON.stringify(drawn && drawn.title)}, not ${title}`);
+  throw new Error(`${what}: the panel shows ${JSON.stringify(drawn && drawn.title)}, not ${title}`);
+}
+// Selects a feature tree row while the options panel is closed, and waits until the pane,
+// or Details while it is closed, draws the feature `title` for it.
+async function select(row, title, what) {
+  await click([TREE, row]);
+  if (pane) return titled(title, what);
+  await openDetails(title, what);
+  await titled(title, what);
+  await close(what);
+}
+// Takes the selection away. The pane then draws no rows.
+async function selectNothing(what) {
+  await page.eval(() => { document.getElementById('soliddraft').focus(); return true; });
+  await page.press('Escape');
+  await titled(null, what);
 }
 // Waits until the page has sent its `count`th kernel job.
 async function sent(count, what) {
@@ -191,32 +207,36 @@ async function sent(count, what) {
   throw new Error(`${what}: Mass props sent no kernel job. Trace: ${JSON.stringify(trace)}`);
 }
 async function volumeShown(volume, what) {
-  const wanted = `${Math.round(volume)} mm³`;
+  const wanted = `${Math.round(volume * 100) / 100} mm³`;
   let rows = {};
   for (let i = 0; i < 100; i++) {
     rows = await details();
     if (rows.Volume === wanted) return;
     await page.wait(100);
   }
-  throw new Error(`${what}: Details shows ${JSON.stringify(rows.Volume)}, not ${wanted}`);
+  throw new Error(`${what}: the Props pane shows ${JSON.stringify(rows.Volume)}, not ${wanted}`);
 }
 
-// One timing window: ask for the selected row's mass properties and wait until Details
-// draws the answer. Nothing on the page's thread may run 250 ms or more meanwhile.
+// One timing window: ask for the mass properties of a row, or with no row of the part, and
+// wait until the Props pane draws the answer under `title`. Nothing on the page's thread
+// may run 250 ms or more meanwhile.
 async function measure(row, title, count, what) {
-  await select(row, title, what);
+  if (row) await select(row, title, what);
+  else await selectNothing(what);
   await page.eval(() => { window.longTasks = []; return true; });
   await click(MASS);
   const answer = await answered(count, what);
   check('answer' in answer, `${what} failed in the worker: ${JSON.stringify(answer)}`);
   const result = JSON.parse(answer.answer);
   check(result.ok && result.ok.volume > 0, `${what} answered no properties: ${answer.answer}`);
-  await openDetails(title, what);
+  pane = true;
+  await titled(title, what);
   await volumeShown(result.ok.volume, what);
+  const said = await details();
+  for (const row of ['Surface area', 'Mass', 'Centre of mass', 'Mass error']) check(said[row], `${what}: the Props pane has no ${row}`);
   const longest = await page.eval(() => Math.max(0, ...window.longTasks));
   console.log(`${what}: volume ${result.ok.volume} mm³ drawn; longest page task ${longest} ms`);
   check(longest < 250, `${what} blocked the page for ${longest} ms`);
-  await close(what);
   return result.ok.volume;
 }
 
@@ -274,7 +294,7 @@ const late = await answered(4, 'the replaced part');
 check('answer' in late && JSON.parse(late.answer).ok?.volume > 0 && late.at > replaced,
   'The whole part did not receive a successful worker answer after replacement');
 
-// A new part with one 60 x 40 x 20 mm block, selected, with Details open. A new part's
+// A new part with one 60 x 40 x 20 mm block, selected. A new part's
 // kernel numbers its bodies from the start, so two such blocks have the same body id.
 async function block(what) {
   await click(PART);
@@ -296,17 +316,14 @@ async function block(what) {
   await page.wait(1000);
   await click(INSPECT);
   await page.wait(500);
-  await click([TREE, ROW.first]);
-  await openDetails('Boss-Extrude1', what);
-  for (let i = 0; i < 100 && (await shown())?.title !== 'Boss-Extrude1'; i++) await page.wait(100);
+  await select(ROW.first, 'Boss-Extrude1', what);
   const rows = await details();
   check(rows['Profile'] === 'Rectangle 60 × 40 on Top plane', `${what} is not the block: ${JSON.stringify(rows)}`);
   check(!('Volume' in rows), `${what} shows a volume it never measured: ${rows.Volume}`);
-  await close(what);
 }
 
 await block('The part that replaced the sample');
-const first = await measure(ROW.first, 'Boss-Extrude1', 5, 'The first new part\'s block');
+const first = await measure(null, 'Solid body', 5, 'The first new part, with nothing selected');
 check(first === 48000, `The 60 x 40 x 20 mm block measured ${first} mm³`);
 await newPart('A second new part');
 await page.wait(1500);
@@ -334,7 +351,6 @@ const note = expected => async () => (await notes()).find(line => line === expec
 await select(ROW.first, 'Boss-Extrude1', 'The block, to measure in a worker that traps');
 await page.eval(() => { window.trapKernelJob = true; return true; });
 await click(MASS);
-await openDetails('Boss-Extrude1', 'Mass props in a worker that traps');
 const STOPPED = 'The operation stopped unexpectedly. Try again.';
 await reads('Mass props in a worker that traps', STOPPED, note(STOPPED));
 await logged('panicked at a test', 'The trapped worker');
@@ -352,6 +368,8 @@ await reads('Mass props after an update', UPDATED, note(UPDATED));
 await logged('soliddraft-web-removed.js', 'The missing module');
 
 // The edit builds in a worker too. Its row says the same.
+await openDetails('Boss-Extrude1', 'The edit');
+await page.wait(500);
 const depth = await page.eval(() => JSON.parse(window.wasmBindings.shown_controls())['Dimension value'] || { x: null });
 check(depth.x !== null, 'Details draws no Depth field');
 const textFocused = () => page.eval(() =>

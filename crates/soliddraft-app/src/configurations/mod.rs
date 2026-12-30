@@ -63,14 +63,14 @@ pub const DIRECTIONS: [(&str, DVec3); 6] = [
 
 pub fn apply(state: &mut AppState, action: ConfigureAction) {
     if action == ConfigureAction::Toggle {
-        let d = &mut state.assembly.configure;
-        d.open = !d.open;
-        if d.open {
-            state.assembly.mate.open = false;
-            state.assembly.interference.open = false;
+        let open = !(state.assembly.configure.open && state.properties_shown());
+        state.assembly.close_panels();
+        state.assembly.configure.open = open;
+        if open {
+            state.show_properties();
+        } else {
+            state.options_details = false;
         }
-        // Where the property area is a sheet, as in the browser, the panel opens it.
-        state.options_details = d.open;
         return;
     }
     let distance = state.assembly.configure.distance;
@@ -256,7 +256,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         )
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::DragValue, true, "Explode distance"));
     });
-    ui.label(format!("Pull an arrow on the {chosen} chosen, or move them along:"));
+    ui.label(match chosen {
+        0 => "Choose the parts to move, in the tree or the view.".to_owned(),
+        1 => "Pull an arrow on the chosen part, or move it along:".to_owned(),
+        n => format!("Pull an arrow on the {n} chosen parts, or move them along:"),
+    });
     ui.horizontal_wrapped(|ui| {
         for (label, direction) in DIRECTIONS {
             if ui.add_enabled(chosen > 0, egui::Button::new(label)).clicked() {

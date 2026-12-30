@@ -254,34 +254,28 @@ fn whereabouts(doc: &AssemblyDocument, path: &OccurrencePath) -> &'static str {
     }
 }
 
-/// Closes every other assembly panel.
-fn alone(state: &mut AppState) {
-    state.assembly.mate.open = false;
-    state.assembly.interference.open = false;
-    state.assembly.configure.open = false;
-    state.assembly.form.open = false;
-    state.assembly.report.open = None;
-    state.assembly.part_ops = Default::default();
-    // Where the property area is a sheet, as in the browser, the panel opens it.
-    state.options_details = true;
+/// Shows the panel with `draft`, in place of any other of the assembly.
+fn alone(state: &mut AppState, draft: Draft) {
+    state.assembly.close_panels();
+    state.assembly.cuts = draft;
+    state.show_properties();
 }
 
 pub(super) fn open(state: &mut AppState, tool: CutTool) {
-    if state.assembly.cuts.open == Some(tool) && state.assembly.cuts.editing.is_none() {
+    if state.assembly.cuts.open == Some(tool) && state.assembly.cuts.editing.is_none() && state.properties_shown() {
         return super::close(state);
     }
     if state.assembly.session.is_none() {
         return;
     }
-    state.assembly.cuts = Draft { open: Some(tool), ..Draft::default() };
-    alone(state);
+    alone(state, Draft { open: Some(tool), ..Draft::default() });
 }
 
 pub(super) fn edit(state: &mut AppState, id: u32) {
     let Some(s) = state.assembly.session.as_mut() else { return };
     let Some(cut) = s.doc.assembly().cut(id).cloned() else { return };
-    state.assembly.cuts = Draft::of(cut, &mut s.doc);
-    alone(state);
+    let draft = Draft::of(cut, &mut s.doc);
+    alone(state, draft);
 }
 
 pub(super) fn pick(state: &mut AppState, path: &OccurrencePath, origin: DVec3, dir: DVec3) {

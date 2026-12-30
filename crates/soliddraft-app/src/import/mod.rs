@@ -663,10 +663,10 @@ fn finish_in(
         Ok((_, refusals)) => {
             state.import_refusals.retain(|r| r.file != file || r.format != format);
             if !refusals.is_empty() {
-                report::keep_refusal(state, file, format, refusals.join(" "));
+                report::keep_refusal(state, file.clone(), format, refusals.join(" "));
             }
         }
-        Err(CommitError::Refused(reason)) => report::keep_refusal(state, file, format, reason.clone()),
+        Err(CommitError::Refused(reason)) => report::keep_refusal(state, file.clone(), format, reason.clone()),
         Err(CommitError::Review(_)) => {}
     }
     if result.is_ok() {

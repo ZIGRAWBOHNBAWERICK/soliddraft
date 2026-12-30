@@ -86,7 +86,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
                 }
                 ui.add_space(8.0);
             } else if tab == Tab::Part(RibbonTab::Sketch) {
-                ui.add_space(6.0 + PILL + ui.spacing().item_spacing.x + 8.0);
+                let pill = pill_width(ui) + ui.spacing().item_spacing.x;
+                ui.add_space(6.0 + pill + 8.0);
             }
 
             // Icon-over-label tool cards, left to right. When a tab has more tools than the strip
@@ -608,13 +609,18 @@ fn close_sketch_button(ui: &mut egui::Ui, width: f32) -> egui::Response {
     resp.on_hover_text("Close sketch (Enter)")
 }
 
-fn sketch_status_pill(ui: &mut egui::Ui, status: &crate::sketch::SolveStatus) {
-    // As wide for every state, so the tools beside it stay where they are while drawing.
-    let font = || theme::font_semibold(theme::text::LABEL);
+/// As wide for every state, so the tools beside it stay where they are while drawing.
+fn pill_width(ui: &egui::Ui) -> f32 {
+    let font = theme::font_semibold(theme::text::LABEL);
     let widest = ["Under defined", "Fully defined", "Over defined", "Solver failed"]
-        .map(|text| ui.painter().layout_no_wrap(text.to_owned(), font(), Color32::PLACEHOLDER).size().x)
+        .map(|text| ui.painter().layout_no_wrap(text.to_owned(), font.clone(), Color32::PLACEHOLDER).size().x)
         .into_iter()
         .fold(0.0, f32::max);
+    widest + 20.0
+}
+
+fn sketch_status_pill(ui: &mut egui::Ui, status: &crate::sketch::SolveStatus) {
+    let font = || theme::font_semibold(theme::text::LABEL);
     let (text, fg, bg) = match status {
         crate::sketch::SolveStatus::Empty => ("Empty", theme::muted(), theme::chip()),
         crate::sketch::SolveStatus::UnderDefined => ("Under defined", theme::accent(), theme::accent_soft()),
@@ -624,7 +630,7 @@ fn sketch_status_pill(ui: &mut egui::Ui, status: &crate::sketch::SolveStatus) {
     };
     let words = ui.painter().layout_no_wrap(text.to_owned(), font(), fg);
     // A pill of its own height, not of the strip's.
-    let (pill, response) = ui.allocate_exact_size(vec2(widest + 20.0, words.size().y + 10.0), Sense::hover());
+    let (pill, response) = ui.allocate_exact_size(vec2(pill_width(ui), words.size().y + 10.0), Sense::hover());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, text));
     ui.painter().rect_filled(pill, theme::radii().pill, bg);
     ui.painter().galley(pill.center() - words.size() / 2.0, words, fg);

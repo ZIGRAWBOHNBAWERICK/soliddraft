@@ -682,8 +682,14 @@ impl CommandSpec {
         label
     }
 
-    /// The name on the command's ribbon tile now.
+    /// The name a ribbon card carries for assistive technology, in full. The painted
+    /// caption is shorter where the command has a tile.
     pub fn tile_in(&self, state: &AppState) -> String {
+        self.label_in(state)
+    }
+
+    /// The short caption painted on the command's ribbon tile now.
+    pub fn tile_caption(&self, state: &AppState) -> String {
         match self.tile {
             Some(tile) if (self.label_now)(state).is_none() => tile.to_owned(),
             _ => self.label_in(state),

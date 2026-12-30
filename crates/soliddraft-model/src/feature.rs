@@ -272,6 +272,31 @@ impl FeatureKind {
         )
     }
 
+    /// Whether a mirror can copy this feature by itself. A draft goes with its faces.
+    pub fn can_mirror_feature(&self) -> bool {
+        self.can_pattern_feature() && !matches!(self, Self::Draft(_))
+    }
+
+    /// Whether this feature takes material away and adds none.
+    pub(crate) fn removes_material(&self) -> bool {
+        match self {
+            Self::Hole(_) | Self::Slot(_) => true,
+            Self::Extrude(e) => e.operation == ExtrudeOp::Cut,
+            Self::Revolve(r) => r.operation == ExtrudeOp::Cut,
+            _ => false,
+        }
+    }
+
+    /// Whether this feature is a boss: it joins a swept shape to the body.
+    pub(crate) fn adds_material(&self) -> bool {
+        match self {
+            Self::Extrude(e) => e.operation == ExtrudeOp::Boss,
+            Self::Revolve(r) => r.operation == ExtrudeOp::Boss,
+            Self::Sweep(_) => true,
+            _ => false,
+        }
+    }
+
     /// The features this one reads: its sketch, and the features that made the faces
     /// and edges it references. [`crate::inputs`] declares them.
     pub fn dependencies(&self) -> Vec<FeatureId> {
@@ -979,14 +1004,17 @@ pub enum PlaneRef {
     },
 }
 
-/// The part's body reflected in a plane.
+/// Features, or the part's whole body, reflected in a plane.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MirrorFeature {
     /// The mirror plane.
     pub plane: PlaneRef,
-    /// Unites the reflection with the original when true; keeps only the reflection
-    /// when false.
+    /// For a whole body: unites the reflection with the original when true; keeps only
+    /// the reflection when false. A mirrored feature is always added beside its original.
     pub keep_original: bool,
+    /// The features to mirror. None mirrors the whole body.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<FeatureId>,
 }
 
 /// Faces tilted by an angle about a neutral plane.

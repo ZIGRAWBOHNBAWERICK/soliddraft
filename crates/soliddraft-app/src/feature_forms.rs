@@ -63,6 +63,7 @@ pub enum Key {
     KeepOriginal,
     Body,
     PatternSource,
+    MirrorSource,
     ThickenFaces,
     ThickenSide,
     WrapFace,
@@ -440,11 +441,15 @@ pub fn spec(
         EditorParams::Plastic(form) => {
             (form.part.kind().command(), form.part.kind().icon(), crate::plastic::form::fields(form))
         }
-        EditorParams::Mirror(_) => (
-            "mirror",
-            Icon::Mirror,
-            vec![field(PlaneSource, "Plane", "Plane", 220.0), field(KeepOriginal, "", "Plane", 150.0)],
-        ),
+        EditorParams::Mirror(m) => {
+            let mut fields =
+                vec![field(MirrorSource, "Source", "Source", 220.0), field(PlaneSource, "Plane", "Plane", 220.0)];
+            // A mirrored feature is always added beside its original.
+            if m.sources.is_empty() {
+                fields.push(field(KeepOriginal, "", "Plane", 150.0));
+            }
+            ("mirror", Icon::Mirror, fields)
+        }
         EditorParams::Slot(s) => {
             let mut fields = vec![
                 field(PlaneSource, "Plane", "Plane", 220.0),
@@ -781,6 +786,7 @@ pub(crate) struct Context {
     sweep_radius: f64,
     loft_choices: Vec<(soliddraft_model::LoftProfile, String)>,
     pattern_choices: Vec<(soliddraft_model::FeatureId, String)>,
+    mirror_choices: Vec<(soliddraft_model::FeatureId, String)>,
     /// The grades the kernel builds for a lattice's or a gyroid's field.
     grades: properties::GradeChoices,
     /// Whether the kernel builds a graded wall for the open Shell or Thicken.
@@ -855,6 +861,11 @@ pub(crate) fn context(state: &crate::state::AppState) -> Option<Context> {
                 .filter(|(key, _)| *key != state.doc.active_body)
                 .map(|(key, _)| (key, state.doc.body_name(key)))
                 .collect()
+        } else {
+            Vec::new()
+        },
+        mirror_choices: if matches!(editor.params, EditorParams::Mirror(_)) {
+            properties::mirror_sources(&state.doc, target)
         } else {
             Vec::new()
         },
@@ -1985,6 +1996,11 @@ pub(crate) fn render(
                 crate::number_field::NumberField::new(&mut offset).speed(0.5).range(-100_000.0..=100_000.0),
             );
             set_source(source, plane, offset);
+        }
+        (EditorParams::Mirror(p), Key::MirrorSource) => {
+            properties::mirror_source(ui, &mut p.sources, &context.mirror_choices);
+            // A mirrored feature is added beside its original.
+            p.keep_original |= !p.sources.is_empty();
         }
         (EditorParams::Mirror(p), Key::PlaneSource) => {
             properties::plane_combo(ui, "mirror_plane", &mut p.plane, &context.planes)

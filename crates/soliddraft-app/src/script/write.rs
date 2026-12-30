@@ -305,7 +305,11 @@ pub(super) fn command_for(doc: &Document, kind: &FeatureKind, body: u32, merge: 
         }
         FeatureKind::Mirror(m) => {
             set("plane", json!(plane_ref(doc, &m.plane)?));
-            set("keep_original", json!(m.keep_original));
+            set("keep_original", json!(m.keep_original || !m.sources.is_empty()));
+            if !m.sources.is_empty() {
+                let features = m.sources.iter().map(|id| name(app_id(*id))).collect::<Option<Vec<_>>>()?;
+                set("features", json!(features));
+            }
             "mirror"
         }
         FeatureKind::Shell(s) => {

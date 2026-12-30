@@ -628,6 +628,9 @@ pub(super) fn pattern_layout(layout: &PatternLayout) -> KernelResult<catallax_re
                 "pattern it in one direction, then pattern the result",
             ));
         }
+        PatternLayout::Mirror { .. } => {
+            return Err(KernelError::InvalidInput("A whole body is mirrored by Mirror".into()));
+        }
         PatternLayout::Circular { axis_origin, axis_direction, count, angle_deg } => {
             catallax_recipe::PatternLayout::Circular {
                 axis: Axis {

@@ -4,11 +4,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 use soliddraft_kernel_api::{
-    Aabb, BodyId, BooleanOp, Draft, EdgeId, Extrude, ExtrudeLimit, FaceEdit, FaceId, FacePoint, FaceRole, FaceSupport,
-    Gyroid, HistoryRecord, Hole, HoleDepth, HoleHead, HolePlacement, HoleTip, ImportFormat, ImportOptions, ImportRoute,
-    ImportStepRequest, ImportStepResult, ImportedBody, KernelError, KernelResult, Lattice, Mirror, OpResult, OpTag,
-    Origin, PatternLayout, Plane, Point2, Profile, ShapeEdit, Vec3, as_meant, cannot, drawing::Curve3,
-    scan::ScanDeviation,
+    Aabb, BodyId, BooleanOp, Draft, EdgeId, Extrude, ExtrudeLimit, FaceEdit, FaceId, FaceInfo, FacePoint, FaceRole,
+    FaceSupport, FilletStyle, Gyroid, HistoryRecord, Hole, HoleDepth, HoleHead, HolePlacement, HoleTip, ImportFormat,
+    ImportOptions, ImportRoute, ImportStepRequest, ImportStepResult, ImportedBody, KernelError, KernelResult, Lattice,
+    Mirror, OpResult, OpTag, Origin, PatternLayout, Plane, Point2, Profile, ShapeEdit, Topology, Vec3, as_meant,
+    cannot, drawing::Curve3, scan::ScanDeviation,
 };
 
 use crate::derived::{self, Sources};
@@ -2885,22 +2885,30 @@ impl Document {
         };
         let tag = OpTag::new(format!("{}.pattern", f.id));
         let result = if let Some(source) = p.source {
-            let Some(index) = self.built_index(source) else {
-                return Built::failed(current, "The pattern source feature is missing");
-            };
-            let feature = &self.features[index];
-            if feature.suppressed || !feature.kind.can_pattern_feature() {
-                return Built::failed(current, "Select an unsuppressed boss, cut, hole or local treatment to pattern");
+            match self.copied_feature(source, "pattern") {
+                Ok(found) => self.kernel.pattern_feature(&tag, body, found.result, found.before, &layout),
+                Err(why) => return Built::failed(current, why),
             }
-            let Some(source) = self.built[index].output.filter(|_| self.built[index].status.is_ok()) else {
-                return Built::failed(current, "The pattern source feature has not built");
-            };
-            let before = index.checked_sub(1).and_then(|i| self.built[i].output);
-            self.kernel.pattern_feature(&tag, body, source, before, &layout)
         } else {
             self.kernel.pattern(&tag, body, &layout)
         };
         self.finish(result, current, |r| self.copies(r, body))
+    }
+
+    /// A feature as a pattern or a mirror copies it, or why the `copier` cannot.
+    fn copied_feature(&self, source: FeatureId, copier: &str) -> Result<Copied, String> {
+        let Some(index) = self.built_index(source) else {
+            return Err(format!("The {copier} source feature is missing"));
+        };
+        let feature = &self.features[index];
+        if feature.suppressed || !feature.kind.can_pattern_feature() {
+            return Err(format!("Select an unsuppressed boss, cut, hole or local treatment to {copier}"));
+        }
+        let Some(result) = self.built[index].output.filter(|_| self.built[index].status.is_ok()) else {
+            return Err(format!("The {copier} source feature has not built"));
+        };
+        let before = index.checked_sub(1).and_then(|i| self.built[i].output);
+        Ok(Copied { index, result, before })
     }
 
     fn build_mirror(&self, f: &Feature, m: &MirrorFeature, current: Option<BodyId>) -> Built {
@@ -2909,8 +2917,24 @@ impl Document {
             Ok(p) => p,
             Err(r) => return Built::pass(FeatureStatus::RepairNeeded(vec![*r]), current),
         };
+        if !m.sources.is_empty() {
+            return self.mirror_features(f, &m.sources, &plane, body);
+        }
         let params = Mirror { plane_origin: plane.origin, plane_normal: plane.normal, keep_original: m.keep_original };
         let result = self.kernel.mirror(&OpTag::new(format!("{}.mirror", f.id)), body, &params);
+        if let Ok(made) = &result
+            && m.keep_original
+            && let Some(filled) = self.filled_cut(body, made.body, &plane)
+        {
+            let _ = self.kernel.release(made.body);
+            return Built::failed(
+                current,
+                cannot(
+                    format!("The mirror image of the part fills {filled}"),
+                    format!("choose another plane, or choose {filled} as the source to mirror only it"),
+                ),
+            );
+        }
         // A sheet metal part mirrored whole is a sheet still, with its flanges mirrored.
         let sheet = match &result {
             Ok(made) if !m.keep_original => self.mirrored_sheet(f, body, &plane, &made.record),
@@ -2919,6 +2943,194 @@ impl Document {
         let mut built = self.finish(result, current, |r| self.copies(r, body));
         built.sheet = sheet.filter(|_| built.status.is_ok()).map(Arc::new);
         built
+    }
+
+    /// Reflects what the features `sources` did, one after another in tree order, so that a
+    /// chamfer or a round finds the mirror image of the hole or boss it is on.
+    fn mirror_features(&self, f: &Feature, sources: &[FeatureId], plane: &Plane, body: BodyId) -> Built {
+        let current = Some(body);
+        let mut copied = Vec::new();
+        for source in sources {
+            match self.copied_feature(*source, "mirror") {
+                Ok(found) => copied.push(found),
+                Err(why) => return Built::failed(current, why),
+            }
+        }
+        copied.sort_by_key(|found| found.index);
+        copied.dedup_by_key(|found| found.index);
+        let mut made: Option<OpResult> = None;
+        let mut faces = Vec::new();
+        for (place, found) in copied.iter().enumerate() {
+            let tag = OpTag::new(match place {
+                0 => format!("{}.mirror", f.id),
+                _ => format!("{}.mirror{place}", f.id),
+            });
+            match self.mirror_feature(&tag, found, plane, made.as_ref().map_or(body, |made| made.body)) {
+                Ok(step) => {
+                    let mut roles: Vec<FaceRole> = step
+                        .record
+                        .face_roles
+                        .iter()
+                        .filter(|o| {
+                            matches!(
+                                o.role,
+                                FaceRole::FeatureCopy { .. } | FaceRole::Blend { .. } | FaceRole::Corner { .. }
+                            )
+                        })
+                        .map(|o| o.role.clone())
+                        .collect();
+                    roles.sort();
+                    roles.dedup();
+                    faces.extend(roles.into_iter().map(|role| {
+                        (Origin { tag: step.record.tag.clone(), role }, Generator::Copy { instance: 1 }, place)
+                    }));
+                    if let Some(previous) = made.replace(step) {
+                        let _ = self.kernel.release(previous.body);
+                    }
+                }
+                Err(why) => {
+                    if let Some(previous) = made {
+                        let _ = self.kernel.release(previous.body);
+                    }
+                    return Built::failed(current, why);
+                }
+            }
+        }
+        let Some(made) = made else { return Built::failed(current, "there is nothing to mirror") };
+        self.finish(Ok(made), current, |_| number(faces))
+    }
+
+    /// Adds to `body` the mirror image of what one feature did.
+    fn mirror_feature(&self, tag: &OpTag, found: &Copied, plane: &Plane, body: BodyId) -> Result<OpResult, String> {
+        let feature = &self.features[found.index];
+        let name = &feature.name;
+        match (&feature.kind, found.before) {
+            (FeatureKind::Fillet(b), Some(before)) => self.mirrored_blend(tag, name, b, false, before, plane, body),
+            (FeatureKind::Chamfer(b), Some(before)) => self.mirrored_blend(tag, name, b, true, before, plane, body),
+            (FeatureKind::Draft(_), _) => {
+                Err(cannot("A draft cannot be mirrored", "add it to the mirrored faces as well"))
+            }
+            _ => {
+                let layout = PatternLayout::Mirror { plane_origin: plane.origin, plane_normal: plane.normal };
+                let made = self
+                    .kernel
+                    .pattern_feature(tag, body, found.result, found.before, &layout)
+                    .map_err(feature_error)?;
+                match self.useless_image(feature, body, &made, plane) {
+                    Some(why) => {
+                        let _ = self.kernel.release(made.body);
+                        Err(why)
+                    }
+                    None => Ok(made),
+                }
+            }
+        }
+    }
+
+    /// Rounds or bevels the edges of `body` that are the images of the edges the feature
+    /// `name` picked on the body `before` it.
+    #[allow(clippy::too_many_arguments)]
+    fn mirrored_blend(
+        &self,
+        tag: &OpTag,
+        name: &str,
+        b: &BlendFeature,
+        chamfer: bool,
+        before: BodyId,
+        plane: &Plane,
+        body: BodyId,
+    ) -> Result<OpResult, String> {
+        // Which end or face takes which size does not follow from the image of an edge.
+        if b.other_distance.is_some() || matches!(b.fillet_style, FilletStyle::Variable { .. }) {
+            return Err(cannot(
+                format!("{name} has two sizes, which cannot be mirrored"),
+                "add it to the mirrored edge as well",
+            ));
+        }
+        let t = self.view_of(before).map_err(feature_error)?;
+        let names = self.name_map();
+        let view = View::new(&t);
+        let mut edges = Vec::new();
+        for picked in &b.edges {
+            let found = reference::resolve_picked_edges(picked, &view, &names)
+                .map_err(|_| format!("The edges of {name} could not be found"))?;
+            for edge in found {
+                let Some(image) = self.image_of_edge(before, edge, body, plane) else {
+                    return Err(cannot(
+                        format!("There is no edge where {name} would be mirrored to"),
+                        "choose the feature that makes that edge as well",
+                    ));
+                };
+                edges.push(image);
+            }
+        }
+        let made = if chamfer {
+            self.kernel.chamfer_distances(tag, body, &edges, b.size, None)
+        } else {
+            self.kernel.fillet_with_style(tag, body, &edges, b.size, b.fillet_style)
+        };
+        made.map_err(feature_error)
+    }
+
+    /// The one edge of `body` that is the mirror image in `plane` of the edge `edge` of `of`.
+    fn image_of_edge(&self, of: BodyId, edge: EdgeId, body: BodyId, plane: &Plane) -> Option<EdgeId> {
+        let reflect = |p: Vec3| p - plane.normal * (2.0 * (p - plane.origin).dot(plane.normal));
+        let wanted: Vec<Vec3> = landmarks(&self.kernel.edge_curve(of, edge).ok()?)?.into_iter().map(reflect).collect();
+        let kind = self.view_of(of).ok()?.edge(edge)?.curve;
+        let t = self.view_of(body).ok()?;
+        let mut found = t.edges.iter().filter(|e| {
+            e.curve == kind
+                && self.kernel.edge_curve(body, e.id).ok().and_then(|c| landmarks(&c)).is_some_and(|points| {
+                    points.len() == wanted.len() && wanted.iter().all(|w| points.iter().any(|p| w.distance(*p) < 1e-6))
+                })
+        });
+        let image = found.next()?.id;
+        found.next().is_none().then_some(image)
+    }
+
+    /// Why the mirror image of `feature` is not what was asked for, though it built: it
+    /// changes nothing, or its added material touches no part of the body or goes into a
+    /// hole.
+    fn useless_image(&self, feature: &Feature, body: BodyId, made: &OpResult, plane: &Plane) -> Option<String> {
+        let name = &feature.name;
+        if !made.record.face_roles.iter().any(|o| matches!(o.role, FaceRole::FeatureCopy { .. })) {
+            return Some(cannot(
+                format!("The mirror image of {name} changes nothing: it misses the part or lands on itself"),
+                "choose another plane",
+            ));
+        }
+        if !feature.kind.adds_material() {
+            return None;
+        }
+        let groups = |body: BodyId| self.view_of(body).map(|t| t.face_groups()).ok();
+        if groups(made.body)? > groups(body)? {
+            return Some(cannot(format!("The mirror image of {name} does not touch the part"), "choose another plane"));
+        }
+        let filled = self.filled_cut(body, made.body, plane)?;
+        Some(cannot(format!("The mirror image of {name} fills {filled}"), "choose another plane"))
+    }
+
+    /// The name of a hole or cut that has less of some face in `made` than it had in
+    /// `body`: material has gone into it. A face in the mirror plane joins its own image.
+    fn filled_cut(&self, body: BodyId, made: BodyId, plane: &Plane) -> Option<String> {
+        let (before, after) = (self.view_of(body).ok()?, self.view_of(made).ok()?);
+        let cut_by = |tag: &OpTag| {
+            self.features.iter().find(|f| f.kind.removes_material() && tag.0.starts_with(&format!("{}.", f.id)))
+        };
+        before.faces.iter().find_map(|face| {
+            let in_plane = face.normal.is_some_and(|n| {
+                n.cross(plane.normal).length() < 1e-9 && (face.centroid - plane.origin).dot(plane.normal).abs() < 1e-6
+            });
+            if in_plane {
+                return None;
+            }
+            // A face the cut made, not one it only opened, such as the face a hole starts on.
+            let made_by: Option<Vec<&Feature>> = face.origins.iter().map(|origin| cut_by(&origin.tag)).collect();
+            let feature = *made_by?.first()?;
+            let same = |other: &&FaceInfo| other.origins.iter().any(|origin| face.origins.contains(origin));
+            let area = |t: &Topology| t.faces.iter().filter(same).map(|f| f.area).sum::<f64>();
+            (area(&after) < area(&before) * (1.0 - 1e-6)).then(|| feature.name.clone())
+        })
     }
 
     /// The sheet `f` works on as its mirror across `plane` leaves it.
@@ -3419,6 +3631,33 @@ impl Document {
         let result = self.kernel.draft(&OpTag::new(format!("{}.draft", f.id)), body, &faces, &params);
         self.finish(result, current, |_| Vec::new())
     }
+}
+
+/// A feature a pattern or a mirror copies: its place in the tree, the body it left and the
+/// body it worked on, none for the feature that began the part.
+struct Copied {
+    index: usize,
+    result: BodyId,
+    before: Option<BodyId>,
+}
+
+/// The points that fix an edge's curve, run either way. A polyline is a sample, not a curve.
+fn landmarks(curve: &Curve3) -> Option<Vec<Vec3>> {
+    Some(match curve {
+        Curve3::Line { a, b } => vec![*a, *b],
+        Curve3::Circle { center, normal, radius } => {
+            vec![*center, *center + *normal * *radius, *center - *normal * *radius]
+        }
+        Curve3::Arc { center, normal, x_axis, radius, start_deg, end_deg } => {
+            let at = |degrees: f64| {
+                let (sin, cos) = degrees.to_radians().sin_cos();
+                *center + (*x_axis * cos + normal.cross(*x_axis) * sin) * *radius
+            };
+            vec![*center, at(*start_deg), at(f64::midpoint(*start_deg, *end_deg)), at(*end_deg)]
+        }
+        Curve3::Nurbs { points, .. } => points.clone(),
+        Curve3::Polyline { .. } => return None,
+    })
 }
 
 /// Adds the faces of `found` that `faces` does not have yet.

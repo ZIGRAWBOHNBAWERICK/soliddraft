@@ -64,6 +64,9 @@ pub(super) fn refusal(code: &str) -> KernelError {
         "boolean.split-sheet-joins" | "features.split-side" => {
             "The sheet leaves one piece on both of its sides. Choose a path that divides the body"
         }
+        "tolerant.side" | "tolerant.section" | "tolerant.check" => {
+            "The body cannot be cut cleanly there. Move the cut a little or choose another"
+        }
         "features.sheet-along-direction" => "A line along the direction sweeps no sheet. Choose another direction",
         "features.sheet-arc-in-plane" => {
             "An arc whose plane holds the direction sweeps no sheet. Choose another direction"
@@ -229,6 +232,20 @@ fn stored_path(path: &Sweep) -> KernelResult<serde_json::Value> {
     serde_json::to_value(path).map_err(|e| KernelError::InvalidInput(format!("path: {e}")))
 }
 
+/// A cut by a plane or a sheet, which also goes on on a body known only within a tolerance.
+fn split(
+    kernel: &CatallaxKernel,
+    tag: &OpTag,
+    target: BodyId,
+    native: Operation,
+    sweep: Option<serde_json::Value>,
+) -> KernelResult<OpResult> {
+    kernel.either_way(&[target], false, |way| {
+        let state = kernel.state()?;
+        kernel.native(state, tag, OpKind::Split, target, &[target], native.clone(), sweep.clone(), &[], way)
+    })
+}
+
 pub(super) fn apply(
     kernel: &CatallaxKernel,
     tag: &OpTag,
@@ -252,13 +269,17 @@ pub(super) fn apply(
             };
             return kernel.native(state, tag, op, target, &[target, tool], native, None, &[], crate::Way::Recipe);
         }
-        ShapeEdit::Split { point, normal, keep_above } => Operation::Split {
-            target: body,
-            plane: Some(plane(point, normal)?),
-            path: None,
-            direction: None,
-            keep: if keep_above { SplitSide::Above } else { SplitSide::Below },
-        },
+        ShapeEdit::Split { point, normal, keep_above } => {
+            let native = Operation::Split {
+                target: body,
+                plane: Some(plane(point, normal)?),
+                path: None,
+                direction: None,
+                keep: if keep_above { SplitSide::Above } else { SplitSide::Below },
+            };
+            drop(state);
+            return split(kernel, tag, target, native, None);
+        }
         ShapeEdit::SplitBySheet { path, direction: along, keep_above } => {
             let native = Operation::Split {
                 target: body,
@@ -268,7 +289,8 @@ pub(super) fn apply(
                 keep: if keep_above { SplitSide::Above } else { SplitSide::Below },
             };
             let stored = stored_path(&path)?;
-            return kernel.native(state, tag, op, target, &[target], native, Some(stored), &[], crate::Way::Recipe);
+            drop(state);
+            return split(kernel, tag, target, native, Some(stored));
         }
         ShapeEdit::ImprintPath { path, direction: along, faces } => {
             if along.is_none() && !faces.is_empty() {

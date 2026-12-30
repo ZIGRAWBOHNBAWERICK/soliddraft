@@ -613,7 +613,7 @@ impl AssemblyDocument {
 
     /// The row of a part occurrence a cut can reach, `Err` with why not, `None` when it is
     /// suppressed here. What is inside a suppressed sub-assembly may have no row at all.
-    fn cut_row(&self, path: &OccurrencePath) -> Option<Result<OccurrenceIndex, String>> {
+    pub(super) fn cut_row(&self, path: &OccurrencePath) -> Option<Result<OccurrenceIndex, String>> {
         let table = self.table();
         let Some(row) = table.find(path) else {
             let there = self.scope().world(path).is_some();
@@ -630,7 +630,7 @@ impl AssemblyDocument {
     }
 
     /// The definition a row shows before any cut.
-    fn base_of(&self, row: OccurrenceIndex) -> DefinitionIndex {
+    pub(super) fn base_of(&self, row: OccurrenceIndex) -> DefinitionIndex {
         let d = self.table().definition(row);
         self.cut_shapes.get(&d).map_or(d, |s| s.base)
     }

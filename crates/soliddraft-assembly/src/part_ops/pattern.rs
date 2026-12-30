@@ -56,6 +56,7 @@ fn numbered(repeats: &Repeats, numbers: &[u32]) -> Vec<DrivenPlace> {
             number,
             by: if number == 0 { Placement::IDENTITY } else { at(i).compose(&back) },
             at: vector(place.at).to_array(),
+            order: i as u32,
             key: place.key,
             gone: false,
         })
@@ -64,14 +65,39 @@ fn numbered(repeats: &Repeats, numbers: &[u32]) -> Vec<DrivenPlace> {
     out
 }
 
-/// A place as the part has it now: which one it is, and where.
-type Read = (Option<PlaceKey>, DVec3);
+/// A place as the part has it now: which one it is, where, and how many the feature has before it.
+#[derive(Clone, Copy)]
+struct Read {
+    key: Option<PlaceKey>,
+    at: DVec3,
+    order: u32,
+}
+
+impl Read {
+    fn again(place: &DrivenPlace) -> Read {
+        Read { key: place.key, at: DVec3::from_array(place.at), order: place.order }
+    }
+}
+
+/// How the places of a feature read again are the ones known.
+#[derive(Clone, Copy, PartialEq)]
+enum As {
+    /// Another part's feature.
+    Another,
+    /// The same feature of the same part. A hole at the same position is the same hole.
+    Same,
+    /// The same, with an original that mates hold in its hole. Those follow the hole by its place
+    /// in the feature's order, also to where another hole was.
+    Held,
+}
 
 /// Which of `old` each of `new` is, by its index in `new`. The same feature of the same
-/// part (`same`) knows its places by their keys. Otherwise a place is the one at the same
+/// part knows its places by their keys. Otherwise a place is the one at the same
 /// position, or the same copy of a pattern; and as many holes as before, some of them
-/// elsewhere, are the same holes moved.
-fn matched(old: &[DrivenPlace], new: &[Read], same: bool) -> Vec<Option<usize>> {
+/// elsewhere, are the same holes moved, in the order the feature has them. The numbers say
+/// nothing of that order: the original's hole is number 0 wherever it comes.
+fn matched(old: &[DrivenPlace], new: &[Read], known_as: As) -> Vec<Option<usize>> {
+    let same = known_as != As::Another;
     let mut found: Vec<Option<usize>> = vec![None; new.len()];
     let mut left: Vec<usize> = (0..old.len()).collect();
     let mut pass = |is: &dyn Fn(&DrivenPlace, &Read) -> bool, left: &mut Vec<usize>| {
@@ -83,13 +109,18 @@ fn matched(old: &[DrivenPlace], new: &[Read], same: bool) -> Vec<Option<usize>> 
     };
     // A copy's row and column mean the same in another part; a sketch's ids do not.
     let known = |key: &PlaceKey| same || matches!(key, PlaceKey::Cell(_));
-    pass(&|o, (key, _)| key.as_ref().is_some_and(known) && o.key == *key, &mut left);
+    pass(&|o, now| now.key.as_ref().is_some_and(known) && o.key == now.key, &mut left);
     // Copies of a feature with no holes have no positions of their own.
     let cell = |key: &Option<PlaceKey>| matches!(key, Some(PlaceKey::Cell(_)));
-    pass(&|o, (key, at)| !cell(&o.key) && !cell(key) && DVec3::from_array(o.at).distance(*at) <= SAME_PLACE, &mut left);
-    let moved: Vec<usize> = (0..new.len()).filter(|n| found[*n].is_none()).collect();
-    let by_position = old.iter().all(|o| o.key.is_none()) && new.iter().all(|(key, _)| key.is_none());
+    let by_position = old.iter().all(|o| o.key.is_none()) && new.iter().all(|now| now.key.is_none());
+    if !(known_as == As::Held && by_position && old.len() == new.len()) {
+        let here = |o: &DrivenPlace, now: &Read| DVec3::from_array(o.at).distance(now.at) <= SAME_PLACE;
+        pass(&|o, now| !cell(&o.key) && !cell(&now.key) && here(o, now), &mut left);
+    }
+    let mut moved: Vec<usize> = (0..new.len()).filter(|n| found[*n].is_none()).collect();
     if same && by_position && moved.len() == left.len() {
+        moved.sort_by_key(|n| new[*n].order);
+        left.sort_by_key(|o| old[*o].order);
         for (n, o) in moved.into_iter().zip(left) {
             found[n] = Some(o);
         }
@@ -99,13 +130,13 @@ fn matched(old: &[DrivenPlace], new: &[Read], same: bool) -> Vec<Option<usize>> 
 
 /// The number each of `new` has among the places a pattern knows. Those the part has now
 /// are matched first, then those it did not have; the others take numbers after all.
-fn numbers_for(old: &[DrivenPlace], new: &[Read], same: bool) -> Vec<u32> {
+fn numbers_for(old: &[DrivenPlace], new: &[Read], known_as: As) -> Vec<u32> {
     let (gone, present): (Vec<DrivenPlace>, Vec<DrivenPlace>) = old.iter().cloned().partition(|p| p.gone);
     let mut found: Vec<Option<u32>> =
-        matched(&present, new, same).into_iter().map(|o| Some(present[o?].number)).collect();
+        matched(&present, new, known_as).into_iter().map(|o| Some(present[o?].number)).collect();
     let unknown: Vec<usize> = (0..new.len()).filter(|n| found[*n].is_none()).collect();
     let rest: Vec<Read> = unknown.iter().map(|n| new[*n]).collect();
-    for (n, o) in unknown.into_iter().zip(matched(&gone, &rest, same)) {
+    for (n, o) in unknown.into_iter().zip(matched(&gone, &rest, known_as)) {
         found[n] = o.map(|o| gone[o].number);
     }
     let mut next = old.iter().map(|p| p.number).max().unwrap_or(0);
@@ -138,8 +169,8 @@ fn keeping_places(was: &Pattern, mut rule: PatternRule, skipped: &mut Vec<u32>) 
     ) = (&was.rule, &mut rule)
         && (c, d, f) == (component, document, feature)
     {
-        let new: Vec<Read> = places.iter().map(|p| (p.key, DVec3::from_array(p.at))).collect();
-        let found = matched(old, &new, true);
+        let new: Vec<Read> = places.iter().map(Read::again).collect();
+        let found = matched(old, &new, As::Same);
         let mut next = places.iter().map(|p| p.number).max().unwrap_or(0);
         for (_, place) in old.iter().enumerate().filter(|(i, _)| !found.contains(&Some(*i))) {
             next += 1;
@@ -165,8 +196,8 @@ pub(crate) fn same_places(from: &PatternRule, to: &PatternRule) -> HashMap<u32, 
     if (c, d, f) != (component, document, feature) {
         return HashMap::new();
     }
-    let now: Vec<_> = new.iter().map(|p| (p.key, DVec3::from_array(p.at))).collect();
-    let found = matched(old, &now, true);
+    let now: Vec<Read> = new.iter().map(Read::again).collect();
+    let found = matched(old, &now, As::Same);
     found.into_iter().zip(new).filter_map(|(o, p)| Some((old[o?].number, p.number))).collect()
 }
 
@@ -335,10 +366,12 @@ impl AssemblyDocument {
     /// they were and is named in `notes`. True when a pattern changed.
     pub(crate) fn follow_patterns(&mut self, only: Option<&HashSet<ComponentId>>, notes: &mut Vec<String>) -> bool {
         let followed = |rule: &PatternRule| rule.follows().is_some_and(|c| only.is_none_or(|only| only.contains(&c)));
-        let driven: Vec<(PatternId, PatternRule)> =
-            self.assembly.patterns.iter().filter(|p| followed(&p.rule)).map(|p| (p.id, p.rule.clone())).collect();
+        let mated: HashSet<ComponentId> = self.assembly.known_mates().flat_map(|m| m.components()).collect();
+        let held = |p: &Pattern| p.seeds.first().is_some_and(|seed| mated.contains(seed));
+        let patterns = self.assembly.patterns.iter().filter(|p| followed(&p.rule));
+        let driven: Vec<(PatternId, PatternRule, bool)> = patterns.map(|p| (p.id, p.rule.clone(), held(p))).collect();
         let mut changed = false;
-        for (id, was) in driven {
+        for (id, was, held) in driven {
             let PatternRule::Driven { component, document, feature, name, places: old } = &was else { continue };
             let Ok(placed) = self.placed_document(*component) else { continue };
             let (Some(now), kind) = (placed.id, placed.kind) else { continue };
@@ -362,8 +395,18 @@ impl AssemblyDocument {
                 ));
                 continue;
             };
-            let new: Vec<_> = repeats.places.iter().map(|p| (p.key, vector(p.at))).collect();
-            let numbers = numbers_for(old, &new, same);
+            let read = |(i, p): (usize, &soliddraft_model::repeats::Place)| Read {
+                key: p.key,
+                at: vector(p.at),
+                order: i as u32,
+            };
+            let new: Vec<Read> = repeats.places.iter().enumerate().map(read).collect();
+            let known_as = match (same, held) {
+                (false, _) => As::Another,
+                (true, false) => As::Same,
+                (true, true) => As::Held,
+            };
+            let numbers = numbers_for(old, &new, known_as);
             if !numbers.contains(&0) {
                 notes.push(format!(
                     "{name} no longer has the place the original of pattern {id} sits at; its copies stay where they were"

@@ -1007,10 +1007,13 @@ fn file_menu_contents(ui: &mut egui::Ui, st: &mut AppState) {
     ui.label(egui::RichText::new("INSERT").family(theme::semibold()).size(theme::text::CAPTION).color(theme::muted()));
     if st.assembly.is_active() {
         menu_command(ui, st, "insert_component", "Insert component…");
+        menu_command(ui, st, "import_scene", "Import scene…");
+        menu_command(ui, st, "import_report", "Import report");
     } else {
         menu_command(ui, st, "import_step", "Import STEP…");
         menu_command(ui, st, "import_iges", "Import IGES…");
         menu_command(ui, st, "import_mesh", "Import mesh solid…");
+        menu_command(ui, st, "import_scene", "Import scene…");
         menu_command(ui, st, "import_scan", "Import scan reference…");
         menu_command(ui, st, "scan_workspace", "Scan workspace");
         menu_command(ui, st, "import_report", "Import report");

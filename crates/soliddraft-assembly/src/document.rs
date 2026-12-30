@@ -30,11 +30,11 @@ use crate::bom::ItemNumber;
 use crate::configure::Reconfigured;
 use crate::cuts::files::{FileChange, HeldChange};
 use crate::cuts::shape::{Built, CutAsked, CutEffects, CutPartState, CutRevisions, CutShape, Wanted, apply_features};
-use crate::file::{AssemblyPackage, FileError, RefCopy, display_entry, level_entry};
+use crate::file::{AssemblyPackage, CopyReader, FileError, RefCopy, display_entry, level_entry};
 use crate::load::{self, LevelJob, LevelWorker, LoadError, LoadEvent, LoadHandle, Lookup, OpenOptions, Structure};
 use crate::mates::bodies::{self, Gathered, HeldBy, Scope};
 use crate::mates::command::Solved;
-use crate::mates::{MateEntry, MateRefusal, PartKey, Proofs, RefusalCode, SolverStatus};
+use crate::mates::{Mate, MateEntry, MateId, MateRefusal, PartKey, Proofs, RefusalCode, SolverStatus};
 use crate::mesh::{DisplayMesh, SharedMesh};
 use crate::occurrence::{Flags, OccurrenceIndex, OccurrenceTable, label_of};
 use crate::part_ops::Recheck;
@@ -348,6 +348,102 @@ impl PartialEq<Truth> for Assembly {
     }
 }
 
+/// What an assembly's display copies are made from: what it shows, with the entry and the note
+/// each picture is kept under, and the files that may have the copies already.
+struct CopySource {
+    shown: Vec<(Definition, String, Option<String>)>,
+    readers: Vec<CopyReader>,
+    out_of_place: bool,
+    cut_asked: CutAsked,
+}
+
+impl CopySource {
+    fn read(self) -> Vec<RefCopy> {
+        let CopySource { shown, mut readers, out_of_place, cut_asked } = self;
+        // One copy per document and revision; a part shown at several qualities has
+        // one mesh entry per quality in it.
+        let mut out: Vec<RefCopy> = Vec::with_capacity(shown.len());
+        let mut at: HashMap<(DocumentId, ContentHash), usize> = HashMap::new();
+        for (d, name, note) in &shown {
+            if matches!(d.state, LoadState::Stale | LoadState::Failed) {
+                continue;
+            }
+            let (id, rev) = (d.key.document, &d.key.revision);
+            if let Some(a) = &d.assembly {
+                // A sub-assembly placed in several of its configurations has one copy.
+                if out.iter().any(|c| c.document == id && &c.revision == rev) {
+                    continue;
+                }
+                if let Some(c) = readers.iter_mut().find_map(|r| r.copy(id, rev).ok().flatten()) {
+                    out.push(c);
+                } else {
+                    out.push(RefCopy::assembly(id, rev.clone(), &d.original.as_ref().unwrap_or(a).truth_entries()));
+                }
+                continue;
+            }
+            let bytes: Option<Arc<[u8]>> = readers
+                .iter_mut()
+                .find_map(|r| r.entry(id, rev, name).ok().flatten())
+                .map(Into::into)
+                .or_else(|| Some(d.mesh.as_ref()?.encode(note.as_ref()?).into()));
+            let Some(bytes) = bytes else { continue };
+            let slot = *at.entry((id, rev.clone())).or_insert_with(|| {
+                out.push(RefCopy { document: id, revision: rev.clone(), entries: Vec::new() });
+                out.len() - 1
+            });
+            out[slot].entries.push((name.clone(), bytes));
+            if d.key.cut.is_some() {
+                continue;
+            }
+            // The coarse level too, when it was loaded or the file already has it, so a
+            // reopened assembly can show far parts coarse without asking for them.
+            let coarse = level_entry(d.quality.as_ref(), d.key.configuration.as_ref(), Level::Coarse);
+            let coarse_bytes: Option<Arc<[u8]>> =
+                d.coarse.as_ref().map(|m| m.encode("soliddraft coarse").into()).or_else(|| {
+                    readers.iter_mut().find_map(|r| r.entry(id, rev, &coarse).ok().flatten()).map(Into::into)
+                });
+            if let Some(b) = coarse_bytes {
+                out[slot].entries.push((coarse, b));
+            }
+        }
+        // What the sub-assemblies that are worked out are. They also say that this assembly's
+        // mates were solved on them, so they are left out where those do not hold.
+        for (d, ..) in shown.iter().filter(|_| !out_of_place) {
+            let entries = crate::worked_out::entries(d);
+            let copy = out.iter_mut().find(|c| c.document == d.key.document && c.revision == d.key.revision);
+            let Some(copy) = copy.filter(|_| !entries.is_empty()) else { continue };
+            copy.entries.retain(|(name, _)| entries.iter().all(|(new, _)| new != name));
+            copy.entries.extend(entries);
+        }
+        for c in &mut out {
+            // What the cuts were found to take from the part, so that they need not be tried
+            // again when the file is opened.
+            if let Some(asked) = cut_asked.get(&(c.document, c.revision.clone())) {
+                let bytes = serde_json::to_vec(asked).expect("effects always serialise");
+                c.entries.push((crate::cuts::shape::EFFECTS_ENTRY.into(), bytes.into()));
+            }
+            c.entries.sort_by(|a, b| a.0.cmp(&b.0));
+        }
+        out
+    }
+}
+
+/// An assembly at one moment, apart from the document that goes on being edited.
+pub struct AssemblySnapshot {
+    id: DocumentId,
+    assembly: Assembly,
+    called: Option<String>,
+    copies: CopySource,
+}
+
+impl AssemblySnapshot {
+    /// The bytes of its file. References stay as the document has them, relative to its own file.
+    pub fn encode(self) -> Result<Vec<u8>, FileError> {
+        let called = self.called.as_deref().map(StatedName::saved);
+        self.assembly.bytes_stating(self.id, None, &self.copies.read(), called)
+    }
+}
+
 /// An open assembly.
 pub struct AssemblyDocument {
     /// What [`AssemblyDocument::shown_configuration`] has read; a key names a revision, so
@@ -442,7 +538,8 @@ pub struct AssemblyDocument {
     /// See [`Self::steps_back`]. Not saved.
     steps_back: u64,
     pub(crate) changes: Changes,
-    saved: ContentHash,
+    /// The revision last saved or opened. `None` for one no file has.
+    saved: Option<ContentHash>,
     /// The display settings as last saved or opened.
     saved_settings: Settings,
     /// The hierarchy, with the row count it was built for.
@@ -663,7 +760,7 @@ impl AssemblyDocument {
             steps_back: 0,
             changes: Changes::default(),
             saved_settings: assembly_settings,
-            saved,
+            saved: Some(saved),
             bvh: None,
             bvh_moved: Vec::new(),
             bvh_job: None,
@@ -1083,7 +1180,9 @@ impl AssemblyDocument {
     /// True when there are edits since the last save or open, display settings and a drag let go
     /// but still being solved included.
     pub fn is_dirty(&self) -> bool {
-        self.drag_released() || *self.assembly.revision() != self.saved || self.assembly.settings != self.saved_settings
+        self.drag_released()
+            || self.saved.as_ref() != Some(self.assembly.revision())
+            || self.assembly.settings != self.saved_settings
     }
 
     /// True when closing it would lose something: edits since the last save or open, or an
@@ -1721,6 +1820,23 @@ impl AssemblyDocument {
             .filter(|r| self.table.flags(*r).has(Flags::HIDDEN_SELF) && !self.table.flags(*r).has(Flags::REMOVED))
             .map(|r| self.table.path(r))
             .collect()
+    }
+
+    /// Every occurrence suppressed by its own choice, at any depth.
+    pub fn suppressed(&self) -> Vec<OccurrencePath> {
+        (1..self.table.len())
+            .map(|r| OccurrenceIndex(r as u32))
+            .filter(|r| self.table.flags(*r).has(Flags::SUPPRESSED_SELF) && !self.table.flags(*r).has(Flags::REMOVED))
+            .map(|r| self.table.path(r))
+            .collect()
+    }
+
+    /// The assembly's own mates that hold nothing because a part of theirs is suppressed. They
+    /// hold again when it is back.
+    pub fn waiting_mates(&self) -> Vec<MateId> {
+        let scope = Scope::new(&self.assembly, &self.table, &self.store);
+        let left_out = |m: &&Mate| scope.left_out(&OccurrencePath::root(), m);
+        self.assembly.known_mates().filter(left_out).map(Mate::id).collect()
     }
 
     /// Hides each occurrence, or shows it, as its choice says. One undo step, or none
@@ -2514,6 +2630,11 @@ impl AssemblyDocument {
     /// the files it was loaded from, or encoded from what is loaded. Stale and failed
     /// definitions have no copy of their pinned revision to write.
     pub fn copies(&self) -> Vec<RefCopy> {
+        self.copy_source().read()
+    }
+
+    /// What [`Self::copies`] are made from, shared and not yet read or encoded.
+    fn copy_source(&self) -> CopySource {
         let mut used: HashSet<DefinitionIndex> = HashSet::new();
         for (row, f) in self.table.all_flags().iter().enumerate().skip(1) {
             if !f.has(Flags::REMOVED) {
@@ -2522,82 +2643,51 @@ impl AssemblyDocument {
         }
         // The uncut part's picture too: it is what a cut's place is found on.
         used.extend(used.clone().iter().filter_map(|d| Some(self.cut_shapes.get(d)?.base)));
-        let mut readers: Vec<_> = self.packages.iter().map(AssemblyPackage::reader).collect();
-        let mut sorted: Vec<DefinitionIndex> = used.into_iter().collect();
+        let mut sorted: Vec<DefinitionIndex> = used.into_iter().filter(|i| *i != self.root).collect();
         sorted.sort();
-        // One copy per document and revision; a part shown at several qualities has
-        // one mesh entry per quality in it.
-        let mut out: Vec<RefCopy> = Vec::with_capacity(sorted.len());
-        let mut at: HashMap<(DocumentId, ContentHash), usize> = HashMap::new();
-        for &i in &sorted {
+        let shown = sorted.into_iter().map(|i| {
             let d = self.store.get(i);
-            if i == self.root || matches!(d.state, LoadState::Stale | LoadState::Failed) {
-                continue;
-            }
-            let (id, rev) = (d.key.document, &d.key.revision);
-            if let Some(a) = &d.assembly {
-                // A sub-assembly placed in several of its configurations has one copy.
-                if out.iter().any(|c| c.document == id && &c.revision == rev) {
-                    continue;
-                }
-                if let Some(c) = readers.iter_mut().find_map(|r| r.copy(id, rev).ok().flatten()) {
-                    out.push(c);
-                } else {
-                    out.push(RefCopy::assembly(id, rev.clone(), &d.original.as_ref().unwrap_or(a).truth_entries()));
-                }
-                continue;
-            }
-            let name = if d.key.cut.is_some() {
+            let entry = if d.key.cut.is_some() {
                 self.cut_entry(i)
             } else {
                 display_entry(d.quality.as_ref(), d.key.configuration.as_ref())
             };
-            let bytes: Option<Arc<[u8]>> =
-                readers.iter_mut().find_map(|r| r.entry(id, rev, &name).ok().flatten()).map(Into::into).or_else(|| {
-                    // A cut part's copy also says what its cuts did.
-                    let note = self.cut_shapes.get(&i).map(|s| serde_json::to_string(&s.built));
-                    let note = note.transpose().ok()?.unwrap_or_else(|| "soliddraft".into());
-                    d.mesh.as_ref().map(|m| m.encode(&note).into())
-                });
-            let Some(bytes) = bytes else { continue };
-            let slot = *at.entry((id, rev.clone())).or_insert_with(|| {
-                out.push(RefCopy { document: id, revision: rev.clone(), entries: Vec::new() });
-                out.len() - 1
-            });
-            out[slot].entries.push((name, bytes));
-            if d.key.cut.is_some() {
-                continue;
-            }
-            // The coarse level too, when it was loaded or the file already has it, so a
-            // reopened assembly can show far parts coarse without asking for them.
-            let coarse = level_entry(d.quality.as_ref(), d.key.configuration.as_ref(), Level::Coarse);
-            let coarse_bytes: Option<Arc<[u8]>> =
-                d.coarse.as_ref().map(|m| m.encode("soliddraft coarse").into()).or_else(|| {
-                    readers.iter_mut().find_map(|r| r.entry(id, rev, &coarse).ok().flatten()).map(Into::into)
-                });
-            if let Some(b) = coarse_bytes {
-                out[slot].entries.push((coarse, b));
-            }
+            // A cut part's copy also says what its cuts did.
+            let note = match self.cut_shapes.get(&i) {
+                Some(shape) => serde_json::to_string(&shape.built).ok(),
+                None => Some("soliddraft".into()),
+            };
+            (d.clone(), entry, note)
+        });
+        CopySource {
+            shown: shown.collect(),
+            readers: self.packages.iter().map(AssemblyPackage::reader).collect(),
+            out_of_place: self.out_of_place.is_some(),
+            cut_asked: self.cut_asked.clone(),
         }
-        // What the sub-assemblies that are worked out are. They also say that this assembly's
-        // mates were solved on them, so they are left out where those do not hold.
-        for d in sorted.iter().filter(|_| self.out_of_place.is_none()).map(|i| self.store.get(*i)) {
-            let entries = crate::worked_out::entries(d);
-            let copy = out.iter_mut().find(|c| c.document == d.key.document && c.revision == d.key.revision);
-            let Some(copy) = copy.filter(|_| !entries.is_empty()) else { continue };
-            copy.entries.retain(|(name, _)| entries.iter().all(|(new, _)| new != name));
-            copy.entries.extend(entries);
+    }
+
+    /// The document as it is now, for [`AssemblySnapshot::encode`] to make its file from on
+    /// another thread. A drag or a mate that is only shown is not in it.
+    pub fn snapshot(&self) -> AssemblySnapshot {
+        AssemblySnapshot {
+            id: self.id,
+            assembly: self.assembly.clone(),
+            called: self.called.clone(),
+            copies: self.copy_source(),
         }
-        for c in &mut out {
-            // What the cuts were found to take from the part, so that they need not be tried
-            // again when the file is opened.
-            if let Some(asked) = self.cut_asked.get(&(c.document, c.revision.clone())) {
-                let bytes = serde_json::to_vec(asked).expect("effects always serialise");
-                c.entries.push((crate::cuts::shape::EFFECTS_ENTRY.into(), bytes.into()));
-            }
-            c.entries.sort_by(|a, b| a.0.cmp(&b.0));
-        }
-        out
+    }
+
+    /// Notes that no file holds the document as it was just opened: it came from a recovery copy.
+    pub fn recovered(&mut self) {
+        self.saved = None;
+    }
+
+    /// Every document the assembly shows at the revision it shows, and the file its reference
+    /// names.
+    pub fn pinned(&self) -> BTreeMap<(DocumentId, ContentHash), PathBuf> {
+        let root = self.path.clone().unwrap_or_default();
+        self.refs.values().filter_map(|r| Some(((r.id?, r.pinned.clone()), r.stored_path(&root)))).collect()
     }
 
     /// Saves to `path` (the document's own file when `None`), atomically, with the
@@ -2701,7 +2791,7 @@ impl AssemblyDocument {
                 }
             }
         }
-        self.saved = self.revision();
+        self.saved = Some(self.revision());
         self.saved_settings = self.assembly.settings.clone();
         self.path = Some(path.clone());
         self.called = Some(called);

@@ -225,7 +225,7 @@ impl Moved {
         let (name, holder) = self.inside.as_ref()?;
         let within = s.doc.table().find(holder).map(|r| s.doc.store().get(s.doc.table().definition(r)));
         let within = within.map_or("a sub-assembly", |d| d.label.as_str());
-        let detail = format!("{shows} it as it was. It is in {within}: open that, update it and save it.");
+        let detail = format!("{shows} it as it was. To change that, open {within}, update it there and save it.");
         let mut notice = behind(shown, format!("{name} has changed"), detail);
         notice.buttons = vec![("Open", AppAction::OpenSubassembly(shown, holder.clone()))];
         Some(notice)
@@ -956,7 +956,7 @@ mod tests {
         let said = |state: &AppState| notice(state, Shown::Assembly).map(|n| n.text()).unwrap_or_default();
         assert_eq!(
             said(&state),
-            "block has changed. The assembly shows it as it was. So does rig.urdf, which Update writes again."
+            "block has changed. The assembly shows it as it was. The file rig.urdf does too, and Update writes it again."
         );
 
         // Updated by itself, the file is still the old one.

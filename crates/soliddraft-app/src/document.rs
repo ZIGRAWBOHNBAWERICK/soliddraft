@@ -6702,8 +6702,14 @@ impl Document {
                 let contributing = self.body_features();
                 let built =
                     self.features[..end].iter().filter(|f| contributing.contains(&f.id) && f.body.is_some()).count();
-                let mut details =
-                    vec![("Built from".to_owned(), format!("{built} feature{}", if built == 1 { "" } else { "s" }))];
+                let mut details = match self.display_body() {
+                    Some(body) if self.current_exact_display() => {
+                        crate::measure::mass::rows(self, body, self.active_body)
+                    }
+                    _ => Vec::new(),
+                };
+                details
+                    .push(("Built from".to_owned(), format!("{built} feature{}", if built == 1 { "" } else { "s" })));
                 if self.body_is_surface(self.active_body) {
                     details.push(("Kind".to_owned(), "Surface: open faces, no volume or mass".to_owned()));
                 }
@@ -6925,24 +6931,9 @@ impl Document {
                     && !matches!(&f.kind, FeatureKind::Scan(scan) if scan.fit.is_none())
                     && self.current_exact_display()
                     && let Some(body) = f.body
-                    && let Some(mp) = crate::measure::mass::cached(self, body)
                 {
-                    let estimate = crate::measure::mass::estimate(mp.estimate());
-                    details.push(("Volume".to_owned(), mp.volume.text(0, "mm³")));
-                    details.push(("Surface area".to_owned(), format!("{:.0} mm²{estimate}", mp.area)));
-                    let material = self.material();
-                    let mass = soliddraft_materials::mass::of_body(&mp, material);
-                    details.push((
-                        "Mass".into(),
-                        match mass {
-                            Ok(mass) => mass.kg.text(6, "kg"),
-                            Err(why) => why.to_string(),
-                        },
-                    ));
-                    details.push((
-                        "Centre of mass".into(),
-                        format!("{:.3}, {:.3}, {:.3} mm{estimate}", mp.centroid.x, mp.centroid.y, mp.centroid.z),
-                    ));
+                    // What was asked for comes before what the feature is made with.
+                    details.splice(0..0, crate::measure::mass::rows(self, body, f.body_key));
                 }
                 let made = self.faces.iter().filter(|nf| nf.feature == id).count();
                 if made > 0 {

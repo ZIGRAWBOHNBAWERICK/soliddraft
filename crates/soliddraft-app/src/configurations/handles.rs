@@ -25,7 +25,8 @@ pub(crate) fn show(ui: &mut egui::Ui, state: &mut AppState) {
     let Some(s) = state.assembly.session.as_ref() else { return };
     let table = s.doc.table();
     let mut bounds = soliddraft_assembly::Aabb::EMPTY;
-    for row in chosen.iter().filter_map(|path| table.find(path)) {
+    let shown = |row: &_| !table.flags(*row).has(soliddraft_assembly::Flags::SUPPRESSED);
+    for row in chosen.iter().filter_map(|path| table.find(path)).filter(shown) {
         bounds.add(&table.bounds(row));
     }
     if bounds.is_empty() {

@@ -11,6 +11,7 @@ impl SolidDraftApp {
         // The manufacturing form places a datum target where its face was clicked.
         if self.state.pmi.open && matches!(sel, Some(Selection::Face(_))) {
             self.state.pmi.point = click_point.map(|at| [f64::from(at.x), f64::from(at.y), f64::from(at.z)]);
+            self.state.pmi.chosen_again();
         }
         // Convert entities and Silhouette edges take a pick of the part into the sketch.
         if self.state.sketch.as_ref().is_some_and(|s| s.tool.picks_model()) {
@@ -246,6 +247,22 @@ impl SolidDraftApp {
                     if self.state.doc.model().reference_plane(soliddraft_model::FeatureId(id as u32)).is_some() =>
                 {
                     m.plane = soliddraft_model::PlaneRef::Feature { feature: soliddraft_model::FeatureId(id as u32) };
+                }
+                // A clicked boss, cut, hole, chamfer or round is taken, or given back.
+                (EditorParams::Mirror(m), Some(Selection::Feature(id)))
+                    if self.state.doc.feature(id).is_some_and(|f| f.kind.to_model().can_mirror_feature()) =>
+                {
+                    let own = e.target.and_then(|target| self.state.doc.index_of(target));
+                    let earlier = self.state.doc.index_of(id).zip(own).is_none_or(|(at, own)| at < own);
+                    if earlier {
+                        let feature = soliddraft_model::FeatureId(id as u32);
+                        match m.sources.iter().position(|source| *source == feature) {
+                            Some(at) => drop(m.sources.remove(at)),
+                            None => m.sources.push(feature),
+                        }
+                        m.keep_original |= !m.sources.is_empty();
+                    }
+                    return;
                 }
                 (EditorParams::PickPlane, Some(Selection::Feature(id)))
                     if self.state.doc.model().reference_plane(soliddraft_model::FeatureId(id as u32)).is_some() =>

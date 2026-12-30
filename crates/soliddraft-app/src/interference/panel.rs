@@ -69,14 +69,14 @@ pub enum InterferenceAction {
 pub fn apply(state: &mut AppState, action: InterferenceAction) {
     match action {
         InterferenceAction::Toggle => {
-            let d = &mut state.assembly.interference;
-            d.open = !d.open;
-            if d.open {
-                state.assembly.mate.open = false;
-                state.assembly.configure.open = false;
+            let open = !(state.assembly.interference.open && state.properties_shown());
+            state.assembly.close_panels();
+            state.assembly.interference.open = open;
+            if open {
+                state.show_properties();
+            } else {
+                state.options_details = false;
             }
-
-            state.options_details = d.open;
         }
         InterferenceAction::Check => {
             if let Err(why) = check(state) {
@@ -141,15 +141,15 @@ pub(super) fn refuse(state: &mut AppState, why: String) {
     state.note(why, NoteKind::Error);
 }
 
-/// How far a check is, in words, and as a share of it all. Reading the parts is about half.
+/// How far a check is, in words, and as a share of it all.
 fn progress(at: Option<CheckProgress>) -> (String, f32) {
-    let Some(CheckProgress { stage, done, of }) = at else { return ("Starting".into(), 0.0) };
-    let share = done as f32 / of.max(1) as f32;
+    let Some(CheckProgress { stage, done, of, share }) = at else { return ("Starting".into(), 0.0) };
     let next = (done + 1).min(of);
-    match stage {
-        CheckStage::Reading => (format!("Reading part {next} of {of}"), 0.5 * share),
-        CheckStage::Comparing => (format!("Comparing pair {next} of {of}"), 0.5 + 0.5 * share),
-    }
+    let words = match stage {
+        CheckStage::Reading => format!("Reading part {next} of {of}"),
+        CheckStage::Comparing => format!("Comparing pair {next} of {of}"),
+    };
+    (words, share)
 }
 
 fn colour(outcome: Outcome, clearance: Option<ClearanceOutcome>) -> egui::Color32 {
@@ -208,7 +208,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState) {
         }
         // The assistant or another program may have asked for it: it can be stopped here all the same.
         if let Some((words, share)) = running {
-            ui.add(egui::ProgressBar::new(share).desired_height(8.0).fill(theme::accent()));
+            crate::look::progress(ui, egui::ProgressBar::new(share).desired_height(8.0));
             ui.label(egui::RichText::new(words).color(theme::muted()));
             if ui.button("Cancel check").clicked() {
                 actions.push(InterferenceAction::Cancel);

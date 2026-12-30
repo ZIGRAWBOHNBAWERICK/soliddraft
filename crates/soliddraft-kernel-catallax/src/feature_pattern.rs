@@ -7,7 +7,7 @@ use catallax_app::{
     soliddraft::Converted,
 };
 use catallax_numbers::{Decider, Rational};
-use catallax_recipe::{Operation, Origin, Step, StepId};
+use catallax_recipe::{Operation, Origin, Recipe, Step, StepId};
 use catallax_shapes::{Isometry, RPoint3, RVector3};
 use serde_json::{Value, json};
 use soliddraft_kernel_api::{KernelError, KernelResult, OpTag, PatternLayout};
@@ -26,6 +26,20 @@ pub(super) fn refusal(code: &str) -> KernelError {
         _ => "Pattern could not be built for this feature and layout. Try fewer copies or a simpler source",
     };
     KernelError::InvalidInput(message.into())
+}
+
+/// The refusals of a copy, in a mirror's words.
+pub(super) fn of_a_mirror(error: KernelError) -> KernelError {
+    let refused = match &error {
+        KernelError::InvalidInput(message) => message.contains("attern"),
+        // The rest would show the engine's own code.
+        KernelError::Failed { .. } => true,
+        _ => false,
+    };
+    if !refused {
+        return error;
+    }
+    KernelError::cannot("This feature cannot be mirrored there", "choose another plane, or mirror the whole body")
 }
 
 /// What follows the name of a body that goes on as it stands, in the recipe of a pattern that
@@ -56,12 +70,99 @@ fn placement(layout: &PatternLayout, [index, row]: [u32; 2], dec: &mut Decider) 
             Isometry::around_axis(&RPoint3::new(x, y, z), &RVector3::new(a, b, c), &angle, dec)
                 .map_err(|e| refusal(e.code))?
         }
+        PatternLayout::Mirror { plane_origin, plane_normal } => {
+            let [x, y, z] = crate::native::point(plane_origin, "mirror plane")?.0.map(|v| v.value().clone());
+            let [a, b, c] = crate::native::vector(plane_normal, "mirror plane")?.0.map(|v| v.value().clone());
+            Isometry::reflection(&RPoint3::new(x, y, z), &RVector3::new(a, b, c)).map_err(|e| refusal(e.code))?
+        }
     })
 }
 
 fn union(target: &StepId, tool: &StepId) -> Operation {
     serde_json::from_value(json!({"op":"boolean", "kind":"union", "target":target, "tool":tool}))
         .expect("a generated union is a valid operation")
+}
+
+/// The mirror image of one feature.
+struct Reflection {
+    plane: catallax_recipe::Plane,
+    placement: Isometry,
+    /// What the name of a copied step starts with.
+    prefix: String,
+    /// The name of the step that joins the image of the feature that began the part.
+    joined: String,
+}
+
+impl Reflection {
+    /// Adds the image to `recipe`, on its result. What a cut or a boss takes away or adds
+    /// is a finished solid, so its image is that solid reflected; a sketch standing on a face
+    /// of the part has no reflection of its own. A hole is drilled again at the mirrored
+    /// place.
+    fn add(
+        &self,
+        recipe: &mut Recipe,
+        graph: &[StepId],
+        source: &StepId,
+        before: Option<&StepId>,
+        dec: &mut Decider,
+    ) -> KernelResult<()> {
+        let Some(before) = before else {
+            let previous = recipe.result.clone();
+            let image = self.solid(recipe, source)?;
+            let joined = id(&self.joined)?;
+            recipe.steps.push(Step { id: joined.clone(), op: union(&previous, &image) });
+            recipe.result = joined;
+            return Ok(());
+        };
+        // The steps that changed the body, from the feature's last back to its first.
+        let mut changes = Vec::new();
+        let mut at = source;
+        while at != before {
+            let step = recipe.step(at).filter(|step| graph.contains(&step.id));
+            let step = step.ok_or_else(|| refusal("mirror.pattern"))?;
+            at = match &step.op {
+                Operation::Boolean { target, .. } | Operation::Hole { target, .. } => target,
+                _ => return Err(refusal("mirror.pattern")),
+            };
+            changes.push(step.clone());
+        }
+        for step in changes.into_iter().rev() {
+            let previous = recipe.result.clone();
+            let copy = id(&format!("{}{}", self.prefix, step.id.as_str()))?;
+            match &step.op {
+                Operation::Boolean { kind, tool, .. } => {
+                    let tool = self.solid(recipe, tool)?;
+                    let op = Operation::Boolean { kind: *kind, target: previous, tool };
+                    recipe.steps.push(Step { id: copy.clone(), op });
+                    recipe.result = copy;
+                }
+                Operation::Hole { target, .. } => {
+                    let others = recipe.steps.iter().filter(|other| other.id != step.id);
+                    let others = others.map(|other| (other.id.clone(), other.id.clone())).collect::<BTreeMap<_, _>>();
+                    let mut inputs = others.clone();
+                    inputs.insert(target.clone(), previous);
+                    let instance = FeatureInstance {
+                        placement: self.placement.clone(),
+                        steps: BTreeMap::from([(step.id.clone(), copy)]),
+                        inputs,
+                        origins: others,
+                    };
+                    *recipe = expand_feature(recipe, std::slice::from_ref(&step.id), &step.id, &[instance], dec)
+                        .map_err(|e| refusal(e.code))?;
+                }
+                _ => return Err(refusal("mirror.pattern")),
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds the reflection of the finished solid of `tool`.
+    fn solid(&self, recipe: &mut Recipe, tool: &StepId) -> KernelResult<StepId> {
+        let image = id(&format!("{}{}", self.prefix, tool.as_str()))?;
+        let op = Operation::Mirror { body: tool.clone(), plane: self.plane.clone(), keep_original: false };
+        recipe.steps.push(Step { id: image.clone(), op });
+        Ok(image)
+    }
 }
 
 /// Replaces one retained placeholder at its original position, ahead of later features.
@@ -76,6 +177,7 @@ pub(super) fn expand(converted: &mut Converted, saved: &Value) -> KernelResult<(
     let sizes = match &layout {
         PatternLayout::Linear { count, .. } | PatternLayout::Circular { count, .. } => [*count, 1],
         PatternLayout::Grid { count, second_count, .. } => [*count, *second_count],
+        PatternLayout::Mirror { .. } => [2, 1],
     };
     let copies = layout.copies();
     if sizes.iter().any(|n| !(1..=1000).contains(n)) || !(1..=999).contains(&copies.len()) {
@@ -120,6 +222,20 @@ pub(super) fn expand(converted: &mut Converted, saved: &Value) -> KernelResult<(
         .collect::<BTreeMap<_, _>>();
     let mut dec = Decider::default();
     for (copy, cell) in copies {
+        if let PatternLayout::Mirror { plane_origin, plane_normal } = layout {
+            let reflection = Reflection {
+                plane: crate::native::plane(plane_origin, plane_normal, "mirror plane")?,
+                placement: placement(&layout, cell, &mut dec)?,
+                prefix: format!("{}_copy{copy}_", pattern.as_str()),
+                joined: format!("{}_join{copy}", pattern.as_str()),
+            };
+            let added = recipe.steps.len();
+            reflection.add(&mut recipe, &graph, &source, before.as_ref(), &mut dec)?;
+            for step in &recipe.steps[added..] {
+                converted.steps.insert(step.id.as_str().into(), step.id.clone());
+            }
+            continue;
+        }
         let previous = recipe.result.clone();
         let steps = graph
             .iter()
@@ -181,13 +297,15 @@ pub(super) fn expand_cut_tool(converted: &mut Converted, saved: &Value) -> Kerne
         .ok_or_else(|| refusal("pattern.expansion"))?;
     converted.recipe.steps[index].op =
         Operation::Boolean { kind: catallax_recipe::BooleanKind::Subtract, target: base, tool: tools.clone() };
-    converted.recipe.steps.insert(
-        index,
-        Step {
-            id: tools.clone(),
-            op: Operation::Pattern { body: tool, layout: crate::native::pattern_layout(&layout)? },
+    let op = match layout {
+        PatternLayout::Mirror { plane_origin, plane_normal } => Operation::Mirror {
+            body: tool,
+            plane: crate::native::plane(plane_origin, plane_normal, "mirror plane")?,
+            keep_original: false,
         },
-    );
+        _ => Operation::Pattern { body: tool, layout: crate::native::pattern_layout(&layout)? },
+    };
+    converted.recipe.steps.insert(index, Step { id: tools.clone(), op });
     converted.steps.insert(tools.as_str().into(), tools);
     converted.recipe.check().map_err(|_| refusal("pattern.expansion"))
 }

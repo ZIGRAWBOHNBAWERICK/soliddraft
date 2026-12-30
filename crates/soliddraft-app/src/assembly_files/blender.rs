@@ -210,7 +210,7 @@ pub(crate) fn window(ctx: &egui::Context, state: &mut AppState) {
     crate::look::dim_page(ctx);
     egui::Window::new("Export for Blender").collapsible(false).in_middle(ctx).open(&mut open).show(ctx, |ui| {
         ui.label(file_name(&job.path));
-        ui.add(egui::ProgressBar::new(job.done as f32).desired_width(240.0).show_percentage());
+        crate::look::progress(ui, egui::ProgressBar::new(job.done as f32).desired_width(240.0).show_percentage());
         let button = ui.button("Cancel");
         #[cfg(target_arch = "wasm32")]
         crate::web::show_control("Cancel export", button.rect);

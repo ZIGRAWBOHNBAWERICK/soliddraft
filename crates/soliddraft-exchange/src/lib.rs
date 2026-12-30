@@ -201,22 +201,35 @@ impl Report {
                 };
                 if let Some(check) = &r.print_check {
                     s = format!(
-                        "{} triangles; within {} mm; {} print route",
+                        "{} triangles; within {} mm of the part",
                         r.triangles,
-                        bound_mm(check.certified_accuracy_mm),
-                        check.route
+                        bound_mm(check.certified_accuracy_mm)
                     );
                 }
                 if !r.closed {
                     s += "; the mesh is not closed";
                 }
-                if !r.unavailable_controls.is_empty() {
-                    s += &format!("; unavailable controls: {}", r.unavailable_controls.join("; "));
+                let limits = limits_not_kept(&r.unavailable_controls);
+                if !limits.is_empty() {
+                    s += &format!("; not guaranteed: {}", limits.join(", "));
                 }
                 s
             }
         }
     }
+}
+
+/// The limits on a mesh that `controls` says were not kept, in a user's words, each once. The
+/// report itself has the controls' names and the faces.
+fn limits_not_kept(controls: &[String]) -> Vec<&'static str> {
+    const LIMITS: [(&str, &str); 4] = [
+        ("angle", "the angle limit"),
+        ("edge", "the longest edge"),
+        ("aspect", "the triangles' shape"),
+        ("chord", "the distance from the part"),
+    ];
+    let named = LIMITS.into_iter().filter(|(of, _)| controls.iter().any(|control| control.contains(of)));
+    named.map(|(_, words)| words).collect()
 }
 
 /// An exported file and its report.
@@ -562,7 +575,7 @@ mod tests {
                     expected += "; the mesh is not closed";
                 }
                 if !unavailable_controls.is_empty() {
-                    expected += "; unavailable controls: curve angle; per-face aspect ratio";
+                    expected += "; not guaranteed: the angle limit, the triangles' shape";
                 }
                 assert_eq!(report.summary(), expected);
             }

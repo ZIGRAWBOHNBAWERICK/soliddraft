@@ -765,7 +765,8 @@ pub enum PmiKind<F> {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         thread: Option<String>,
         /// The authored design size in a part or the stated nominal in a STEP
-        /// payload, in millimetres. The measured size comes from the body.
+        /// payload, in millimetres. It is the nominal the limits count from; without one
+        /// that is the size the body measures.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         nominal: Option<f64>,
     },
@@ -799,7 +800,8 @@ pub enum PmiKind<F> {
         #[serde(default, skip_serializing_if = "Tolerance::is_none")]
         tolerance: Tolerance,
         /// The authored design distance in a part or the stated nominal in a STEP
-        /// payload, in millimetres. The measured distance comes from the body.
+        /// payload, in millimetres. It is the nominal the limits count from; without one
+        /// that is the distance the body measures.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         nominal: Option<f64>,
     },
@@ -1774,6 +1776,10 @@ pub struct PmiForStep {
     /// What each hole item measures on the body, by item name. A file states a hole's
     /// head sizes and its drill depth; the part keeps only what the hole must be.
     pub holes: std::collections::BTreeMap<String, HoleNominals>,
+    /// The nominal values of each item that states a design size, by item name, in the order
+    /// [`Kernel::pmi_nominals`](crate::Kernel::pmi_nominals) gives an item's values. The file
+    /// states these in place of what the body measures.
+    pub stated: std::collections::BTreeMap<String, Vec<f64>>,
     /// The saved views, in the part's order, each naming items of `pmi`.
     pub views: Vec<StepView>,
 }
@@ -1782,7 +1788,7 @@ impl PmiForStep {
     /// The items and notes alone: enough for a part with no compound or blind hole and
     /// no saved view.
     pub fn of(pmi: Pmi<crate::FaceId>) -> PmiForStep {
-        PmiForStep { pmi, holes: std::collections::BTreeMap::new(), views: Vec::new() }
+        PmiForStep { pmi, ..PmiForStep::default() }
     }
 }
 

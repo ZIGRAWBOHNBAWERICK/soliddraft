@@ -513,6 +513,8 @@ fn pick_coincident_update_and_refuse_in_the_window() {
         st.push(AppAction::Assembly(AssemblyAction::Show));
     }
     settle(&mut h);
+    // Opening the assembly closed its panels.
+    button(&mut h, "Mate");
     assert_readout(&mut h, "The part has changed; Update to use it");
     let a10 = shown(&h, 0);
     assert_eq!(a10.1, 10.0);

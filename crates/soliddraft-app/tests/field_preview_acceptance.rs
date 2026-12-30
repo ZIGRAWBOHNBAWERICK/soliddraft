@@ -281,7 +281,7 @@ fn an_export_is_made_by_its_own_route_never_from_the_preview() {
         let path = case.path("lattice.stl");
         app.state_mut().state.push(AppAction::Export { format: Format::Stl, path: Some(path.clone()) });
         settle(app);
-        assert!(app.query_by_label("Print route: distance field").is_some());
+        assert!(app.query_by_label("The surface is closed, does not cross itself and is in one piece.").is_some());
         assert!(!path.exists());
         // The window checks on a thread of its own; the screen may refine meanwhile.
         let routes = routes_of(&kernel.take_routes(), body);
@@ -317,7 +317,6 @@ fn a_preview_on_screen_does_not_make_an_export_the_kernel_refuses() {
         let dialog = app.state().state.print_check.as_ref().unwrap();
         let error = dialog.result.as_ref().unwrap().as_ref().unwrap_err();
         assert!(error.contains("field.print-unresolved"), "{error}");
-        assert!(app.query_by_label("Print route: distance field").is_some());
         assert!(
             app.query_by_label(
                 "Export refused: The requested accuracy could not be reached within the calculation limits."

@@ -15,8 +15,9 @@ pub(crate) mod members;
 pub(crate) mod tools;
 
 pub(crate) use aimed::{
-    aimed_alone, aimed_at, aimed_part, all_hidden, any_drawn, changed_elsewhere, clicked_face, colour_panel,
-    configuration_panel, configurations, fits, flat_face, held, part_inside, sub_to_open,
+    aimed_alone, aimed_at, aimed_part, all_hidden, all_suppressed, any_drawn, changed_elsewhere, clicked_face,
+    colour_panel, configuration_panel, configurations, fits, flat_face, held, not_suppressible, part_inside,
+    sub_to_open,
 };
 
 use crate::app::Tab;
@@ -102,6 +103,9 @@ pub enum AssemblyAction {
     Isolate,
     /// Shows every hidden component.
     ShowAll,
+    /// Leaves a component out of the active configuration, or takes it back in: the given one, or
+    /// the chosen ones when none is named.
+    SetSuppressed(Option<OccurrencePath>, bool),
     /// Fixes or floats a component, or the chosen ones when none is named.
     SetFixed(Option<OccurrencePath>, bool),
     /// Shows a component in one of its part's or sub-assembly's configurations.
@@ -249,6 +253,16 @@ impl AssemblyState {
     /// Whether the pointer holds a part.
     pub(crate) fn holding(&self) -> bool {
         self.session.as_ref().is_some_and(AssemblySession::holding)
+    }
+
+    /// Closes whatever panel has the properties' place. One has it at a time, so a command that
+    /// opens one calls this first and then [`AppState::show_properties`].
+    pub(crate) fn close_panels(&mut self) {
+        (self.mate.open, self.form.open, self.interference.open, self.configure.open) = (false, false, false, false);
+        self.report.open = None;
+        self.part_ops = Default::default();
+        self.cuts = Default::default();
+        self.screws = Default::default();
     }
 
     fn checks(&self) -> Checks {
@@ -1155,7 +1169,7 @@ pub fn dropped(state: &mut AppState, files: Vec<PathBuf>) {
 }
 
 /// Puts a session in place of the open assembly and shows its tab.
-fn show(state: &mut AppState, dock: &mut DockState<Tab>, session: AssemblySession) {
+pub(crate) fn show(state: &mut AppState, dock: &mut DockState<Tab>, session: AssemblySession) {
     install(state, session);
     show_tab(dock);
 }
@@ -1176,6 +1190,8 @@ fn install(state: &mut AppState, mut session: AssemblySession) {
     session.viewport.references = state.viewport.references;
 
     state.assembly.opening = None;
+    // Its panels were about the assembly before it.
+    state.assembly.close_panels();
     state.assembly.form = crate::subassembly::Draft::default();
     crate::interference::motion::stop(state, crate::interference::motion::Asker::Panel);
     crate::interference::beside::stop(state, crate::interference::motion::Asker::Panel);
@@ -1184,9 +1200,6 @@ fn install(state: &mut AppState, mut session: AssemblySession) {
     state.assembly.last_part = None;
     state.assembly.mate.clear_controller_values();
     state.assembly.in_context = None;
-    state.assembly.part_ops = Default::default();
-    state.assembly.cuts = Default::default();
-    state.assembly.screws = Default::default();
     state.assembly.keep_unsaved_of(&session.doc);
     state.assembly.session = Some(session);
     state.assembly.active = true;
@@ -1309,18 +1322,14 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
         }
         AssemblyAction::Move => {
             let a = &mut state.assembly;
-            // The panels that take the placement fields' room.
-            (a.mate.open, a.form.open, a.interference.open, a.configure.open) = (false, false, false, false);
-            (a.report.open, a.part_ops.open, a.cuts.open) = (None, None, None);
-            a.screws = Default::default();
+            // The panels take the placement fields' room.
+            a.close_panels();
             let push = a.physical_dynamics;
             if let Some(s) = a.session.as_mut() {
                 s.type_placement = true;
                 s.show_handle(true, push);
             }
-            if !state.pane_shown(crate::panels::Pane::Props) {
-                state.options_details = true;
-            }
+            state.show_properties();
         }
         AssemblyAction::SetConfiguration(component, name) => {
             if let Some(s) = state.assembly.session.as_mut() {
@@ -1402,6 +1411,13 @@ fn act(state: &mut AppState, dock: &mut DockState<Tab>, action: AssemblyAction) 
         AssemblyAction::Cuts(action) => crate::assembly_cuts::apply(state, action),
         AssemblyAction::Screws(action) => crate::screws::apply(state, action),
         AssemblyAction::Timeline(action) => crate::timeline::apply(state, action),
+        AssemblyAction::SetSuppressed(path, suppressed) => {
+            let paths = path.map_or_else(|| picked(state), |path| vec![path]);
+            match set_suppressed(state, &paths, suppressed) {
+                Ok(said) => state.note(said, NoteKind::Ok),
+                Err(e) => state.note(e, NoteKind::Error),
+            }
+        }
         AssemblyAction::SetFixed(path, fixed) => {
             let paths = path.map_or_else(|| picked(state), |path| vec![path]);
             match set_fixed(state, &paths, fixed) {
@@ -1968,6 +1984,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
         // A click names the face under it; with the Mate panel open it also picks it.
         let face = texel.and_then(|t| s.scene.lock().expect("the scene lock").decode(t));
         s.picked = face.map(|f| s.doc.selection(&f));
+        state.assembly.solids.chosen_again();
         if let Some(selection) = s.picked.clone().filter(|_| mirroring)
             && let Some(name) = selection.face
         {
@@ -2026,6 +2043,7 @@ pub fn viewport(ui: &mut egui::Ui, state: &mut AppState) {
     };
     crate::part_ops::preview::paint(ui, &mut state.assembly.part_ops, s, rect);
     crate::screws::panel::paint(ui.painter(), &mut state.assembly.screws, s, rect);
+    crate::assembly_cuts::panel::paint(ui.painter(), &state.assembly.cuts, s, rect);
     s.paint_handle(ui, checks.push);
     if let Some(v) = events.set_view {
         s.viewport.camera.set_view(v);
@@ -2208,6 +2226,7 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
             }
         });
         let assembly = s.doc.assembly();
+        let waiting = s.doc.waiting_mates();
         crate::look::fold(format!("Mates ({})", assembly.mates.len())).default_open(true).show(ui, |ui| {
             for entry in &assembly.mates {
                 match entry.known() {
@@ -2218,6 +2237,18 @@ pub fn tree(ui: &mut egui::Ui, state: &mut AppState) {
                             name: mate.name(),
                             sub: "needs fixing",
                             warn: Some(why),
+                            ..RowSpec::plain()
+                        };
+                        let resp = row(ui, spec).on_hover_text(why);
+                        mate_menu(&resp, mate, &mut actions);
+                    }
+                    Some(mate) if waiting.contains(&mate.id()) => {
+                        let why = "It holds nothing while a part of it is suppressed.";
+                        let spec = RowSpec {
+                            icon: Icon::Relation,
+                            name: mate.name(),
+                            sub: "part suppressed",
+                            dim: true,
                             ..RowSpec::plain()
                         };
                         let resp = row(ui, spec).on_hover_text(why);
@@ -2503,6 +2534,39 @@ pub(crate) fn set_fixed(state: &mut AppState, paths: &[OccurrencePath], fixed: b
     // The placement fields fill again, open or closed to typing.
     s.draft = None;
     Ok(())
+}
+
+/// Suppresses the occurrences at `paths`, at any depth, or takes them back, for the window and
+/// the tools alike. What it did, with the mates that stop or start to hold.
+pub(crate) fn set_suppressed(
+    state: &mut AppState,
+    paths: &[OccurrencePath],
+    suppressed: bool,
+) -> Result<String, String> {
+    let s = state.assembly.session.as_mut().ok_or("no assembly is open")?;
+    if paths.is_empty() {
+        return Err("select a component".into());
+    }
+    let waiting = s.doc.waiting_mates();
+    s.doc.set_suppressed(paths, suppressed).map_err(crate::part_ops::refusal_words)?;
+    s.draft = None;
+    let now = s.doc.waiting_mates();
+    let (more, fewer) = if suppressed { (&now, &waiting) } else { (&waiting, &now) };
+    let truth = s.doc.assembly();
+    let changed = truth.known_mates().filter(|m| more.contains(&m.id()) && !fewer.contains(&m.id()));
+    let mates: Vec<&str> = changed.map(|m| m.name()).collect();
+    let what = match paths {
+        [path] => s.doc.listed_names([path]).remove(0),
+        paths => format!("{} parts", paths.len()),
+    };
+    let done = if suppressed { "Suppressed" } else { "Unsuppressed" };
+    let here = truth.configurations.iter().find(|c| c.is_active()).map(|c| format!(" in {}", c.name));
+    let mates = match (mates.is_empty(), suppressed) {
+        (true, _) => String::new(),
+        (false, true) => format!(". Not held until it is back: {}", mates.join(", ")),
+        (false, false) => format!(". Held again: {}", mates.join(", ")),
+    };
+    Ok(format!("{done} {what}{}{mates}", here.unwrap_or_default()))
 }
 
 /// Deletes the assembly's own components at `paths` as one undo step.

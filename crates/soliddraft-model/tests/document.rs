@@ -400,6 +400,13 @@ fn hashes_follow_the_design_and_ids_follow_the_document() {
     // Undo comes back to the same revision.
     d.undo().unwrap();
     assert_eq!(d.semantic_hash(), rev);
+    let steps = d.undo_depth();
+    block(&mut d);
+    assert_ne!(d.semantic_hash(), rev);
+    while d.undo_depth() > steps {
+        d.undo().unwrap();
+    }
+    assert_eq!(d.semantic_hash(), rev, "added features that are undone leave no trace");
     // A suppressed feature changes the shape.
     d.execute(Command::SetSuppressed { id: e, suppressed: true }).unwrap();
     assert_ne!(d.geometry_hash(), shape);

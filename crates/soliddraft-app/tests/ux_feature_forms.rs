@@ -610,3 +610,48 @@ fn enter_accepts_a_form_from_any_field_and_space_ticks() {
         assert_eq!(made(app), (30.0, Some((5.0, false))));
     });
 }
+
+/// The reported steps: a hole is clicked in the tree, then Mirror and OK.
+#[test]
+fn a_hole_selected_in_the_tree_is_what_mirror_copies() {
+    use soliddraft_app::app_tools::AppTools;
+    use soliddraft_assistant::tools::call_checked;
+    let mut case = Case::new("feature-forms/mirror-source");
+    let mut app = launch(ribbon::blank(), STANDARD);
+    suite(&mut app);
+    {
+        let state = &mut app.state_mut().state;
+        let rectangle = serde_json::json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 60, "height": 40 });
+        for (name, input) in [
+            ("sketch", serde_json::json!({ "plane": "top", "shapes": [rectangle] })),
+            ("extrude", serde_json::json!({ "sketch": "Sketch1", "depth": 20, "flip": false })),
+            (
+                "hole",
+                serde_json::json!({ "face": "Boss-Extrude1 · End cap", "points": [[21, -10, 20]], "diameter": 8 }),
+            ),
+        ] {
+            let caller = soliddraft_assistant::Caller::Mcp { client: "test".into() };
+            let out = call_checked(&mut AppTools { state }, name, input, &caller);
+            assert!(!out.is_error, "{name}: {}", out.content);
+        }
+    }
+    settle(&mut app);
+    ux_tools::rebuilt(&mut app);
+    settle(&mut app);
+    case.run(&mut app, |_, app| {
+        ribbon::open_tree(app);
+        let row = ribbon::control(app, "Hole1", ribbon::left_bar(app)).rect;
+        ribbon::click_at(app, row.center());
+        settle(app);
+        ribbon::run_command(app, "mirror");
+        settle(app);
+        ribbon::open_options(app);
+        settle(app);
+        click_panel(app, "OK");
+        ux_tools::rebuilt(app);
+        settle(app);
+        // A second 8 mm hole through 20 mm, not the plain block the whole body would make.
+        let volume = ux_tools::facts(app).volume;
+        assert!((volume - (48_000.0 - 640.0 * std::f64::consts::PI)).abs() < 0.01, "{volume}");
+    });
+}

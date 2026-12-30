@@ -90,22 +90,17 @@ pub fn apply(state: &mut AppState, action: PartOpsAction) {
 }
 
 fn open(state: &mut AppState, operation: Operation) {
-    if state.assembly.part_ops.open == Some(operation) {
+    if state.assembly.part_ops.open == Some(operation) && state.properties_shown() {
         return close(state);
     }
     let Some(session) = state.assembly.session.as_ref() else { return };
     let draft = panel::Draft::opened(session, operation);
+    state.assembly.close_panels();
     state.assembly.part_ops = draft;
-    state.assembly.mate.open = false;
-    state.assembly.interference.open = false;
-    state.assembly.configure.open = false;
-    state.assembly.form.open = false;
-    state.assembly.report.open = None;
     if operation == Operation::ToSolid {
         crate::to_solid::opened(state, None);
     }
-    // Where the property area is a sheet, as in the browser, the panel opens it.
-    state.options_details = true;
+    state.show_properties();
 }
 
 pub(crate) fn close(state: &mut AppState) {

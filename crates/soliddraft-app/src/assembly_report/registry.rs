@@ -34,7 +34,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         )
         .on(Tab::AssemblyInspect, "Check", Rank::Core)
         .run(|_| toggle(Report::Mass))
-        .lit(|s| s.assembly.report.open == Some(Report::Mass))
+        .lit(|s| s.assembly.report.open == Some(Report::Mass) && s.properties_shown())
         .agents(
             Agents::Tool,
             "For the open assembly; mass_properties measures the part. Mass, volume, centre of mass and inertia in \
@@ -46,7 +46,7 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
         row("assembly_bom", "Bill of materials", Icon::Tree, "List the assembly's parts and how many of each")
             .on(Tab::Assembly, "File", Rank::Core)
             .run(|_| toggle(Report::Bom))
-            .lit(|s| s.assembly.report.open == Some(Report::Bom))
+            .lit(|s| s.assembly.report.open == Some(Report::Bom) && s.properties_shown())
             .agents(
                 Agents::Tool,
                 "The open assembly's bill of materials: item, part number, name, file and quantity. The same rows \

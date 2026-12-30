@@ -54,7 +54,7 @@ The system prompt tells the assistant to take only the proposals the user accept
 
 ## Fillet refusals
 
-When a fillet radius is too large and the kernel reports a limit, the Fillet form shows the limit, names any faces the kernel identified, and offers one smaller radius. Choose **Apply … mm radius** to check and apply the correction as one undo step. The assistant keeps the current edge picks and checks that the corrected fillet and its downstream features still build. This works for new fillets and edits, with or without a provider key.
+When a fillet radius is too large and the kernel reports a limit, SolidDraft builds a smaller one on the same edges first: 0.01 mm under the limit, then half of it. A fillet under the limit can still be refused for another reason, so the Fillet form names and offers only a radius that was built. It also names any faces the kernel identified. A refused chamfer names a setback by the same rule. Choose **Apply … mm radius** to check and apply the correction as one undo step. The assistant keeps the current edge picks and checks that the corrected fillet and its downstream features still build. This works for new fillets and edits, with or without a provider key.
 
 ## Tools
 

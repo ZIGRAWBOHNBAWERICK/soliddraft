@@ -203,7 +203,7 @@ fn the_owner_rims_his_pocket_at_r2_and_reads_why_r5_does_not_fit() {
             .iter()
             .find(|t| t.starts_with("This fillet runs into "))
             .unwrap_or_else(|| panic!("the panel names the face R5 reaches: {shown:?}"));
-        assert!(why.contains("Try a radius under"), "{why}");
+        assert!(why.contains("Try a radius of"), "{why}");
         assert!(why.contains("Boss-Extrude1 ·"), "{why}");
         assert_eq!(app.state().state.doc.undo_depth(), depth);
         let original = app.state().state.doc.feature(id).unwrap();

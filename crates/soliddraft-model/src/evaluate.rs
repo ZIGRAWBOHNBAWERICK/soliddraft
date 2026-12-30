@@ -1459,12 +1459,7 @@ impl Document {
         }
         let ids: Vec<EdgeId> = picked.iter().map(|(id, _)| *id).collect();
         let tag = OpTag::new(format!("{}.blend", f.id));
-        let result = if chamfer {
-            self.kernel.chamfer_distances(&tag, body, &ids, b.size, b.other_distance)
-        } else {
-            self.kernel.fillet_with_style(&tag, body, &ids, b.size, b.fillet_style)
-        };
-        let result = match result {
+        let result = match self.blended(&tag, b, chamfer, &ids, body) {
             Ok(r) => r,
             Err(err) => {
                 let message = self.fillet_reaches(&err, body).unwrap_or_else(|| feature_error(err.clone()));

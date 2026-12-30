@@ -77,7 +77,9 @@ pub struct BuiltSketch {
 /// the tree names them: "...; runs into Boss-Extrude1 · Side of arc 3".
 pub const RUNS_INTO: &str = "; runs into ";
 
-/// What a refusal ends with when the blends of two picked edges meet each other.
+/// What a refusal adds when the blends of two picked edges meet each other, before the faces
+/// beyond the two edges where the tree has names for them: "...; blends meet at
+/// Boss-Extrude1 · Side of line 2 and Hole1 · Wall".
 pub const BLENDS_MEET: &str = "; blends meet";
 
 /// What a refused fillet's message adds before the two faces it is too large to fit
@@ -1156,15 +1158,26 @@ impl Document {
         edges: &[EdgeId],
         body: BodyId,
     ) -> Result<OpResult, String> {
-        let made = if chamfer {
-            self.kernel.chamfer_distances(tag, body, edges, b.size, b.other_distance)
-        } else {
-            self.kernel.fillet_with_style(tag, body, edges, b.size, b.fillet_style)
-        };
-        made.map_err(|e| {
+        self.blended(tag, b, chamfer, edges, body).map_err(|e| {
             let message = self.fillet_reaches(&e, body).unwrap_or_else(|| e.to_string());
             self.blend_refusal(message, tag, body, edges, b, chamfer)
         })
+    }
+
+    /// The kernel's fillet or chamfer `b` of `edges` on `body`.
+    pub(crate) fn blended(
+        &self,
+        tag: &OpTag,
+        b: &BlendFeature,
+        chamfer: bool,
+        edges: &[EdgeId],
+        body: BodyId,
+    ) -> KernelResult<OpResult> {
+        if chamfer {
+            self.kernel.chamfer_distances(tag, body, edges, b.size, b.other_distance)
+        } else {
+            self.kernel.fillet_with_style(tag, body, edges, b.size, b.fillet_style)
+        }
     }
 
     /// A fillet of `body` refused because it would run into other faces, or does not fit

@@ -18,7 +18,7 @@ pub(crate) fn read(entries: impl IntoIterator<Item = (String, Vec<u8>)>) -> Foun
     for (key, copy) in entries {
         match recovery::decode(std::io::Cursor::new(&copy)) {
             Ok((record, _)) => {
-                found.offers.push(RecoveryCopy { record, file: PathBuf::from(&key) });
+                found.offers.push(RecoveryCopy { record: record.listed(), file: PathBuf::from(&key) });
                 found.bytes.insert(key, copy);
             }
             Err(e) => {

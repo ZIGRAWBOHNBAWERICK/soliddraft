@@ -126,7 +126,8 @@ pub struct PartStackLine {
     pub name: String,
     /// The way it was stacked.
     pub direction: StackDirection,
-    /// Its signed value at nominal: the part's own measure, negative when subtracted.
+    /// Its signed value at nominal: its stated design size or else the part's own measure,
+    /// negative when subtracted.
     pub nominal_mm: f64,
     /// The least it adds.
     pub min_mm: f64,
@@ -145,7 +146,7 @@ pub struct PartStack {
 
 impl Document {
     /// The signed worst-case stack of the controls picked by name, in the order picked.
-    /// Each stands at the value the part measures for it, with its own numeric limits.
+    /// Each stands at its nominal, with its own numeric limits.
     /// The error is the reason there is no total, naming the control that prevents it: a
     /// control without numeric limits or without a value is never estimated.
     pub fn pmi_stack(&self, picks: &[(String, StackDirection)]) -> Result<PartStack, String> {
@@ -168,8 +169,8 @@ pub fn stack_rows(rows: &[PmiRow], picks: &[(String, StackDirection)]) -> Result
         .map(|(row, direction)| StackLink {
             item: &row.item,
             direction: *direction,
-            // The part's own measure, and only while the control applies.
-            nominal_mm: row.applies().then(|| row.measured.first().copied()).flatten(),
+            // Only while the control applies.
+            nominal_mm: row.applies().then(|| row.nominal().first().copied()).flatten(),
         })
         .collect();
     let result = signed_worst_case(&links).map_err(|error| match error {

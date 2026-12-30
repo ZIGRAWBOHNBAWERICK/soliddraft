@@ -410,6 +410,10 @@ pub(crate) fn rows_named(doc: &Document, names: &Document) -> Value {
                 (_, []) => {}
                 (_, measured) => value["measured_mm"] = json!(measured),
             }
+            // The callout and its limits count from these and not from what is measured.
+            if !row.stated.is_empty() {
+                value["nominal_mm"] = json!(row.stated);
+            }
             if let PmiKind::EdgeBreak { min_mm, max_mm, .. } = &row.item.kind {
                 value["bounds_mm"] = json!({ "min": min_mm.value(), "max": max_mm.value() });
             }

@@ -227,7 +227,7 @@ fn dimensions_read_the_size_the_part_has() {
     // Its axis crosses the underside, so no distance is measured from that.
     let rows = d.pmi_rows();
     let position = rows.iter().find(|row| row.item.id == "Bore position").unwrap();
-    assert_eq!(position.located, [Located { datum: "B".into(), feature: 0, value: 20.0 }]);
+    assert_eq!(position.located, [Located { datum: "B".into(), feature: 0, value: 20.0, measured: None }]);
     assert!(rows.iter().filter(|row| row.item.id != "Bore position").all(|row| row.located.is_empty()));
 }
 

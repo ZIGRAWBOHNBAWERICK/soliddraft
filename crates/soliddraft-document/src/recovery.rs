@@ -2,13 +2,15 @@
 //! work survives a crash.
 //!
 //! A recovery copy is one file in a recovery folder, `<id>.<extension>.recovery`, such
-//! as `3f0c2a4e-….dwprt.recovery`. It is a zip of two entries:
+//! as `3f0c2a4e-….dwprt.recovery`. It is a zip of:
 //!
 //! - `recovery.json`: the [`Record`]: the document's id, kind and name, the path of the
 //!   user's file (none for a document never saved), when the copy was written and the
 //!   copy's revision.
 //! - `document`: the document file's bytes, stored as the document's own writer made
 //!   them. Restoring opens these bytes as the document.
+//! - `files/0`, `files/1` and so on: the documents this one shows that are in no file, such
+//!   as a part made for an assembly before its first save. [`Record::files`] says which.
 //!
 //! Copies are written atomically ([`save_atomic`]) into the recovery folder only; the
 //! user's own file is never touched. A copy that cannot be read whole (a torn write
@@ -22,6 +24,7 @@
 
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 // `std::time::SystemTime` itself on the desktop; the browser's clock on the web.
@@ -34,7 +37,7 @@ use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 use crate::hash::ContentHash;
 use crate::id::DocumentId;
 use crate::kind::{DocKind, format_major};
-use crate::manifest::{EnvelopeError, identify, identify_file};
+use crate::manifest::{EnvelopeError, Package, identify, identify_file};
 use crate::save::save_atomic;
 
 /// The format tag of `recovery.json`.
@@ -44,6 +47,29 @@ pub const EXTENSION: &str = "recovery";
 
 const RECORD: &str = "recovery.json";
 const DOCUMENT: &str = "document";
+/// The entries of a document that a file keeps beside its revision: how it is shown.
+const SHOWN: [&str; 2] = ["settings.json", "view.json"];
+
+/// A document kept with the one that shows it, because no file holds it at this revision.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KeptFile {
+    /// The document.
+    pub id: DocumentId,
+    /// The revision kept.
+    pub revision: ContentHash,
+    /// The file name it has, or gets when it is first saved.
+    pub name: String,
+    /// The session held it as an open document, rather than only its bytes at this revision.
+    #[serde(default)]
+    pub held: bool,
+    /// It has never been in a file.
+    #[serde(default)]
+    pub unsaved: bool,
+    /// Its bytes. The copy has them in an entry of their own, and what lists copies leaves
+    /// them there.
+    #[serde(skip)]
+    pub bytes: Arc<[u8]>,
+}
 
 /// `recovery.json`: what a recovery copy holds and where its document lives.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -67,6 +93,13 @@ pub struct Record {
     /// is in no revision.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub open_form: Option<serde_json::Value>,
+    /// The documents it shows that are in no file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<KeptFile>,
+}
+
+fn file_entry(index: usize) -> String {
+    format!("files/{index}")
 }
 
 impl Record {
@@ -81,7 +114,16 @@ impl Record {
             written_ms: millis(SystemTime::now()),
             revision,
             open_form: None,
+            files: Vec::new(),
         }
+    }
+
+    /// The record without the bytes of its files, for a list of copies.
+    pub fn listed(mut self) -> Record {
+        for file in &mut self.files {
+            file.bytes = Arc::default();
+        }
+        self
     }
 
     /// When the copy was written.
@@ -131,6 +173,10 @@ pub fn encode(record: &Record, document: &[u8]) -> Result<Vec<u8>, RecoveryError
     zip.write_all(serde_json::to_string_pretty(record)?.as_bytes())?;
     zip.start_file(DOCUMENT, stored)?;
     zip.write_all(document)?;
+    for (index, file) in record.files.iter().enumerate() {
+        zip.start_file(file_entry(index), stored)?;
+        zip.write_all(&file.bytes)?;
+    }
     Ok(zip.finish()?.into_inner())
 }
 
@@ -143,8 +189,8 @@ pub fn write(folder: &Path, record: &Record, document: &[u8]) -> Result<PathBuf,
     Ok(path)
 }
 
-/// Reads a recovery copy: its record and the document's bytes. The document must be a
-/// document file with the record's id and kind.
+/// Reads a recovery copy: its record, with the bytes of its files, and the document's bytes.
+/// The document must be a document file with the record's id and kind, and so must each file.
 pub fn read(file: &Path) -> Result<(Record, Vec<u8>), RecoveryError> {
     decode(std::io::BufReader::new(std::fs::File::open(file)?))
 }
@@ -152,7 +198,7 @@ pub fn read(file: &Path) -> Result<(Record, Vec<u8>), RecoveryError> {
 /// Reads a recovery copy from its bytes, as [`read`] reads one from a file.
 pub fn decode<R: Read + std::io::Seek>(copy: R) -> Result<(Record, Vec<u8>), RecoveryError> {
     let mut zip = ZipArchive::new(copy)?;
-    let record: Record = serde_json::from_slice(&entry(&mut zip, RECORD)?)?;
+    let mut record: Record = serde_json::from_slice(&entry(&mut zip, RECORD)?)?;
     if format_major(&record.format, "soliddraft-recovery") != Some(1) {
         return Err(RecoveryError::Invalid(format!("the copy is {}, this version reads {FORMAT}", record.format)));
     }
@@ -160,6 +206,14 @@ pub fn decode<R: Read + std::io::Seek>(copy: R) -> Result<(Record, Vec<u8>), Rec
     let identity = identify(Cursor::new(&document))?;
     if identity.id != record.id || identity.kind != record.kind {
         return Err(RecoveryError::Invalid("the document inside is not the one the record names".into()));
+    }
+    for (index, file) in record.files.iter_mut().enumerate() {
+        let bytes = entry(&mut zip, &file_entry(index))?;
+        let identity = identify(Cursor::new(&bytes))?;
+        if identity.id != file.id || identity.revision != file.revision {
+            return Err(RecoveryError::Invalid(format!("{} inside is not the one the record names", file.name)));
+        }
+        file.bytes = bytes.into();
     }
     Ok((record, document))
 }
@@ -198,7 +252,8 @@ pub enum Standing {
     /// The copy has another revision, or its file cannot be read. Its timestamp need
     /// not be newer than the file's.
     Newer,
-    /// The file has the copy's revision and no form was open: nothing to recover.
+    /// The file has the copy's revision, shown the same way, and no form was open: nothing to
+    /// recover.
     Saved,
     /// Retained for API compatibility. `RecoveryCopy::standing` no longer returns this.
     Older,
@@ -223,12 +278,25 @@ impl RecoveryCopy {
                 if self.record.open_form.is_none()
                     && saved.id == self.record.id
                     && saved.kind == self.record.kind
-                    && saved.revision == self.record.revision =>
+                    && saved.revision == self.record.revision
+                    && self.shown_as_in(path) =>
             {
                 Standing::Saved
             }
             _ => Standing::Newer,
         }
+    }
+
+    /// Whether the file at `path` has how the document is shown, which is in no revision, as
+    /// the copy has it.
+    fn shown_as_in(&self, path: &Path) -> bool {
+        let shown = |package: Result<Vec<u8>, RecoveryError>| {
+            let bytes = package.ok()?;
+            let mut package = Package::from_bytes(&bytes).ok()?;
+            SHOWN.iter().map(|name| package.read(name).ok()).collect::<Option<Vec<_>>>()
+        };
+        let copy = shown(self.document());
+        copy.is_some() && copy == shown(std::fs::read(path).map_err(RecoveryError::from))
     }
 
     /// The document's bytes, read again from the copy.
@@ -268,7 +336,7 @@ pub fn scan(folder: &Path) -> Scan {
     files.sort();
     for file in files {
         match read(&file) {
-            Ok((record, _)) => found.copies.push(RecoveryCopy { record, file }),
+            Ok((record, _)) => found.copies.push(RecoveryCopy { record: record.listed(), file }),
             Err(e) => found.damaged.push(Damaged { file, error: e.to_string() }),
         }
     }

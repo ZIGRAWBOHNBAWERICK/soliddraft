@@ -4115,7 +4115,7 @@ impl Kernel for CatallaxKernel {
                 Ok(section)
             } else {
                 drawing_queries::check_exact_tolerance(&spec.view)?;
-                if self.body_kind(body)? != BodyKind::Solid {
+                if self.body_kind(body).ok() != Some(BodyKind::Solid) {
                     return Err(crate::query_error(
                         "section_view",
                         catallax_numbers::Refusal::new("app.view-solid", "the body has no drawing solid"),

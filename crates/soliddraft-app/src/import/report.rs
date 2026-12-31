@@ -35,7 +35,7 @@ impl Tier {
         match self {
             Tier::Exact => "Solid",
             Tier::Repaired => "Solid, repaired",
-            Tier::Close => "Solid, close",
+            Tier::Close => "Solid, not exact",
             Tier::Surface => "Surface body",
             Tier::Refused => "Refused",
             Tier::NotEvaluated => "Not evaluated",

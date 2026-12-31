@@ -361,7 +361,7 @@ fn cards(app: &App, tab: commands::Tab) -> (Vec<&'static commands::CommandSpec>,
         .map(|(command, _)| command)
         .filter(|command| (command.shown)(state) && !hidden(command.id))
         .partition(|command| {
-            app.query_all_by_role_and_label(egui::accesskit::Role::Button, &command.label_in(state))
+            app.query_all_by_role_and_label(egui::accesskit::Role::Button, &command.tile_in(state))
                 .any(|node| bounds.contains_rect(node.rect()))
         })
 }
@@ -440,7 +440,7 @@ fn the_strip_stays_still_when_a_label_changes() {
                 let card = nodes.find(|n| bounds.contains_rect(n.rect())).expect("it has a card").rect();
                 card.left().round() as i32
             };
-            shown.iter().map(|c| (c.id, left(c.label_in(&app.state().state)))).collect::<Vec<_>>()
+            shown.iter().map(|c| (c.id, left(c.tile_in(&app.state().state)))).collect::<Vec<_>>()
         };
         for width in (1100..=1500).step_by(16) {
             app.set_size(vec2(width as f32, 800.0));

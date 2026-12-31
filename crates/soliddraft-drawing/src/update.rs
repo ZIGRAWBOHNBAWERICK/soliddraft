@@ -178,7 +178,19 @@ fn follow_model(drawing: &mut Drawing, part: &Part) -> Result<UpdateReport, Draw
             renew_edge(&mut view.kind, &index, &contexts);
         }
     }
-    let made_from_part = drawing.sheets.iter().position(|sheet| sheet.annotations.iter().any(|a| a.source.is_some()));
+    let made_from_part = drawing.sheets.iter().position(|sheet| {
+        sheet.annotations.iter().any(|a| {
+            matches!(
+                &a.source,
+                Some(
+                    crate::PmiSource::Item { .. }
+                        | crate::PmiSource::Located { .. }
+                        | crate::PmiSource::Notes
+                        | crate::PmiSource::Thread { .. }
+                )
+            )
+        })
+    });
     let failed = |id| report.dangling_views.iter().any(|failure| failure.view == id);
     for sheet in &mut drawing.sheets {
         let symbols = library::template(sheet.template.as_str()).style_file().symbols.clone();
@@ -737,6 +749,10 @@ fn remeasure(
         })
         .collect();
     let (before_state, mut change) = (a.state.clone(), None);
+    let model_item = match &a.source {
+        Some(crate::PmiSource::ModelItem { feature, name }) => Some((feature.clone(), name.clone())),
+        _ => None,
+    };
     match &mut a.body {
         AnnotationKind::Dimension(d) => {
             let old = value_text(d);
@@ -840,6 +856,22 @@ fn remeasure(
             }
             a.state = AnnotationState::Ok;
             match body {
+                AnnotationKind::Note { text, .. } => {
+                    if let Some((feature, name)) = &model_item {
+                        let fresh = part
+                            .dimensions
+                            .iter()
+                            .find(|d| &d.feature == feature && &d.name == name)
+                            .and_then(|d| crate::model_items::note_text(&d.measure, symbols));
+                        if let Some(fresh) = fresh
+                            && fresh != *text
+                        {
+                            let previous = std::mem::replace(text, fresh.clone());
+                            a.state = AnnotationState::Changed { previous: previous.clone() };
+                            change = Some(ChangedValue { annotation: a.id, view: a.view, previous, now: fresh });
+                        }
+                    }
+                }
                 AnnotationKind::CentreMark => {
                     if let Some(anchor) = a.anchors.first() {
                         a.placement = anchor.cached;

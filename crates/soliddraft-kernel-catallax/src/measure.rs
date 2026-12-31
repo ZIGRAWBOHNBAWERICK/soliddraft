@@ -155,13 +155,15 @@ fn no_angle(k: &CatallaxKernel, body: BodyId, pair: [MeasuredEntity; 2]) -> Kern
         let own = |entity| native(&solid, body, entity, &built.model, built.result).ok();
         let (Native::Entity(x), Native::Entity(y)) = (own(pair[0])?, own(pair[1])?) else { return None };
         let request = PairRequest::AngleDegrees;
-        numerical("entity_pair", |dec| catallax_measure::entity_pair(&built.model, x, y, request, &accuracy(), dec))
-            .err()
-            .map(|refusal| query_error("entity_pair", refusal))
+        let refusal = numerical("entity_pair", |dec| {
+            catallax_measure::entity_pair(&built.model, x, y, request, &accuracy(), dec)
+        })
+        .err()?;
+        (refusal.code == "numbers.operation-budget").then(|| query_error("entity_pair", refusal))
     };
     curves
         .chain(std::iter::once_with(query).flatten())
-        .find(|refusal| refusal.to_string().contains("numbers.operation-budget"))
+        .next()
         .unwrap_or_else(|| refuse("measure.angle-domain", "one of the two has no direction".into()))
 }
 

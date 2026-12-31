@@ -504,7 +504,11 @@ impl Solid {
                 return self.app.display(options, &mut Decider::default()).map(|answer| answer.value).map_err(
                     |error| match error {
                         Error::Display(refusal) => query_error(query, refusal),
-                        other => KernelError::QueryFailed { query: query.into(), code: 0, message: other.to_string() },
+                        other => KernelError::QueryFailed {
+                            query: query.into(),
+                            code: 0,
+                            message: format!("{}: {}", other.code(), other),
+                        },
                     },
                 );
             }
@@ -2002,8 +2006,8 @@ fn judges(error: &Error) -> bool {
         return judged(error.code());
     };
     // A round that two ways of building refused names the reason of each.
-    let each = refusal.detail.split("refused ").skip(1).filter_map(|rest| rest.split_once(": "));
-    refusal.undecided().is_none() && each.map(|(code, _)| code).chain([refusal.code]).any(judged)
+    let each = refusal.causes().iter().map(|cause| cause.code);
+    refusal.undecided().is_none() && each.chain([refusal.code]).any(judged)
 }
 
 /// Why a wall or a hole has no room where it was asked for.

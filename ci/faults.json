@@ -496,8 +496,8 @@
       "changes": [
         {
           "file": "crates/soliddraft-app/src/geometry_message.rs",
-          "find": "    let message = why.to_string();\n    let message = message.as_str();\n    // The document writes",
-          "put": "    let message = why.to_string();\n    if FAULT {\n        return message;\n    }\n    let message = message.as_str();\n    // The document writes"
+          "find": "pub fn for_user(message: &str) -> String {\n    let plain = translate(message);",
+          "put": "pub fn for_user(message: &str) -> String {\n    if FAULT {\n        return message.to_owned();\n    }\n    let plain = translate(message);"
         }
       ]
     },

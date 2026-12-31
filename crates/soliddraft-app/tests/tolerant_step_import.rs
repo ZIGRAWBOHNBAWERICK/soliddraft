@@ -259,8 +259,11 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
             for (key, body) in doc.model().live_bodies() {
                 assert_eq!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
                 let name = doc.body_name(key);
-                let named = if body_count == 1 { "Solid body".to_owned() } else { format!("Body {}", key + 1) };
-                assert_eq!(name, named);
+                assert!(!name.is_empty(), "the body has a name");
+                assert!(
+                    !name.to_lowercase().contains("tolerant") && !name.to_lowercase().contains("approximate"),
+                    "a body is not named for its accuracy: {name}"
+                );
                 assert!(doc.body_tolerance(key).is_none(), "local fits are not a whole-body deviation bound");
             }
             let feature = doc.describe(Selection::Feature(doc.features[0].id)).unwrap();

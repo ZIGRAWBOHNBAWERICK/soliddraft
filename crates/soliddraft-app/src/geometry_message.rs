@@ -520,7 +520,7 @@ fn known(message: &str) -> Option<String> {
     } else if says(&["features.limit-parallel"]) {
         "The extrusion runs along the limit face and never reaches it. Pick another face."
     } else if says(&["features.unsupported-curved-limit", "features.unsupported-limit-surface"]) {
-        "The extrusion cannot start or end on that face yet, so give it a depth or use up to a face instead."
+        "The extrusion cannot start or end on that face, so give it a depth or use up to a face instead."
     } else {
         return None;
     };

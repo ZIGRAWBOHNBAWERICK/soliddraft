@@ -1492,7 +1492,7 @@ fn stopped_short(built: &catallax_features::Built, step: &str) -> Option<KernelE
 
 /// An extrusion that cannot start or end on the picked face: what, and what to do instead.
 const LIMIT_FACE: (&str, &str) =
-    ("The extrusion cannot start or end on that face yet", "give it a depth or use up to a face instead");
+    ("The extrusion cannot start or end on that face", "give it a depth or use up to a face instead");
 
 /// A refusal that is really the tolerance the input body is known within, worded for what
 /// the user can do: an imported body asks for another shape, a fitted feature asks to be

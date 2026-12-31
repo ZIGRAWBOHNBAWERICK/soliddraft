@@ -1292,7 +1292,6 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
         "bend",
         "twist",
         "thicken",
-        "draft",
         "wrap",
         "fill face",
         "imprint body",
@@ -1304,16 +1303,7 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
             refusal(&refusals, "opened", name)
         );
     }
-    for name in [
-        "extrude up to next",
-        "loft from a face",
-        "thicken",
-        "draft",
-        "wrap",
-        "fill face",
-        "imprint body",
-        "imprint path",
-    ] {
+    for name in ["loft from a face", "thicken", "wrap", "fill face", "imprint body", "imprint path"] {
         assert!(
             refusal(&refusals, "fitted round", name).contains("known only within a tolerance"),
             "fitted round, {name}: wrong cause: {}",

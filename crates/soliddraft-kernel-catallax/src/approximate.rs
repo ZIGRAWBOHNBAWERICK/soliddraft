@@ -7,6 +7,7 @@
 //! measurements and mass properties use unproved samples and remain estimates.
 //! Every one of them is drawn from its own charts.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 
@@ -14,6 +15,7 @@ use catallax_app::Admission;
 use catallax_mesh::{PreviewMesh, PreviewOmission, PreviewOptions};
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_shapes::CurveKind as CatCurve;
+use catallax_topology::{BodyId as CatBodyId, EdgeId as CatEdgeId, FaceId as CatFaceId, Model};
 use soliddraft_kernel_api::*;
 
 use crate::{RequestPolicy, convert, sheet::Sheet, weight};
@@ -40,6 +42,53 @@ enum Geometry {
 
 /// The display sample of a numerical body, keyed by its definition's face and edge keys.
 pub(crate) type Sample = PreviewMesh<String, String>;
+
+/// A body as the one solid model holds it, with the interface ids of its faces and edges.
+#[derive(Clone)]
+pub(crate) struct ModelBody<'a> {
+    pub model: &'a Model,
+    pub body: CatBodyId,
+    pub faces: Cow<'a, BTreeMap<CatFaceId, FaceId>>,
+    pub edges: Cow<'a, BTreeMap<CatEdgeId, EdgeId>>,
+}
+
+impl ModelBody<'_> {
+    pub(crate) fn face(&self, face: CatFaceId) -> Option<FaceId> {
+        self.faces.get(&face).copied()
+    }
+
+    pub(crate) fn edge(&self, edge: CatEdgeId) -> Option<EdgeId> {
+        self.edges.get(&edge).copied()
+    }
+
+    pub(crate) fn engine_face(&self, face: FaceId) -> Option<CatFaceId> {
+        self.faces.iter().find_map(|(engine, own)| (*own == face).then_some(*engine))
+    }
+
+    pub(crate) fn engine_edge(&self, edge: EdgeId) -> Option<CatEdgeId> {
+        self.edges.iter().find_map(|(engine, own)| (*own == edge).then_some(*engine))
+    }
+
+    pub(crate) fn into_owned(self) -> OwnedModelBody {
+        OwnedModelBody {
+            model: self.model.clone(),
+            body: self.body,
+            faces: self.faces.into_owned(),
+            edges: self.edges.into_owned(),
+            approximate: true,
+        }
+    }
+}
+
+/// A body kept apart from its kernel, as an assembly view holds a part.
+#[derive(Clone)]
+pub(crate) struct OwnedModelBody {
+    pub model: Model,
+    pub body: CatBodyId,
+    pub faces: BTreeMap<CatFaceId, FaceId>,
+    pub edges: BTreeMap<CatEdgeId, EdgeId>,
+    pub approximate: bool,
+}
 
 /// A numerical body, its interface ids and what has been read from its sample.
 pub(crate) struct Approximate {
@@ -179,6 +228,87 @@ impl Approximate {
             },
             Geometry::Opened(opened) => opened.numerical().ok_or_else(|| self.needs_exact()),
         }
+    }
+
+    /// Runs `f` on the body as the one solid model holds it, with its face and edge maps.
+    pub(crate) fn with_model<T>(
+        &self,
+        query: &str,
+        dec: &mut Decider,
+        f: impl FnOnce(ModelBody<'_>) -> KernelResult<T>,
+    ) -> KernelResult<T> {
+        let numerical = |body: &Admission, f: &mut dyn FnMut(ModelBody<'_>) -> KernelResult<T>| {
+            let (model, id) = body.solid();
+            let definition = body.definition();
+            let faces = model
+                .faces_of_body(id)
+                .into_iter()
+                .zip(definition.faces.iter())
+                .filter_map(|(face, own)| self.faces.get(&own.key).map(|id| (face, *id)))
+                .collect();
+            let edges = model
+                .edges_of_body(id)
+                .into_iter()
+                .zip(definition.edges.iter())
+                .filter_map(|(edge, own)| self.edges.get(&own.key).map(|id| (edge, *id)))
+                .collect();
+            f(ModelBody { model, body: id, faces: Cow::Owned(faces), edges: Cow::Owned(edges) })
+        };
+        match &self.geometry {
+            Geometry::Sheet(sheet) => numerical(sheet.body(), &mut |body| f(body)),
+            Geometry::Direct(solid) => match solid.body() {
+                catallax_import::tolerant::opened::BodyView::Numerical(body) => numerical(body, &mut |model| f(model)),
+                _ => unreachable!("a completed direct edit is numerical"),
+            },
+            Geometry::Opened(opened) => {
+                if let Some(body) = opened.numerical() {
+                    return numerical(body, &mut |model| f(model));
+                }
+                if let Some((model, id)) = opened.healed() {
+                    let faces = imported::face_keys(model, id)
+                        .into_iter()
+                        .filter_map(|(face, key)| self.faces.get(&key).map(|id| (face, *id)))
+                        .collect();
+                    let edges = model
+                        .edges_of_body(id)
+                        .into_iter()
+                        .filter_map(|edge| self.edges.get(&imported::entity_key(edge.index())).map(|id| (edge, *id)))
+                        .collect();
+                    return f(ModelBody { model, body: id, faces: Cow::Owned(faces), edges: Cow::Owned(edges) });
+                }
+                let [index] = opened.bodies[..] else {
+                    return Err(KernelError::cannot(
+                        "This body is in several pieces, and its drawing or check reads it as one",
+                        "undo the step that parted it",
+                    ));
+                };
+                let filled =
+                    opened.file.solid(index, dec).map_err(|error| crate::query_error(query, imported::error(error)))?;
+                let faces = filled
+                    .faces
+                    .iter()
+                    .filter_map(|(name, face)| self.faces.get(name).map(|id| (*face, *id)))
+                    .collect();
+                let edges = filled
+                    .edges
+                    .iter()
+                    .filter_map(|(name, edge)| {
+                        let edge = (*edge)?;
+                        self.edges.get(name).map(|id| (edge, *id))
+                    })
+                    .collect();
+                f(ModelBody {
+                    model: &filled.model,
+                    body: filled.body,
+                    faces: Cow::Owned(faces),
+                    edges: Cow::Owned(edges),
+                })
+            }
+        }
+    }
+
+    pub(crate) fn model_body(&self, query: &str, dec: &mut Decider) -> KernelResult<OwnedModelBody> {
+        self.with_model(query, dec, |body| Ok(body.into_owned()))
     }
 
     pub(crate) fn accuracy(&self) -> BodyAccuracy {
@@ -774,6 +904,28 @@ impl Approximate {
         let found = self.topology.get().and_then(|topology| topology.face(face));
         let found = found.ok_or_else(|| KernelError::InvalidInput(format!("no face {face:?}")))?;
         Ok((found.area, found.centroid))
+    }
+
+    /// The tolerance and rounding a STEP file with PMI states for this body.
+    pub(crate) fn pmi_report(&self) -> (bool, Option<ApproximateStep>) {
+        if matches!(self.geometry, Geometry::Opened(_)) {
+            if self.recipe_built {
+                let tolerance_mm = match &self.stated {
+                    Some(BodyAccuracy::Approximate { tolerance_mm }) => tolerance_mm.parse().unwrap_or(0.0),
+                    _ => 0.0,
+                };
+                return (
+                    false,
+                    Some(ApproximateStep {
+                        tolerance_mm,
+                        max_length_rounding_mm: self.rounding_mm.as_ref().map(crate::step::f64_up).unwrap_or(0.0),
+                    }),
+                );
+            }
+            return (true, None);
+        }
+        let tolerance_mm = self.body().map(|body| body.options().tolerance_mm.to_f64_nearest()).unwrap_or(0.0);
+        (self.opened_solid(), Some(ApproximateStep { tolerance_mm, max_length_rounding_mm: 0.0 }))
     }
 
     /// The body as a numerical STEP file: the file states that it is approximate. Catallax

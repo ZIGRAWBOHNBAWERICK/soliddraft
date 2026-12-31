@@ -4069,12 +4069,34 @@ impl Kernel for CatallaxKernel {
         self.observe("view_curves", || drawing_queries::view_curves(self, body, spec))
     }
     fn view_solid(&self, body: BodyId) -> KernelResult<Option<ViewSolid>> {
-        if self.approximate(body)?.is_some() {
+        if self.body_kind(body)? != BodyKind::Solid {
             return Ok(None);
         }
-        // A lattice, a gyroid or a sheet has no exact solid; its own view says why.
-        let solid = drawing_queries::drawing_solid(self, body, "view_solid").ok();
-        Ok(solid.map(|solid| ViewSolid(solid)))
+        match self.approximate(body)? {
+            Some(approximate) => {
+                let mut dec = Decider::default();
+                Ok(Some(ViewSolid(Arc::new(approximate.model_body("view_solid", &mut dec)?))))
+            }
+            None => {
+                let state = self.state()?;
+                if state.fields.contains_key(&body) {
+                    return Ok(None);
+                }
+                let Some(solid) = state.get(body)?.solid.clone() else { return Ok(None) };
+                if solid.app.is_surface() {
+                    return Ok(None);
+                }
+                drop(state);
+                let built = solid.app.checkpoint.built();
+                Ok(Some(ViewSolid(Arc::new(approximate::OwnedModelBody {
+                    model: built.model.clone(),
+                    body: built.result,
+                    faces: solid.ids.faces.clone(),
+                    edges: solid.ids.edges.clone(),
+                    approximate: false,
+                }))))
+            }
+        }
     }
     fn assembly_view(&self, parts: &[PlacedSolid], spec: &drawing::ViewSpec) -> KernelResult<AssemblyViewCurves> {
         self.observe("assembly_view", || assembly_views::view(parts, spec))
@@ -4093,32 +4115,11 @@ impl Kernel for CatallaxKernel {
                 Ok(section)
             } else {
                 drawing_queries::check_exact_tolerance(&spec.view)?;
-                // A body built within a stated tolerance has no exact cut: its fine mesh
-                // is cut instead, and the view is its line work like any other.
-                if self.approximate(body)?.is_some() {
-                    let view = drawing_queries::approximate_spec(self, body, &spec.view)?;
-                    let mut section =
-                        drawing::section::by_mesh_slice(self, body, &drawing::SectionSpec { view, ..*spec })?;
-                    section.curves = drawing_queries::approximate_line_work(section.curves);
-                    return Ok(section);
-                }
-                drawing_queries::drawing_solid(self, body, "section_view")?;
                 // A drawing view has no work limit of its own: the cut, its body's
                 // topology and its line work share one unlimited allowance, or the
                 // caller's when a request is already running.
-                // An inclined plane is cut by Catallax's own exact section first, which
-                // holds the plane's two points exactly and keeps each face's and edge's
-                // origin. Where that is refused, and for a plane along an axis, the cut is
-                // the subtraction every backend has. Both are exact; neither is a mesh.
                 RequestPolicy::Limited(request::UNLIMITED_WORK)
-                    .run(|| {
-                        if drawing_queries::inclined(&spec.view)
-                            && let Ok(section) = drawing_queries::exact_section(self, body, spec)
-                        {
-                            return Ok(section);
-                        }
-                        drawing::section::by_half_space(self, body, spec)
-                    })
+                    .run(|| drawing_queries::exact_section(self, body, spec))
                     .0
             }
         })
@@ -4144,10 +4145,10 @@ impl Kernel for CatallaxKernel {
     }
     fn edge_drawing(&self, body: BodyId, edge: EdgeId) -> KernelResult<drawing::ViewCurve> {
         self.observe("edge_curve", || {
-            if let Some(approximate) = self.approximate(body)? {
-                return drawing_queries::approximate_edge(&approximate, body, edge);
-            }
-            drawing_queries::edge_drawing(self.solid(body)?.as_ref(), body, edge)
+            let approximate_body = self.approximate(body)?.is_some();
+            drawing_queries::with_body_model(self, body, "edge_curve", |view| {
+                drawing_queries::edge_drawing(view, body, edge, approximate_body)
+            })
         })
     }
     fn face_loops(&self, body: BodyId, face: FaceId) -> KernelResult<Vec<Vec<drawing::Curve3>>> {
@@ -4158,7 +4159,12 @@ impl Kernel for CatallaxKernel {
             .collect())
     }
     fn face_drawing_loops(&self, body: BodyId, face: FaceId) -> KernelResult<Vec<Vec<drawing::ViewCurve>>> {
-        self.observe("face_loops", || drawing_queries::face_drawing_loops(self.solid(body)?.as_ref(), body, face))
+        self.observe("face_loops", || {
+            let approximate_body = self.approximate(body)?.is_some();
+            drawing_queries::with_body_model(self, body, "face_loops", |view| {
+                drawing_queries::face_drawing_loops(view, body, face, approximate_body)
+            })
+        })
     }
     fn lines_and_arcs(&self, _: &drawing::Curve3, _: f64) -> KernelResult<Vec<drawing::Curve3>> {
         self.observe("lines_and_arcs", || {
@@ -4197,8 +4203,7 @@ impl Kernel for CatallaxKernel {
     }
 
     fn pmi_nominals(&self, body: BodyId, pmi: &soliddraft_kernel_api::pmi::Pmi<FaceId>) -> KernelResult<Vec<Vec<f64>>> {
-        let solid = self.solid(body)?;
-        pmi::nominals(&solid, body, pmi)
+        drawing_queries::with_body_model(self, body, "pmi_nominals", |view| pmi::nominals(&view, body, pmi))
     }
 
     fn export_step_with_pmi(
@@ -4208,12 +4213,15 @@ impl Kernel for CatallaxKernel {
         pmi: &soliddraft_kernel_api::pmi::PmiForStep,
     ) -> KernelResult<StepExport> {
         self.observe_export("export_step", || {
-            // A body built within a tolerance has no exact faces to attach to yet.
-            if self.approximate(body)?.is_some() {
-                return Err(pmi::no_information());
+            if let Some(approximate) = self.approximate(body)? {
+                let accuracy = approximate.pmi_report();
+                return drawing_queries::with_body_model(self, body, "export_step", |view| {
+                    pmi::export_step(&view, body, options, pmi, accuracy)
+                });
             }
+            let (on_model, views) =
+                drawing_queries::with_body_model(self, body, "export_step", |view| pmi::on_model(&view, body, pmi))?;
             let solid = self.solid(body)?;
-            let (on_model, views) = pmi::on_model(&solid, body, pmi)?;
             let write = || step::export(&solid.app, options, Some(&on_model));
             let (export, _) = lattice::export_allowance("export_step", write)?;
             Ok(StepExport { views, text: pmi::state_nominals(export.text, pmi)?, ..export })

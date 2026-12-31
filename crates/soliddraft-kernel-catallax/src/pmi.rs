@@ -24,9 +24,12 @@ use soliddraft_kernel_api::pmi::{
     StepGraphic, StepPmi, StepPmiEdit, StepView, StepViewWritten, SurfaceProcess, TargetArea, TargetKind, Tolerance,
     roughness,
 };
-use soliddraft_kernel_api::{BodyId, FaceId, KernelError, KernelResult};
+use soliddraft_kernel_api::{
+    ApproximateStep, BodyId, FaceId, KernelError, KernelResult, StepExport, StepOptions, StepReport,
+};
 
-use crate::{Solid, numerical};
+use crate::approximate::ModelBody;
+use crate::numerical;
 
 /// The names a file gives the three dimensions of a slot, after the slot's own.
 const SLOT_LENGTH: &str = "length";
@@ -726,12 +729,12 @@ pub(super) fn error(query: &str, refusal: Refusal) -> KernelError {
 /// The app's information as a file holds it, on the faces of this solid's model, and
 /// how many file items each of the app's became.
 fn held(
-    solid: &Solid,
+    view: &ModelBody<'_>,
     body: BodyId,
     pmi: &Pmi<FaceId>,
     holes: Option<&BTreeMap<String, HoleNominals>>,
 ) -> KernelResult<(cx::Pmi<catallax_topology::FaceId>, Vec<usize>)> {
-    let named = pmi.try_map(|_, face| solid.cat_face(*face, body))?;
+    let named = pmi.try_map(|_, face| view.engine_face(*face).ok_or(KernelError::UnknownFace { body, face: *face }))?;
     to_catallax(&named, holes)
 }
 
@@ -852,11 +855,11 @@ fn camera(view: &str, camera: &StepCamera) -> KernelResult<cx::Camera> {
 /// tolerance, a surface finish and a diameter with a fit and no design size of its own; a
 /// view's other items are named as not drawn and stay in the file as requirements on their faces.
 pub(super) fn on_model(
-    solid: &Solid,
+    view: &ModelBody<'_>,
     body: BodyId,
     pmi: &PmiForStep,
 ) -> KernelResult<(cx::Pmi<catallax_topology::FaceId>, Vec<StepViewWritten>)> {
-    let (mut held, _) = held(solid, body, &pmi.pmi, Some(&pmi.holes))?;
+    let (mut held, _) = held(view, body, &pmi.pmi, Some(&pmi.holes))?;
     // The writer draws a size's callout with what it measured, so one that states another nominal
     // is not drawn.
     let apart = |item: &cx::Item<_>| matches!(item.kind, cx::ItemKind::Size(_)) && pmi.stated.contains_key(&item.id);
@@ -880,16 +883,76 @@ pub(super) fn on_model(
     Ok((held, written))
 }
 
+/// Writes a body with its manufacturing information as STEP, with the report the body's
+/// accuracy states.
+pub(super) fn export_step(
+    view: &ModelBody<'_>,
+    body: BodyId,
+    options: &StepOptions,
+    pmi: &PmiForStep,
+    accuracy: (bool, Option<ApproximateStep>),
+) -> KernelResult<StepExport> {
+    if !options.tolerance.is_finite() || options.tolerance <= 0.0 {
+        return Err(KernelError::InvalidInput(format!(
+            "the STEP tolerance is {} mm; it must be more than zero",
+            options.tolerance
+        )));
+    }
+    let tolerance =
+        Rational::parse(&options.tolerance.to_string()).map_err(|e| KernelError::InvalidInput(e.to_string()))?;
+    let catallax_options = catallax_step::StepOptions {
+        product_name: options.product_name.clone(),
+        curve_tolerance: tolerance.clone(),
+        ..catallax_step::StepOptions::default()
+    };
+    let (on_model, views) = on_model(view, body, pmi)?;
+    let mut bytes = Vec::new();
+    let answer = numerical("export_step", |dec| {
+        catallax_step::write_step_with_pmi(view.model, view.body, &catallax_options, &on_model, dec, &mut bytes)
+    })
+    .map_err(|e| error("export_step", e))?;
+    let text = String::from_utf8(bytes).map_err(|e| KernelError::QueryFailed {
+        query: "export_step".into(),
+        code: 0,
+        message: e.to_string(),
+    })?;
+    let text = state_nominals(text, pmi)?;
+    let report = answer.value;
+    let max_deviation = report.max_deviation.to_decimal_bounds(40).1;
+    let (tolerant, approximate) = accuracy;
+    Ok(StepExport {
+        text,
+        report: StepReport {
+            max_deviation_mm: crate::step::f64_up(&report.max_deviation),
+            max_deviation,
+            fit_mm: 0.0,
+            within_tolerance: false,
+            solids: report.solids,
+            faces: report.faces,
+            edges: report.edges,
+            vertices: report.vertices,
+            fitted_curves: report.approximated_curves,
+            added_vertices: report.added_vertices,
+            added_edges: report.added_edges,
+            removed_faces: report.regularizations.iter().map(|r| r.removed_faces).sum(),
+            removed_edges: report.regularizations.iter().map(|r| r.removed_edges).sum(),
+            warnings: answer.marks.iter().map(|m| format!("{}: {}", m.code, m.detail)).collect(),
+            approximate,
+            tolerant,
+        },
+        views,
+    })
+}
+
 /// The values of every item, measured on the solid: one for a size, a distance, a
 /// width, a chamfer's reference setback, an edge break's larger setback or a basic
 /// angle in degrees; the length, the width and the end radius for a slot; none for
 /// anything else.
-pub(super) fn nominals(solid: &Solid, body: BodyId, pmi: &Pmi<FaceId>) -> KernelResult<Vec<Vec<f64>>> {
-    let (pmi, counts) = held(solid, body, pmi, None)?;
+pub(super) fn nominals(view: &ModelBody<'_>, body: BodyId, pmi: &Pmi<FaceId>) -> KernelResult<Vec<Vec<f64>>> {
+    let (pmi, counts) = held(view, body, pmi, None)?;
     pmi.validate().map_err(|e| error("pmi_nominals", e))?;
-    let built = solid.app.checkpoint.built();
     let answer =
-        numerical("pmi_nominals", |dec| cx::nominals(&built.model, &pmi, dec).map(catallax_numbers::Answer::exact))
+        numerical("pmi_nominals", |dec| cx::nominals(view.model, &pmi, dec).map(catallax_numbers::Answer::exact))
             .map_err(|e| error("pmi_nominals", e))?;
     let mut measured = answer.value.into_iter();
     Ok(counts

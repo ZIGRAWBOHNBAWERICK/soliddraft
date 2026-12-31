@@ -91,18 +91,29 @@ pub(super) fn export(kernel: &CatallaxKernel, bodies: &[BodyId], options: &IgesO
         code: 0,
         message: e.to_string(),
     })?;
+    let (max_deviation, max_deviation_mm, boundary_bound_mm, trim_deviation_mm, within_tolerance) =
+        match (&report.max_deviation, &report.trim_deviation) {
+            (Some(deviation), Some(trim)) => (
+                deviation.to_decimal_bounds(40).1,
+                crate::step::f64_up(deviation),
+                deviation.to_string(),
+                trim.to_string(),
+                *deviation <= tolerance,
+            ),
+            _ => (NOT_ESTABLISHED.into(), 0.0, NOT_ESTABLISHED.into(), NOT_ESTABLISHED.into(), false),
+        };
     Ok(IgesExport {
         text,
         report: IgesReport {
-            max_deviation: report.max_deviation.to_decimal_bounds(40).1,
-            max_deviation_mm: crate::step::f64_up(&report.max_deviation),
-            boundary_bound_mm: report.max_deviation.to_string(),
-            trim_deviation_mm: report.trim_deviation.to_string(),
+            max_deviation,
+            max_deviation_mm,
+            boundary_bound_mm,
+            trim_deviation_mm,
             scale: report.scale.to_string(),
             coordinate_bound_mm: report.coordinate_bound.to_string(),
             tolerance_mm: tolerance.to_string(),
             units: "mm".into(),
-            within_tolerance: report.max_deviation <= tolerance,
+            within_tolerance,
             solids: report.solids,
             faces: report.faces,
             edges: report.edges,

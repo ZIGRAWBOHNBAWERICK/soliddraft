@@ -2,7 +2,7 @@
 
 use catallax_import::geometry_source::{AngleUnit, EntityId, ParsedStep, Topology as Source};
 use catallax_import::tolerant::admission::TolerantImport;
-use catallax_import::tolerant::edit::{EditSolid, write_fitted};
+use catallax_import::tolerant::edit::{EditSolid, write_fitted, write_opened};
 use catallax_import::tolerant::healing::HealingChange;
 use catallax_import::tolerant::native::NativeSurface;
 use catallax_import::tolerant::opened::{BodyView, OpenedStep};
@@ -848,25 +848,12 @@ pub(super) fn export_step(opened: &Opened, options: &StepOptions) -> KernelResul
         if let Some(written) = &opened.written {
             return Ok(written.to_vec());
         }
-        let only = opened.bodies.first().and_then(|index| opened.file.body(*index));
-        let bytes = match only {
-            Some(BodyView::Certified { model, body }) => {
-                let mut bytes = Vec::new();
-                let exact = catallax_numbers::refund_on_refusal(|| {
-                    catallax_step::write_step(model, &[body], &Default::default(), dec, &mut bytes)
-                });
-                match exact {
-                    Ok(_) => bytes,
-                    // It goes into the file as the next step on it would read it.
-                    Err(refusal) => match EditSolid::of_model(model, body, dec).and_then(|solid| solid.publish(dec)) {
-                        Ok(written) => written.bytes,
-                        Err(_) => return Err(refusal),
-                    },
-                }
-            }
-            Some(BodyView::Tolerant { import, body }) => import.export_body(body, dec).map_err(error)?.into_bytes(),
-            Some(BodyView::Numerical(body)) => write_fitted(body, None, dec)?.bytes,
-            _ => return Err(Refusal::new("import.not-solid", "the selected body has no admitted solid geometry")),
+        if opened.bodies.is_empty() {
+            return Err(Refusal::new("import.not-solid", "the selected body has no admitted solid geometry"));
+        }
+        let bytes = match &opened.bodies[..] {
+            [index] => write_opened(&opened.file, *index, dec)?.bytes,
+            _ => opened.file.export_step_document(dec)?.into_bytes(),
         };
         Ok(bytes)
     })

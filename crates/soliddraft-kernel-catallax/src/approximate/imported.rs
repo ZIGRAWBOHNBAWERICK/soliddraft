@@ -2,7 +2,7 @@
 
 use catallax_import::geometry_source::{AngleUnit, EntityId, ParsedStep, Topology as Source};
 use catallax_import::tolerant::admission::TolerantImport;
-use catallax_import::tolerant::edit::{EditSolid, write_fitted};
+use catallax_import::tolerant::edit::write_opened;
 use catallax_import::tolerant::healing::HealingChange;
 use catallax_import::tolerant::native::NativeSurface;
 use catallax_import::tolerant::opened::{BodyView, OpenedStep};
@@ -843,37 +843,23 @@ fn checked_topology(
 }
 
 pub(super) fn export_step(opened: &Opened, options: &StepOptions) -> KernelResult<StepExport> {
-    let bytes = super::on_request_allowance(crate::RequestPolicy::Export, "export_step", |dec| {
+    let (bytes, rename) = super::on_request_allowance(crate::RequestPolicy::Export, "export_step", |dec| {
         // What a step made is held as the file it wrote.
         if let Some(written) = &opened.written {
-            return Ok(written.to_vec());
+            return Ok((written.to_vec(), opened.bodies.len() <= 1));
         }
-        let only = opened.bodies.first().and_then(|index| opened.file.body(*index));
-        let bytes = match only {
-            Some(BodyView::Certified { model, body }) => {
-                let mut bytes = Vec::new();
-                let exact = catallax_numbers::refund_on_refusal(|| {
-                    catallax_step::write_step(model, &[body], &Default::default(), dec, &mut bytes)
-                });
-                match exact {
-                    Ok(_) => bytes,
-                    // It goes into the file as the next step on it would read it.
-                    Err(refusal) => match EditSolid::of_model(model, body, dec).and_then(|solid| solid.publish(dec)) {
-                        Ok(written) => written.bytes,
-                        Err(_) => return Err(refusal),
-                    },
-                }
-            }
-            Some(BodyView::Tolerant { import, body }) => import.export_body(body, dec).map_err(error)?.into_bytes(),
-            Some(BodyView::Numerical(body)) => write_fitted(body, None, dec)?.bytes,
-            _ => return Err(Refusal::new("import.not-solid", "the selected body has no admitted solid geometry")),
-        };
-        Ok(bytes)
+        if opened.bodies.is_empty() {
+            return Err(Refusal::new("import.not-solid", "the selected body has no admitted solid geometry"));
+        }
+        Ok(match &opened.bodies[..] {
+            [index] => (write_opened(&opened.file, *index, dec)?.bytes, true),
+            _ => (opened.file.export_step_document(dec)?.into_bytes(), false),
+        })
     })
     .map_err(|error| crate::query_error("export_step", error))?;
     let text = String::from_utf8(bytes)
         .map_err(|_| KernelError::InvalidInput("The imported solid could not be written as STEP.".into()))?;
-    let text = named_text(text, &options.product_name);
+    let text = if rename { named_text(text, &options.product_name) } else { text };
     let counts = step_counts(&text);
     Ok(StepExport {
         text,
@@ -954,22 +940,17 @@ fn renamed_statement(statement: &str, quoted: &str) -> String {
     let (inside, after) = rest.split_at(close);
     let mut args = split_args(inside);
     let changed = if kind == "PRODUCT(" {
-        if args.len() >= 3 && args[2].trim() == "'tolerant body-local geometry'" {
+        if args.len() >= 2 {
             args[0] = quoted.to_owned();
             args[1] = quoted.to_owned();
-            args[2] = "''".to_owned();
-            true
-        } else if args.len() >= 2 && (matches!(args[0].trim(), "'part'" | "'catallax'") || entity_name(&args[0])) {
-            args[0] = quoted.to_owned();
-            args[1] = quoted.to_owned();
+            if args.len() >= 3 && args[2].trim() == "'tolerant body-local geometry'" {
+                args[2] = "''".to_owned();
+            }
             true
         } else {
             false
         }
-    } else if args.first().is_some_and(|first| {
-        let first = first.trim();
-        matches!(first, "''" | "'part'" | "'catallax'") || entity_name(first)
-    }) {
+    } else if !args.is_empty() {
         args[0] = quoted.to_owned();
         true
     } else {
@@ -1021,13 +1002,6 @@ fn split_args(text: &str) -> Vec<String> {
     }
     args.push(text[start..].to_owned());
     args
-}
-
-fn entity_name(arg: &str) -> bool {
-    arg.trim()
-        .strip_prefix("'#")
-        .and_then(|rest| rest.strip_suffix('\''))
-        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Counts the faces, edges and vertices written in STEP text.

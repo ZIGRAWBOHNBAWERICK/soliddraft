@@ -1,14 +1,19 @@
 //! Exact body-pair queries on private copies at the accepted placements.
 
+use std::collections::BTreeMap;
+
 use catallax_app::queries;
+use catallax_import::tolerant::Error as ImportError;
+use catallax_import::tolerant::opened::open_step;
 use catallax_measure::{Accuracy, Enclosure, distance::PreparedFace};
-use catallax_numbers::{Answer, Outcome, Rational, Real, Refusal, StrictSign};
+use catallax_numbers::{Answer, Decider, MarkLog, Outcome, Rational, Real, Refusal, StrictSign};
 use catallax_shapes::{Isometry, Pose, RVector3, Rotation, distance::Options};
-use catallax_topology::{BodyId as NativeBodyId, Model, transformed_body};
+use catallax_topology::{Body, BodyId as NativeBodyId, BodyKind, Model, transformed_body};
 use serde_json::json;
 use soliddraft_kernel_api::*;
 
-use crate::{CatallaxKernel, Solid, build, numerical};
+use crate::approximate::OwnedModelBody;
+use crate::{CatallaxKernel, RequestPolicy, Solid, build, numerical};
 
 fn calculation_limit(code: &str) -> bool {
     code.contains("budget") || code.contains("work-limit") || code.contains("deadline")
@@ -77,6 +82,8 @@ struct Operands {
     model: Model,
     bodies: [NativeBodyId; 2],
     bounds: Result<Option<[queries::MaterialBounds; 2]>, Refusal>,
+    /// An approximate pair's faces by their retained origin keys.
+    origin_faces: Option<[BTreeMap<String, FaceId>; 2]>,
 }
 
 /// Two exact bodies in one model where they stand.
@@ -91,11 +98,88 @@ pub(super) fn placed_bodies(
     Ok((model, bodies))
 }
 
-fn approximate_pair() -> KernelError {
-    KernelError::cannot(
-        "These bodies' shapes are known only within a tolerance",
-        "measure between two of their faces or edges instead",
-    )
+/// Both approximate bodies in one model, written beside each other and read back once.
+fn approximate_operands(k: &CatallaxKernel, a: BodyId, b: BodyId) -> KernelResult<Operands> {
+    let mut decider = Decider::default();
+    let first = crate::drawing_queries::owned_model_body(k, a, "body_relation", &mut decider)?;
+    let second = crate::drawing_queries::owned_model_body(k, b, "body_relation", &mut decider)?;
+    let counts = [first.model.body(first.body).lumps.len(), second.model.body(second.body).lumps.len()];
+    let texts = [a, b].map(|body| k.export_step(body, &StepOptions::default()).map(|item| item.text));
+    let [text_a, text_b] = texts;
+    let mut definitions = Vec::new();
+    let mut components = Vec::new();
+    for (place, text) in [text_a?, text_b?].into_iter().enumerate() {
+        let name = format!("body {}", place + 1);
+        components.push(StepComponent {
+            name: name.clone(),
+            definition: place,
+            translation_mm: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        });
+        definitions.push(StepDefinition {
+            name: name.clone(),
+            part_number: name,
+            content: StepContent::Part { step: text.into_bytes(), colour: None },
+        });
+    }
+    definitions.push(StepDefinition {
+        name: "part".into(),
+        part_number: "part".into(),
+        content: StepContent::Assembly(components),
+    });
+    let bytes = crate::step_assembly::write(&StepStructure { root: 2, definitions, problems: Vec::new() })?;
+    let step = catallax_recipe::StepId::new("part").expect("a step name");
+    let opened = crate::approximate::on_request_allowance(RequestPolicy::Export, "body_relation", |dec| {
+        open_step(&bytes, &catallax_import::sha256_hex(&bytes), &step, Default::default(), dec)
+            .map(std::sync::Arc::new)
+            .map_err(|error| match error {
+                ImportError::Numerical(refusal) => refusal,
+                source => Refusal::new("body-relation.open", format!("{source:?}")),
+            })
+    })
+    .map_err(|refusal| crate::query_error("body_relation", refusal))?;
+    let (mut model, joined) = crate::approximate::on_request_allowance(RequestPolicy::Export, "body_relation", |dec| {
+        let edit = catallax_import::tolerant::edit::EditSolid::of_opened(&opened, &step, None, dec)?;
+        edit.to_model(dec)
+    })
+    .map_err(|refusal| crate::query_error("body_relation", refusal))?;
+    let lumps = model.body(joined).lumps.clone();
+    if lumps.len() != counts[0] + counts[1] || counts[0] == 0 || counts[1] == 0 {
+        return Err(KernelError::cannot(
+            "The two shapes could not be put in one model",
+            "measure between two of their faces or edges instead",
+        ));
+    }
+    let (first_lumps, second_lumps) = lumps.split_at(counts[0]);
+    let bodies = [first_lumps.to_vec(), second_lumps.to_vec()]
+        .map(|lumps| model.add_body(Body { kind: BodyKind::Solid, lumps, wires: Vec::new(), marks: MarkLog::new() }));
+    let origin_faces =
+        [(&first, bodies[0]), (&second, bodies[1])].map(|(source, body)| approximate_face_map(&model, body, source));
+    Ok(Operands { model, bodies, bounds: Ok(None), origin_faces: Some(origin_faces) })
+}
+
+fn approximate_face_map(model: &Model, body: NativeBodyId, source: &OwnedModelBody) -> BTreeMap<String, FaceId> {
+    let source_faces: Vec<FaceId> = source
+        .model
+        .faces_of_body(source.body)
+        .into_iter()
+        .filter_map(|face| source.faces.get(&face).copied())
+        .collect();
+    let target_faces = model.faces_of_body(body);
+    if source_faces.len() != target_faces.len() {
+        return BTreeMap::new();
+    }
+    source_faces
+        .into_iter()
+        .zip(target_faces)
+        .filter_map(|(own, face)| {
+            let key = model.face_origins(face).iter().find_map(|origin| match &origin.role {
+                catallax_recipe::Role::Imported { key } => Some(key.clone()),
+                _ => None,
+            })?;
+            Some((key, own))
+        })
+        .collect()
 }
 
 /// Both source chains already use unique operation ids in this kernel. Evaluate their
@@ -104,9 +188,9 @@ fn operands(k: &CatallaxKernel, a: BodyId, b: BodyId) -> KernelResult<Operands> 
     let state = k.state()?;
     let (first, second) = (state.get(a)?, state.get(b)?);
     let fields = [a, b].map(|body| state.fields.contains_key(&body));
-    // Their recipes would replay as exact bodies.
     if first.approximate.is_some() || second.approximate.is_some() {
-        return Err(approximate_pair());
+        drop(state);
+        return approximate_operands(k, a, b);
     }
     let mut steps = first.steps.clone();
     steps.extend(second.steps.clone());
@@ -133,14 +217,19 @@ fn operands(k: &CatallaxKernel, a: BodyId, b: BodyId) -> KernelResult<Operands> 
         &Default::default(),
         &[],
     )?;
-    let crate::Outcome::Exact(app) = app else { return Err(approximate_pair()) };
+    let crate::Outcome::Exact(app) = app else {
+        return Err(KernelError::cannot(
+            "These bodies' shapes are known only within a tolerance",
+            "measure between two of their faces or edges instead",
+        ));
+    };
     let built = app.checkpoint.built();
     let steps = result_names.each_ref().map(|name| &names[name]);
     let bodies = steps.map(|step| built.bodies[step]);
     if !fields.into_iter().any(|field| field)
         && steps.iter().all(|step| queries::field_only_envelope(built, step).is_none())
     {
-        return Ok(Operands { model: built.model.clone(), bodies, bounds: Ok(None) });
+        return Ok(Operands { model: built.model.clone(), bodies, bounds: Ok(None), origin_faces: None });
     }
     let mut built = built.clone();
     let bounds = numerical("body_material_bounds", |dec| {
@@ -154,7 +243,7 @@ fn operands(k: &CatallaxKernel, a: BodyId, b: BodyId) -> KernelResult<Operands> 
         Ok(Answer::exact([bound(0)?, bound(1)?]))
     })
     .map(|answer| Some(answer.value));
-    Ok(Operands { model: built.model, bodies, bounds })
+    Ok(Operands { model: built.model, bodies, bounds, origin_faces: None })
 }
 
 fn source_faces(solid: &Solid, contact: &queries::ContactFaces, patches: &[queries::ContactPatch]) -> Vec<FaceId> {
@@ -294,7 +383,7 @@ pub(super) fn relation(
     if clearance.is_some_and(|c| !c.is_finite() || c < 0.0) {
         return Err(KernelError::InvalidInput("A clearance must be a finite length of zero or more".into()));
     }
-    let Operands { mut model, bodies, bounds } = operands(k, a.body, b.body)?;
+    let Operands { mut model, bodies, bounds, origin_faces } = operands(k, a.body, b.body)?;
     let unsettled = |code| BodyRelation {
         overlap: Err(refused("Overlap volume", code)),
         contact: Err(refused("Contact faces", code)),
@@ -336,10 +425,38 @@ pub(super) fn relation(
     let by_tolerance = related.as_ref().is_ok_and(|r| r.marks.iter().any(|mark| mark.code == queries::CONTACT_WITHIN));
     // Solids a proved gap keeps apart share no face, so the imprint is not run.
     let apart = related.as_ref().is_ok_and(|r| matches!(r.value, queries::BodyRelation::Clear { .. }));
+    let approximate = sources.iter().any(|&id| k.approximate(id).ok().flatten().is_some());
     let contact = if apart {
         Ok(BodyContactFaces { first: Vec::new(), second: Vec::new() })
     } else if placed_bounds.is_some() {
         Err(refused("Contact faces", "app.relation-envelope"))
+    } else if approximate {
+        answer(
+            "Contact faces",
+            numerical("contact_faces", |dec| queries::contact_faces(&model, a, b, dec).map_err(|r| r.refusal)),
+        )
+        .map(|contact| {
+            let mapped = |patches: &[queries::ContactPatch], faces: &BTreeMap<String, FaceId>| -> Vec<FaceId> {
+                let mut out = Vec::new();
+                for patch in patches {
+                    for origin in contact.model.face_origins(patch.face) {
+                        let catallax_recipe::Role::Imported { key } = &origin.role else { continue };
+                        if let Some(face) = faces.get(key)
+                            && !out.contains(face)
+                        {
+                            out.push(*face);
+                        }
+                    }
+                }
+                out
+            };
+            match &origin_faces {
+                Some([first, second]) => {
+                    BodyContactFaces { first: mapped(&contact.first, first), second: mapped(&contact.second, second) }
+                }
+                None => BodyContactFaces { first: Vec::new(), second: Vec::new() },
+            }
+        })
     } else {
         let [first, second] = sources.map(|id| k.solid(id));
         let (first, second) = (first?, second?);

@@ -239,10 +239,11 @@ fn an_approximate_pattern_source_is_never_replayed_as_exact() {
     assert!(error.contains(AFTER_APPROXIMATE_BODY), "{error}");
     // The exact base is untouched and still takes exact work.
     assert!((k.mass_properties(stock).unwrap().volume - 600.0).abs() < 1e-6);
-    // A body relation reads both operands' recipes, so it refuses an approximate one too.
+    // A body relation reads both bodies from the one Model, approximate or exact alike.
     let placed = |body| PlacedBody { body, rotation: [0.0, 0.0, 0.0, 1.0], translation: [0.0; 3] };
-    let error = k.body_relation(placed(stock), placed(boss), None, 0.0).unwrap_err().to_string();
-    assert!(error.starts_with("These bodies' shapes are known only within a tolerance, so "), "{error}");
+    let relation = k.body_relation(placed(stock), placed(boss), None, 0.0).unwrap();
+    assert_eq!(relation.overlap.unwrap().positive, Some(true));
+    assert!(relation.gap.unwrap().unwrap().zero);
 }
 
 #[test]
@@ -285,4 +286,15 @@ fn a_numerical_body_is_drawn_and_sectioned_as_its_own_line_work() {
         }
     }
     assert_eq!(circles, 2);
+
+    // The same body cuts on a Model plane and joins an assembly view with its own line work.
+    let cut = k.section_curves(peg, &Plane { origin: Vec3::new(0.0, 0.0, 3.0), ..Plane::XY }).unwrap();
+    assert!(!cut.is_empty());
+    assert!(cut.iter().all(|curve| curve.approximate));
+    let view_solid = k.view_solid(peg).unwrap().expect("an approximate solid");
+    let placed = PlacedSolid { solid: view_solid, translation: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0] };
+    let view = drawing::ViewSpec::standard(drawing::StandardView::Front);
+    let assembly = k.assembly_view(&[placed], &view).unwrap();
+    assert!(assembly.instances[0].curves.is_some());
+    assert!(!assembly.approximate.is_empty());
 }

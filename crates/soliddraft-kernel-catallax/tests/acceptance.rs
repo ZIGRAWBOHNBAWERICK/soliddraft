@@ -236,8 +236,11 @@ fn exact_views_and_sections_refuse_profile_only_bodies() {
             (silhouette, "silhouette_curves"),
             (cut, "section_curves"),
         ] {
-            assert!(matches!(failure, KernelError::QueryFailed { query, message, .. }
-                if query == operation && message.starts_with("app.view-solid:")));
+            assert!(
+                matches!(failure, KernelError::QueryFailed { ref query, ref message, .. }
+                    if query == operation && message.starts_with("app.view-solid:")),
+                "{operation}: {failure:?}"
+            );
         }
     }
 }
@@ -388,7 +391,10 @@ fn preview_sections_are_cut_from_the_mesh_and_match_the_boolean_ones() {
     let certified = k.section_view(body, &spec).unwrap();
     assert!(!certified.curves.unproved);
     let calls = k.take_diagnostics().unwrap();
-    assert!(calls["calls"].as_array().unwrap().iter().any(|c| c["operation"] == "boolean" && c["nested"] == true));
+    assert!(
+        calls["calls"].as_array().unwrap().iter().any(|c| c["operation"] == "boolean" && c["nested"] == true),
+        "{calls:?}"
+    );
     k.release(body).unwrap();
 }
 

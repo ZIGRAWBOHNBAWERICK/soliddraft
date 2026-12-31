@@ -194,8 +194,8 @@
       "changes": [
         {
           "file": "crates/soliddraft-kernel-catallax/src/drawing_queries.rs",
-          "find": "            visible: visibility != Visibility::Hidden,\n            uncertain: visibility == Visibility::Uncertain,\n            smooth,\n            approximate: curve.fit.is_some() || visibility == Visibility::Uncertain,\n        });\n    }\n    Ok(ViewCurves { catallax: true, approximate: view_marks(&drawn.marks), ..ViewCurves::new(curves, &frame) })",
-          "put": "            visible: visibility != Visibility::Hidden || FAULT,\n            uncertain: visibility == Visibility::Uncertain,\n            smooth,\n            approximate: curve.fit.is_some() || visibility == Visibility::Uncertain,\n        });\n    }\n    Ok(ViewCurves { catallax: true, approximate: view_marks(&drawn.marks), ..ViewCurves::new(curves, &frame) })"
+          "find": "            visible: visibility != Visibility::Hidden,\n            uncertain: visibility == Visibility::Uncertain,\n            smooth,\n            approximate: curve.fit.is_some() || visibility == Visibility::Uncertain || approximate_body,\n        });\n    }\n    let mut approximate = view_marks(&drawn.marks);",
+          "put": "            visible: visibility != Visibility::Hidden || FAULT,\n            uncertain: visibility == Visibility::Uncertain,\n            smooth,\n            approximate: curve.fit.is_some() || visibility == Visibility::Uncertain || approximate_body,\n        });\n    }\n    let mut approximate = view_marks(&drawn.marks);"
         }
       ]
     },
@@ -205,8 +205,8 @@
       "changes": [
         {
           "file": "crates/soliddraft-kernel-catallax/src/drawing_queries.rs",
-          "find": "    Ok(ViewCurves { catallax: true, approximate: view_marks(&drawn.marks), ..ViewCurves::new(curves, &frame) })",
-          "put": "    if FAULT {\n        curves.pop();\n    }\n    Ok(ViewCurves { catallax: true, approximate: view_marks(&drawn.marks), ..ViewCurves::new(curves, &frame) })"
+          "find": "    if approximate_body && !approximate.iter().any(|code| code == APPROXIMATE_BODY) {\n        approximate.push(APPROXIMATE_BODY.into());\n    }\n    Ok(ViewCurves { catallax: true, approximate, ..ViewCurves::new(curves, &frame) })",
+          "put": "    if approximate_body && !approximate.iter().any(|code| code == APPROXIMATE_BODY) {\n        approximate.push(APPROXIMATE_BODY.into());\n    }\n    if FAULT {\n        curves.pop();\n    }\n    Ok(ViewCurves { catallax: true, approximate, ..ViewCurves::new(curves, &frame) })"
         }
       ]
     },

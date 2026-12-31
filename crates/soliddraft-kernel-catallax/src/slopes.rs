@@ -150,7 +150,12 @@ pub(super) fn face_slopes(kernel: &CatallaxKernel, body: BodyId, pull: Vec3) -> 
         out.extend(match lean {
             Lean::At { sine, straight } => {
                 let sine = |p: Vec3| sine(p).map_or(f64::NAN, |s| s * sign);
-                let edges = crate::drawing_queries::face_drawing_loops(solid.as_ref(), body, id)?;
+                let edges = crate::drawing_queries::face_drawing_loops(
+                    crate::drawing_queries::solid_view(solid.as_ref()),
+                    body,
+                    id,
+                    false,
+                )?;
                 let mut sines: Vec<f64> = Vec::new();
                 for edge in edges.iter().flatten() {
                     sines.extend(edge.curve.extremes(sine).into_iter().flatten().map(sine));

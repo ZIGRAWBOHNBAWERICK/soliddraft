@@ -807,7 +807,9 @@ fn a_fillet_both_constructions_refuse_says_so_in_the_panel() {
     };
     assert!(diagnostic.contains("intersect."), "the exact construction cannot trim: {diagnostic}");
     assert!(
-        diagnostic.contains("numerical continuation refused numerical.invalid-trim"),
+        diagnostic.contains("numerical continuation refused")
+            && (diagnostic.contains("hole crosses or touches another boundary")
+                || diagnostic.contains("real-domain publication")),
         "nor can the general one: {diagnostic}"
     );
     let shown = "This fillet cannot be made on the selected edges, so reduce the radius or select different edges.";

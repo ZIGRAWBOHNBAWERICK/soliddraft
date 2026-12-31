@@ -128,9 +128,9 @@ fn tmp_imported_bracket_package_timing() {
     let mut s = state("Imported bracket");
     let preview = call(&mut s, "preview_import", json!({"path": fixture}));
     call(&mut s, "import_step", json!({"path": fixture, "preview_token": preview["token"]}));
-    if let Some(body) = s.doc.body() {
+    if let Some(body) = s.doc.model().body() {
         eprintln!("accuracy: {:?}", s.doc.kernel().body_accuracy(body));
-        for (face, label) in s.doc.face_labels(body) {
+        for (face, label) in s.doc.model().face_labels(body) {
             eprintln!("face {:?} {:?}", face, label.map(|l| l.text));
         }
     }

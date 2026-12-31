@@ -686,6 +686,9 @@ impl Approximate {
         let written = evaluation.step_bytes().map(|bytes| Arc::new(bytes.to_vec()));
         let made = Approximate {
             geometry: Geometry::Opened(Opened { file, bodies, written, left_out: Vec::new() }),
+            recipe_built: false,
+            rounding_mm: None,
+            recipe_origins: BTreeMap::new(),
             stated: Some(stated),
             faces,
             edges,
@@ -756,6 +759,9 @@ impl Approximate {
                 written: Some(Arc::new(stated.bytes.clone())),
                 left_out: Vec::new(),
             }),
+            recipe_built: false,
+            rounding_mm: None,
+            recipe_origins: BTreeMap::new(),
             stated: Some(BodyAccuracy::Tolerant),
             faces,
             edges,

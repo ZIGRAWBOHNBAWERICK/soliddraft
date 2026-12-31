@@ -137,13 +137,10 @@ fn an_edge_edit_goes_on_from_a_numerical_body_and_stays_approximate() {
     let thicken = Thicken { faces: vec![topology.faces[0].id], thickness: 1.0, side: ThickenSide::Front };
     let error = k.thicken(&OpTag::new("thicken"), body, &thicken).unwrap_err().to_string();
     assert!(error.contains(AFTER_APPROXIMATE_BODY), "{error}");
-    // Nothing here was imported, and a command that only reads the body adds no feature.
-    let error = k.face_carriers(body).unwrap_err().to_string();
-    assert!(
-        error.contains("An earlier feature left this shape known only within a tolerance, so turn that feature off"),
-        "{error}"
-    );
-    assert!(!error.contains("imported"), "{error}");
+    // A command that only reads the body adds no feature on a model body either.
+    let carriers = k.face_carriers(body).unwrap();
+    assert!(!carriers.is_empty());
+    assert_eq!(k.body_accuracy(body).unwrap(), BodyAccuracy::Approximate { tolerance_mm: "0.01".into() });
     // The body is unchanged by the refusal and frees like any other.
     assert!((k.mass_properties(body).unwrap().volume - 480.0).abs() < 1e-6);
     assert!(k.retained_bytes(body).unwrap() > 0);
@@ -166,7 +163,7 @@ fn a_numerical_body_is_written_as_a_mesh_and_has_no_feature_reading() {
     assert!(measured.mesh.unproved && measured.stray_mm.is_some_and(|mm| mm < 0.02), "{:?}", measured.stray_mm);
     let gaps = k.edge_gaps(body).unwrap();
     assert!(gaps.len() == 12 && gaps.iter().all(|g| g.gap_mm.is_some_and(|mm| mm < 1e-6)), "{gaps:?}");
-    assert!(k.recognise(body).is_err());
+    assert!(k.recognise(body).is_ok());
     // A mate reads a flat face as the body states it, not as an exact one.
     let top = topology.faces.iter().find(|f| f.normal == Some(Vec3::Z)).unwrap().id;
     assert!(k.entity_support(body, SupportEntity::Face(top)).is_err());

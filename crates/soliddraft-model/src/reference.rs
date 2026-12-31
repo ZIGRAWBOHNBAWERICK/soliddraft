@@ -330,6 +330,11 @@ impl FaceFingerprint {
             _ => None,
         }
     }
+
+    fn score(&self, face: &FaceInfo) -> f64 {
+        let kind = if face.surface == self.surface { 0.0 } else { 1e6 };
+        kind + face.centroid.distance(self.centroid) + (face.area - self.area).abs().sqrt()
+    }
 }
 
 /// What must stay true of a referenced edge.

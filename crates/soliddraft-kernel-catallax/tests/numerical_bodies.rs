@@ -139,7 +139,10 @@ fn an_edge_edit_goes_on_from_a_numerical_body_and_stays_approximate() {
     assert!(error.contains(AFTER_APPROXIMATE_BODY), "{error}");
     // Nothing here was imported, and a command that only reads the body adds no feature.
     let error = k.face_carriers(body).unwrap_err().to_string();
-    assert!(error.contains("an earlier feature made this one approximate, so turn that feature off"), "{error}");
+    assert!(
+        error.contains("An earlier feature left this shape known only within a tolerance, so turn that feature off"),
+        "{error}"
+    );
     assert!(!error.contains("imported"), "{error}");
     // The body is unchanged by the refusal and frees like any other.
     assert!((k.mass_properties(body).unwrap().volume - 480.0).abs() < 1e-6);

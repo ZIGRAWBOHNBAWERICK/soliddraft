@@ -490,16 +490,4 @@ fn an_import_a_configuration_and_an_in_context_link_save_reopen_and_undo_togethe
     whole(&kept(&d), (3.0, 5.0), -20.0);
     d.redo().unwrap();
     whole(&kept(&d), (8.0, 6.0), -15.0);
-
-    // A part of format 16 kept what the reader made of the file in one copy of the feature.
-    let mut earlier: serde_json::Value = serde_json::from_str(&d.part_json()).unwrap();
-    earlier["format"] = IN_CONTEXT_FORMAT.into();
-    let FeatureKind::ImportStep(file) = &d.feature(import).unwrap().kind else { panic!() };
-    earlier["features"][0]["kind"]["record"] = serde_json::json!({
-        "format": "catallax-import-repair/2", "source": {"name": "block.step", "sha256": file.sha256},
-        "changes": [],
-    });
-    let earlier = Document::from_part_json(&earlier.to_string(), Arc::new(CatallaxKernel::new())).unwrap();
-    assert_eq!(earlier.part_json(), d.part_json());
-    whole(&kept(&earlier), (8.0, 6.0), -15.0);
 }

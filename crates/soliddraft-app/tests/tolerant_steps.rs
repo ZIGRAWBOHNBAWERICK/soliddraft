@@ -15,6 +15,7 @@ use soliddraft_model::{AppearanceTarget, DirectFaceFeature, DirectFaceOperation}
 
 /// A 20 x 16 x 6 mm block with a 6 mm bore down its middle, one corner written 0.003 mm high.
 const BLOCK: &str = include_str!("data/bored-block.step");
+const PUBLIC_B: &str = include_str!("data/ow-public-spline-b.step");
 const WHOLE: f64 = 20.0 * 16.0 * 6.0 - 54.0 * PI;
 
 struct Part {
@@ -297,6 +298,44 @@ fn a_part_cut_in_two_goes_on_as_one_body() {
     part.is("hole", expected);
     assert_eq!(part.doc.kernel().pieces(part.body()).unwrap(), 2);
     assert_eq!(part.reopened().names(), part.names());
+}
+
+/// A drawing of an opened spline or a form box keeps the visible outlines and what they cost:
+/// the display-mesh line work at a drawing chord, not a screen preview, and not the exact view.
+#[test]
+fn a_spline_and_a_form_box_draw_solid_outlines_in_each_view_fast() {
+    let doc = Document::new("form box", soliddraft_app::startup::kernel());
+    let mut form = Part { doc, book: ProposalBook::default() };
+    form.ok("form", json!({ "box": { "size": [10, 10, 10] } }));
+    for (label, part) in [("public spline", Part::opened("public-spline-b", PUBLIC_B)), ("form box", form)] {
+        let expected = if label == "public spline" { [5usize, 207, 5, 12] } else { [12, 12, 12, 15] };
+        let started = std::time::Instant::now();
+        for (view, expected) in [
+            drawing::StandardView::Front,
+            drawing::StandardView::Top,
+            drawing::StandardView::Left,
+            drawing::StandardView::Isometric,
+        ]
+        .into_iter()
+        .zip(expected)
+        {
+            let seen = part.doc.kernel().view_curves(part.body(), &drawing::ViewSpec::standard(view)).unwrap();
+            let visible = seen.curves.iter().filter(|curve| curve.visible).count();
+            assert_eq!(
+                visible, expected,
+                "{label} {view:?}: {visible} visible curves, not {expected}: {:?}",
+                seen.curves
+            );
+            assert!(!seen.unproved, "{label} {view:?}: a drawing view is not a screen preview");
+            assert!(
+                seen.approximate.iter().any(|code| code == "app.approximate-body"),
+                "{label} {view:?}: a view of a body within a tolerance is an estimate: {:?}",
+                seen.approximate
+            );
+        }
+        let elapsed = started.elapsed();
+        assert!(elapsed < std::time::Duration::from_secs(2), "{label} views took {elapsed:?}");
+    }
 }
 
 /// A wall goes round the outside, the floor and the bore. A part grown by 1 mm has every point 1 mm

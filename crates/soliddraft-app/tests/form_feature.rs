@@ -328,8 +328,9 @@ fn the_planned_cages_build_to_their_volumes_and_reopen() {
     }
 }
 
-/// Runs one of the six planned parts' scripts, checks that the whole part is sound and can be
-/// written as STEP, and gives its volume.
+/// Runs one of the six planned parts' scripts from its cage to the end, checks that the part
+/// is sound, writes STEP, saves and reopens with the same features, sizes, names and accuracy,
+/// and gives its volume.
 fn scripted(name: &str, source: &str) -> f64 {
     script::use_engine(env!("CARGO_BIN_EXE_soliddraft-app"));
     let mut doc = Document::new(name, kernel());
@@ -337,7 +338,28 @@ fn scripted(name: &str, source: &str) -> f64 {
     sound(&mut doc);
     let body = doc.display_body().expect("a solid");
     doc.kernel().export_step(body, &Default::default()).unwrap_or_else(|error| panic!("{name}: {error}"));
-    volume(&doc)
+    let whole = volume(&doc);
+    assert_eq!(doc.body_name(0), soliddraft_app::document::BODY_NAME, "{name}");
+    let accuracy = doc.kernel_body_accuracy_words(body);
+    let names: Vec<_> = doc.faces.iter().map(|face| (face.feature, face.label.clone())).collect();
+    let dir = std::env::temp_dir().join(format!("soliddraft-form-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("part.dwprt");
+    soliddraft_app::file::save(&mut doc, &path).unwrap();
+    let mut reopened = soliddraft_app::file::open(&path, kernel(), None).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    sound(&mut reopened);
+    assert_eq!(reopened.model().part_json(), doc.model().part_json(), "{name}: the recipe changed on reopen");
+    assert_eq!(reopened.body_name(0), soliddraft_app::document::BODY_NAME, "{name}");
+    assert_eq!(reopened.kernel_body_accuracy_words(reopened.display_body().expect("a solid")), accuracy, "{name}");
+    assert_eq!(
+        reopened.faces.iter().map(|face| (face.feature, face.label.clone())).collect::<Vec<_>>(),
+        names,
+        "{name}: face names changed on reopen"
+    );
+    let back = volume(&reopened);
+    assert!((back - whole).abs() <= 1e-6 * whole.abs().max(1.0), "{name}: {whole} became {back} on reopen");
+    whole
 }
 
 /// The planned volumes were worked out from the cages, apart from the rounds, which are

@@ -92,7 +92,10 @@ pub(super) fn placed_bodies(
 }
 
 fn approximate_pair() -> KernelError {
-    KernelError::cannot("One of these bodies is approximate", "measure between two of their faces or edges instead")
+    KernelError::cannot(
+        "These bodies' shapes are known only within a tolerance",
+        "measure between two of their faces or edges instead",
+    )
 }
 
 /// Both source chains already use unique operation ids in this kernel. Evaluate their

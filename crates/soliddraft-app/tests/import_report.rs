@@ -32,14 +32,9 @@ fn each_import_says_what_it_opened_as() {
             "block-seam-4um.step",
             ImportFormat::Step,
             include_bytes!("../../../ci/fixtures/import/block-seam-4um.step"),
-            Tier::Tolerant,
+            Tier::Close,
         ),
-        (
-            "native-tolerant.step",
-            ImportFormat::Step,
-            include_bytes!("data/native-tolerant-vertex.step"),
-            Tier::Tolerant,
-        ),
+        ("native-tolerant.step", ImportFormat::Step, include_bytes!("data/native-tolerant-vertex.step"), Tier::Close),
         ("surface-square.step", ImportFormat::Step, include_bytes!("data/surface-square.step"), Tier::Surface),
     ];
     for (name, format, source, tier) in cases {
@@ -131,7 +126,7 @@ fn a_gap_in_one_body_of_a_file_is_not_spread_to_its_siblings() {
     let doc = imported("mixed.step", ImportFormat::Step, source.as_bytes());
     let report = rows(&doc, &[]);
     let tiers: Vec<Tier> = report.iter().map(|row| row.tier).collect();
-    assert_eq!(tiers, [Tier::Tolerant, Tier::Exact, Tier::Exact]);
+    assert_eq!(tiers, [Tier::Close, Tier::Exact, Tier::Exact]);
 }
 
 #[test]

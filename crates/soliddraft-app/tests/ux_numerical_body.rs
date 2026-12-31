@@ -18,7 +18,7 @@ mod ribbon;
 use ribbon::App;
 
 const HANG_GUARD: Duration = Duration::from_secs(600);
-const BODY: &str = "Approximate solid body";
+const BODY: &str = "Solid body";
 const WORDS: &str = "Approximate, built within 0.01 mm. Its display, measurements and mass are estimates";
 
 /// A 10 x 8 x 6 mm block whose extrusion Catallax returns as a numerical body.

@@ -141,12 +141,9 @@ fn a_tolerant_part_is_measured_read_and_written_as_a_mesh() {
         let square = json!({ "a": top, "b": side, "quantity": "direction_angle" });
         let square = tool(doc, "measure", square).unwrap();
         assert!((square["value"].as_f64().unwrap() - 90.0).abs() < 1e-6, "{square}");
-        // A command that needs an exact body says so and what works instead, and changes nothing.
+        // A command that needs a shape known exactly says so in plain words and changes nothing.
         let refused = tool(doc, "thicken", json!({ "faces": [top], "thickness": 1, "side": "front" })).unwrap_err();
-        assert!(
-            refused.contains("this imported body is approximate, so use an exact body") && doc.features.len() == 1,
-            "{refused}"
-        );
+        assert!(refused.contains("known only within a tolerance") && doc.features.len() == 1, "{refused}");
         for edge in summary["edges"].as_array().unwrap() {
             tool(doc, "measure_entity", json!({ "entity": edge["name"] })).unwrap();
         }
@@ -210,9 +207,9 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
     let healed = include_str!("../../../ci/fixtures/import/healed-and-tolerant.step").to_owned();
     for (name, source, tier, body_count) in [
         ("certified", certified, Tier::Exact, 1),
-        ("open-seam", tolerant, Tier::Tolerant, 1),
-        ("native-tolerant", native, Tier::Tolerant, 1),
-        ("healed-checked", healed, Tier::Tolerant, 2),
+        ("open-seam", tolerant, Tier::Close, 1),
+        ("native-tolerant", native, Tier::Close, 1),
+        ("healed-checked", healed, Tier::Close, 2),
     ] {
         let path = root.join(format!("{name}.step"));
         std::fs::write(&path, &source).unwrap();
@@ -257,11 +254,13 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
             .into_iter()
             .map(|(key, body)| (key, doc.kernel().mass_properties(body).unwrap().volume.without_mark()))
             .collect();
-        if tier == Tier::Tolerant {
+        if tier == Tier::Close {
             assert_eq!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
             for (key, body) in doc.model().live_bodies() {
                 assert_eq!(doc.kernel().body_accuracy(body).unwrap(), BodyAccuracy::Tolerant);
-                assert!(doc.body_name(key).starts_with("Tolerant"));
+                let name = doc.body_name(key);
+                let named = if body_count == 1 { "Solid body".to_owned() } else { format!("Body {}", key + 1) };
+                assert_eq!(name, named);
                 assert!(doc.body_tolerance(key).is_none(), "local fits are not a whole-body deviation bound");
             }
             let feature = doc.describe(Selection::Feature(doc.features[0].id)).unwrap();
@@ -327,7 +326,7 @@ fn tolerant_and_certified_imports_display_with_their_own_authority_and_reopen() 
         for (key, body) in bodies {
             let topology = reopened.kernel().topology(body).unwrap();
             assert_eq!((topology.faces.len(), topology.edges.len(), topology.vertices.len()), (6, 12, 8));
-            let accuracy = if tier == Tier::Tolerant { BodyAccuracy::Tolerant } else { BodyAccuracy::Exact };
+            let accuracy = if tier == Tier::Close { BodyAccuracy::Tolerant } else { BodyAccuracy::Exact };
             assert_eq!(reopened.kernel().body_accuracy(body).unwrap(), accuracy);
             let before = imported_volumes[&key];
             let after = reopened.kernel().mass_properties(body).unwrap().volume.without_mark();

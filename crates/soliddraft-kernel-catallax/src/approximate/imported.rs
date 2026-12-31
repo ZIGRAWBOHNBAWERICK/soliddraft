@@ -568,33 +568,6 @@ pub(crate) fn listed_faces(opened: &OpenedStep, index: usize) -> Vec<String> {
     }
 }
 
-/// An opened body's faces in the order a part saved with `numbering` gave them. Such a part
-/// kept only a face's place in that order, which is the file's own whatever read it.
-pub(crate) fn earlier_faces(opened: &OpenedStep, index: usize, numbering: EarlierNumbering) -> Vec<EarlierFace> {
-    let listed = listed_faces(opened, index).into_iter();
-    match numbering {
-        EarlierNumbering::Listed => listed.map(|source| EarlierFace { key: None, source }).collect(),
-        EarlierNumbering::Text => {
-            // Bodies read into one model counted their faces on from one another.
-            let first = match opened.body(index) {
-                Some(BodyView::Certified { model, body }) => {
-                    model.faces_of_body(body).iter().map(|face| face.index()).min().unwrap_or(0) as usize
-                }
-                _ => 0,
-            };
-            by_text(first, listed)
-        }
-    }
-}
-
-/// Faces listed from place `first` on, in the order of their places written as text.
-fn by_text(first: usize, listed: impl Iterator<Item = String>) -> Vec<EarlierFace> {
-    let mut faces: Vec<(String, String)> =
-        listed.enumerate().map(|(place, source)| (format!("checked:{}", first + place), source)).collect();
-    faces.sort();
-    faces.into_iter().map(|(key, source)| EarlierFace { key: Some(key), source }).collect()
-}
-
 /// The largest tolerance of an opened body, in millimetres.
 pub(crate) fn imported_tolerance(opened: &OpenedStep, index: usize) -> f64 {
     let largest = match opened.body(index) {

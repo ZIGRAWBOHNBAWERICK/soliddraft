@@ -18,7 +18,6 @@ fn opened(kernel: &CatallaxKernel, source: &[u8], was_exact: Option<bool>) -> Ke
         sha256: &feature.sha256,
         was_exact,
         prove: false,
-        numbering: None,
         pose: None,
     };
     Ok(kernel.import_step(&OpTag::new("part"), &request)?.bodies[0].result.body)

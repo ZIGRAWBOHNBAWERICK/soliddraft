@@ -17,25 +17,20 @@
 //! What a part last read from another part of an assembly is no such record. The part holds
 //! nothing to read it from again, and it decides the shape, so it is an input like a typed
 //! dimension and stays in the sketch that uses it (see [`crate::context`]).
-//!
-//! Parts saved before `soliddraft-part/17` kept everything the reader had measured inside
-//! the feature. That is read for which reader made the body and how it numbered the
-//! faces; the rest is ignored.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use soliddraft_kernel_api::scan::ScanDeviation;
 use soliddraft_kernel_api::{
-    Amount, BodyId, BodyKind, EarlierFace, EarlierNumbering, FaceInfo, FaceRole, ImportFormat, Kernel, MassEstimate,
-    RepairRecord, SurfaceKind, Topology,
+    Amount, BodyId, BodyKind, FaceInfo, FaceRole, ImportFormat, Kernel, MassEstimate, RepairRecord, SurfaceKind,
+    Topology,
 };
 
 use crate::feature::{Feature, FeatureId, FeatureKind, ImportStepFeature, InheritedName};
-use crate::reference::{FaceRef, Generator, NamedFace};
+use crate::reference::{Generator, NamedFace};
 
 /// What one reader made of an import. The hash of its file is the feature's own.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -127,29 +122,6 @@ pub struct FaceNames {
     /// name for.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     reread: bool,
-    /// How an earlier part numbered the faces, until its names are worked out.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    earlier: Option<EarlierNames>,
-}
-
-/// How a part that kept no names numbered the faces of a file.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct EarlierNames {
-    order: EarlierOrder,
-    /// The reader whose faces were numbered.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    reader: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum EarlierOrder {
-    /// By their numbers in the file.
-    Numbered,
-    /// In the file's order.
-    Listed,
-    /// By place in the file's order, sorted as text.
-    Text,
 }
 
 /// What a rebuild made of an import.
@@ -159,8 +131,6 @@ pub(crate) struct Imported {
     pub record: RepairRecord,
     /// What the part keeps of it. `None` when no body was made.
     pub reading: Option<Reading>,
-    /// The faces in the order an earlier part numbered them.
-    pub earlier: Vec<EarlierFace>,
     /// The body's largest tolerance. `None` for an exact body.
     pub tolerance_mm: Option<f64>,
     /// Whether the body is not exact and asking may make it so.
@@ -282,15 +252,6 @@ impl Readings {
         self.record(id, kind)?.reading(import.prove)
     }
 
-    /// How the saved part numbered the faces, when a reader has to say what order that is.
-    pub(crate) fn numbering(&self, id: FeatureId, kind: &FeatureKind) -> Option<EarlierNumbering> {
-        match self.record(id, kind)?.faces.earlier.as_ref()?.order {
-            EarlierOrder::Numbered => None,
-            EarlierOrder::Listed => Some(EarlierNumbering::Listed),
-            EarlierOrder::Text => Some(EarlierNumbering::Text),
-        }
-    }
-
     /// The first ordinal no face of `id` has had.
     pub(crate) fn next_face(&self, id: FeatureId, kind: &FeatureKind) -> u32 {
         self.record(id, kind).map_or(0, |record| record.faces.next)
@@ -324,16 +285,13 @@ impl Readings {
     }
 
     /// Keeps what a build of `feature` read, and gives its faces, `names`, the names the
-    /// part has for them. `refs` are the part's references to these faces, which say what
-    /// an earlier part meant by its names.
+    /// part has for them.
     pub(crate) fn settle(
         &mut self,
         feature: &Feature,
         imported: Option<&Imported>,
         names: &mut [NamedFace],
-        reader: &str,
         topology: impl FnOnce() -> Option<Arc<Topology>>,
-        refs: impl FnOnce() -> Vec<FaceRef>,
     ) {
         let Some(file) = FileFaces::of(&feature.kind) else { return };
         let key = (feature.id, file.definition.clone());
@@ -348,7 +306,7 @@ impl Readings {
             record.now = Some(Answered { prove: import.prove, reading });
         }
         let reread = record.faces.reread;
-        let topology = (reread || record.faces.earlier.is_some()).then(topology).flatten();
+        let topology = reread.then(topology).flatten();
         if let Some(topology) = topology.as_ref().filter(|_| reread) {
             let faces = topology.faces.iter().filter(|face| face.surface != SurfaceKind::Other);
             let stated: BTreeMap<&str, SurfaceKind> =
@@ -356,23 +314,6 @@ impl Readings {
             for name in names.iter_mut() {
                 name.stated = imported_key(&name.origin.role).and_then(|key| stated.get(key)).copied();
             }
-        }
-        if let Some(earlier) = &record.faces.earlier {
-            let Some(topology) = topology else { return };
-            let tolerance = imported.and_then(|imported| imported.tolerance_mm).unwrap_or(0.0);
-            let order: Vec<EarlierFace> = match earlier.order {
-                EarlierOrder::Numbered => names
-                    .iter()
-                    .filter_map(|face| imported_key(&face.origin.role))
-                    .map(|key| EarlierFace { key: Some(key.to_owned()), source: key.to_owned() })
-                    .collect(),
-                _ => imported.map(|imported| imported.earlier.clone()).unwrap_or_default(),
-            };
-            // The reader that numbered the faces shows the same ones again.
-            let certain = earlier.order == EarlierOrder::Numbered && earlier.reader.as_deref() == Some(reader);
-            let within = 2.0 * (tolerance + MEASURED_WITHIN);
-            let kept = keep_names(&file, &order, &refs(), &topology, (!certain).then_some(within));
-            record.faces = FaceNames { reread, ..kept };
         }
         record.faces.give(&file, names);
         self.0.insert(key, Arc::new(record));
@@ -415,44 +356,6 @@ impl Readings {
                 deviation: saved.deviation.map(Arc::new),
                 faces: saved.faces,
             };
-            readings.0.insert((f.id, file.definition), Arc::new(record));
-        }
-        Ok(readings)
-    }
-
-    /// What a part from before `soliddraft-part/17` says of its files, inside the feature
-    /// definitions of `truth`, its recipe. `reader` is the kernel that saved it.
-    pub(crate) fn from_earlier(truth: &Value, features: &[Feature], reader: Option<&str>) -> Result<Readings, String> {
-        let evidence = &truth["import_evidence"];
-        // A part with configurations holds each definition twice, and versions differed in
-        // which of the two they wrote the record to.
-        let copies = [&truth["features"], &truth["configurations"]["base"]];
-        let mut readings = Readings::default();
-        for f in features {
-            let Some(file) = FileFaces::of(&f.kind) else { continue };
-            let definitions = copies.iter().filter_map(|copy| copy.as_array()).flatten();
-            let mut definitions =
-                definitions.filter(|saved| saved["id"].as_u64() == Some(u64::from(f.id.0))).map(|saved| &saved["kind"]);
-            let mut record = Record::default();
-            let mut earlier = EarlierNames { order: EarlierOrder::Numbered, reader: None };
-            match &f.kind {
-                FeatureKind::ImportStep(import) => {
-                    if let Some(saved) = definitions.map(|kind| &kind["record"]).find(|saved| saved.is_object()) {
-                        let (reading, order) = earlier_record(saved, evidence, import)?;
-                        earlier.order = order;
-                        record.opened =
-                            answered(&f.kind, Some(Reading { reader: reader.map(str::to_owned), ..reading }));
-                    }
-                }
-                _ => {
-                    record.deviation =
-                        definitions.find_map(|kind| ScanDeviation::deserialize(&kind["fit"]).ok()).map(Arc::new);
-                }
-            }
-            earlier.reader = reader.map(str::to_owned);
-            // The faces of a mesh had no names of their own then.
-            let mesh = matches!(&f.kind, FeatureKind::ImportStep(import) if import.format == ImportFormat::Mesh);
-            record.faces.earlier = (!mesh).then_some(earlier);
             readings.0.insert((f.id, file.definition), Arc::new(record));
         }
         Ok(readings)
@@ -616,70 +519,6 @@ impl FaceNames {
     }
 }
 
-/// The names an earlier part gave the faces of a file, moved to the faces' own numbers.
-///
-/// Such a part kept a face's rank in some order of the faces its reader showed. `earlier`
-/// gives that order now, and `refs`, the part's references to these faces, say where the
-/// faces they mean lie. When one of them was taken from another face than the order gives
-/// it, by more than `within`, the order is not the saved one, and only the names a
-/// reference confirms are kept. A reference to any other face then asks for its face
-/// again. Without `within` the order is known to be the saved one.
-fn keep_names(
-    file: &FileFaces<'_>,
-    earlier: &[EarlierFace],
-    refs: &[FaceRef],
-    topology: &Topology,
-    within: Option<f64>,
-) -> FaceNames {
-    let kept = |key: &String| file.kept.and_then(|kept| kept.get(key)).cloned();
-    let known = !earlier.is_empty()
-        && (file.kept.is_none_or(BTreeMap::is_empty) || earlier.iter().all(|face| face.key.is_some()));
-    let mut names: BTreeMap<String, FaceName> = BTreeMap::new();
-    let mut ordinal = file.from;
-    for face in earlier.iter().filter(|_| known) {
-        let name = face.key.as_ref().and_then(kept).map_or_else(
-            || {
-                ordinal += 1;
-                FaceName::Own(ordinal - 1)
-            },
-            FaceName::Kept,
-        );
-        names.insert(face.source.clone(), name);
-    }
-    if let Some(within) = within {
-        let faces: Vec<(&str, &FaceInfo, f64)> = topology
-            .faces
-            .iter()
-            .filter_map(|face| Some((source_number(face)?, face, area_slack(face, topology, within))))
-            .collect();
-        let mut confirmed: BTreeSet<&str> = BTreeSet::new();
-        let mut contradicted = false;
-        for r in refs {
-            let Some(key) = r.fingerprint.taken_from(&faces, within) else { continue };
-            if names.get(key).is_some_and(|name| name.full(&file.own) == (r.generator.clone(), r.ordinal)) {
-                confirmed.insert(key);
-            } else {
-                contradicted = true;
-            }
-        }
-        if contradicted {
-            names.retain(|key, _| confirmed.contains(key.as_str()));
-        }
-    }
-    let used = refs.iter().map(|r| r.ordinal + 1);
-    let used = used.chain(file.kept.into_iter().flat_map(BTreeMap::values).map(|name| name.ordinal + 1));
-    let next = used.fold(ordinal.max(file.from + topology.faces.len() as u32), u32::max);
-    FaceNames { names, next, earlier: None, ..FaceNames::default() }
-}
-
-/// How much the area of `face` may change when its surface and its boundary move by
-/// `within`. A moved boundary sweeps its length times that. A curved surface that moves
-/// grows by no more than its own width does, which the square root of its area stands for.
-fn area_slack(face: &FaceInfo, topology: &Topology, within: f64) -> f64 {
-    let boundary: f64 = face.edges.iter().filter_map(|edge| topology.edge(*edge)).map(|edge| edge.length).sum();
-    4.0 * within * (boundary + 2.0 * face.area.abs().sqrt())
-}
-
 /// The number a face's role says it has in its file, such as `#17`.
 fn imported_key(role: &FaceRole) -> Option<&str> {
     match role {
@@ -700,74 +539,6 @@ pub(crate) fn own_generator(import: &ImportStepFeature) -> Generator {
     } else {
         Generator::Other
     }
-}
-
-/// An import's record as parts before `soliddraft-part/17` kept it.
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct EarlierRecord {
-    source: Option<SourceWire>,
-    derivative: Option<IgnoredAny>,
-}
-
-#[derive(Deserialize)]
-struct SourceWire {
-    sha256: String,
-}
-
-/// What an earlier part says of how each body of its file was made.
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct EvidenceWire {
-    bodies: Vec<BodyWire>,
-}
-
-#[derive(Deserialize)]
-struct BodyWire {
-    source_solid: String,
-    tier: String,
-    #[serde(default)]
-    numerical_record: Option<IgnoredAny>,
-}
-
-/// What the record `saved` of an earlier part says of the body `import` reads: its reading and
-/// how its faces were numbered. `shared` is the evidence that
-/// parts of format 14 keep once for all the bodies of a file.
-fn earlier_record(
-    saved: &Value,
-    shared: &Value,
-    import: &ImportStepFeature,
-) -> Result<(Reading, EarlierOrder), String> {
-    let unreadable = |e: serde_json::Error| format!("an imported body's record could not be read: {e}");
-    let record = EarlierRecord::deserialize(saved).map_err(unreadable)?;
-    if record.source.is_some_and(|source| source.sha256 != import.sha256) {
-        return Err("an imported body's record is of another file".into());
-    }
-    let evidence = match &saved["tolerant"] {
-        Value::Null => None,
-        own if own.get("in").is_some() => {
-            Some(shared.get(&import.sha256).ok_or("an imported body's evidence is missing")?)
-        }
-        own => Some(own),
-    };
-    let evidence = evidence.map(EvidenceWire::deserialize).transpose().map_err(unreadable)?;
-    let reading = Reading { body: import.source_solid.clone().unwrap_or_default(), reader: None, measured: None };
-    let order = match evidence {
-        None => EarlierOrder::Numbered,
-        // An exact checkpoint numbered the faces itself, in the file's order.
-        Some(_) if record.derivative.is_some() => EarlierOrder::Listed,
-        Some(evidence) => {
-            let body = match &import.source_solid {
-                Some(name) => evidence.bodies.iter().find(|body| body.source_solid == *name),
-                None => evidence.bodies.first(),
-            };
-            // A healed solid's faces were named by their places. Every other body's faces
-            // had their numbers in the file already.
-            let healed = |body: &BodyWire| body.numerical_record.is_none() && body.tier != "tolerant_solid";
-            if body.is_some_and(healed) { EarlierOrder::Text } else { EarlierOrder::Numbered }
-        }
-    };
-    Ok((reading, order))
 }
 
 #[cfg(test)]
@@ -868,29 +639,12 @@ mod tests {
         }
     }
 
-    /// A reference to the face the part called `ordinal`, taken at height `z`.
-    fn named(ordinal: u32, z: f64) -> FaceRef {
-        FaceRef {
-            feature: FeatureId(1),
-            generator: FileFaces::of(&feature().kind).unwrap().own,
-            ordinal,
-            of: Default::default(),
-            fingerprint: crate::FaceFingerprint {
-                surface: SurfaceKind::Plane,
-                normal: Some(Vec3::Z),
-                centroid: Vec3::new(0.0, 0.0, z),
-                area: 50.0,
-            },
-            label: String::new(),
-        }
-    }
-
     /// The ordinals `readings` gives the faces a reader shows, by number.
-    fn ordinals(readings: &mut Readings, numbers: &[&str], refs: &[FaceRef]) -> Vec<u32> {
+    fn ordinals(readings: &mut Readings, numbers: &[&str]) -> Vec<u32> {
         let topology = stack(numbers);
         let mut names: Vec<NamedFace> =
             topology.faces.iter().map(|face| NamedFace::new(face.origins[0].clone(), Generator::Other, 0)).collect();
-        readings.settle(&feature(), None, &mut names, "two", || Some(Arc::new(topology)), || refs.to_vec());
+        readings.settle(&feature(), None, &mut names, || Some(Arc::new(topology)));
         names.iter().map(|name| name.ordinal).collect()
     }
 
@@ -913,9 +667,8 @@ mod tests {
             let name = |face: &FaceInfo| NamedFace::new(face.origins[0].clone(), Generator::Other, 0);
             let mut names: Vec<NamedFace> = topology.faces.iter().map(name).collect();
             let reading = Some(read(reader, measured(1000.0, 10.0, 0.01)));
-            let imported =
-                Imported { record: record(), reading, earlier: Vec::new(), tolerance_mm: None, proof_left: false };
-            readings.settle(&feature(), Some(&imported), &mut names, reader, || Some(Arc::new(topology)), Vec::new);
+            let imported = Imported { record: record(), reading, tolerance_mm: None, proof_left: false };
+            readings.settle(&feature(), Some(&imported), &mut names, || Some(Arc::new(topology)));
             names.iter().map(|name| name.stated).collect::<Vec<_>>()
         };
         let reopened = |readings: &Readings| {
@@ -931,95 +684,16 @@ mod tests {
         assert_eq!(stated(&mut readings, "two"), [Some(SurfaceKind::Cylinder), None], "saved again");
     }
 
-    #[test]
-    fn earlier_names_stay_on_their_faces_or_are_given_up() {
-        let feature = feature();
-        let file = FileFaces::of(&feature.kind).unwrap();
-        let topology = stack(&["#7", "#8", "#9"]);
-        let listed = |order: [&str; 3]| -> Vec<EarlierFace> {
-            order.iter().map(|source| EarlierFace { key: None, source: (*source).into() }).collect()
-        };
-        let kept = |order, refs: &[FaceRef]| {
-            let kept = keep_names(&file, &listed(order), refs, &topology, Some(0.02));
-            (kept.names.into_iter().collect::<Vec<_>>(), kept.next)
-        };
-        let own = |key: &str, ordinal| (key.to_owned(), FaceName::Own(ordinal));
-        let all = |a, b, c| vec![own("#7", a), own("#8", b), own("#9", c)];
-        let order = ["#7", "#9", "#8"];
-        assert_eq!(kept(order, &[named(1, 20.0), named(2, 10.0)]), (all(0, 2, 1), 3));
-        // A reference taken after a later feature moved or cut its face was taken from none
-        // of them, and says nothing against the order.
-        assert_eq!(kept(order, &[named(1, 20.0), named(0, 4.0)]).0, all(0, 2, 1));
-        let mut cut = named(0, 10.0);
-        cut.fingerprint.area = 20.0;
-        assert_eq!(kept(order, &[named(1, 20.0), cut]).0, all(0, 2, 1));
-        // The second face lay at 10 and the order gives 20: only the name of the first,
-        // which its reference confirms, is kept.
-        assert_eq!(kept(order, &[named(0, 0.0), named(1, 10.0)]), (vec![own("#7", 0)], 3));
-        let none = keep_names(&file, &[], &[named(4, 0.0)], &topology, Some(0.02));
-        assert_eq!(none, FaceNames { next: 5, ..FaceNames::default() });
-    }
-
     /// The names of the first reading hold for every later one: a face read in two pieces,
     /// a face no longer shown and one shown again leave the others as they were.
     #[test]
     fn a_reader_that_finds_other_faces_moves_no_name() {
         let mut readings = Readings::default();
-        assert_eq!(ordinals(&mut readings, &["#10", "#20", "#30"], &[]), [0, 1, 2]);
+        assert_eq!(ordinals(&mut readings, &["#10", "#20", "#30"]), [0, 1, 2]);
         let kept = readings.to_value(&[feature()], |_| None).unwrap();
         let mut readings = Readings::from_value(kept, &[feature()]).unwrap();
-        assert_eq!(ordinals(&mut readings, &["#10", "#10/2", "#20", "#30"], &[]), [0, 3, 1, 2]);
-        assert_eq!(ordinals(&mut readings, &["#10", "#30", "#40"], &[]), [0, 2, 4]);
-        assert_eq!(ordinals(&mut readings, &["#20", "#40"], &[]), [1, 4]);
-    }
-
-    /// An earlier part kept ranks and no numbers. When another reader shows more faces, its
-    /// references say that the ranks are not the saved ones, and none moves to another face.
-    #[test]
-    fn an_earlier_part_never_moves_a_reference_when_the_reader_finds_other_faces() {
-        let earlier = |reader: &str| {
-            let truth = serde_json::json!({"features": [{"id": 1, "kind": {"type": "import_step"}}]});
-            Readings::from_earlier(&truth, &[feature()], Some(reader)).unwrap()
-        };
-        // Saved with faces at 0 and 20 as the first and second.
-        let refs = [named(0, 0.0), named(1, 20.0)];
-        assert_eq!(ordinals(&mut earlier("one"), &["#10", "#30"], &[named(0, 0.0)]), [0, 1]);
-        assert_eq!(ordinals(&mut earlier("one"), &["#10", "#10/2", "#20"], &refs), [0, 3, 4]);
-        // What was worked out once is not worked out again from references picked since.
-        let mut readings = earlier("one");
-        assert_eq!(ordinals(&mut readings, &["#10", "#20"], &[named(1, 10.0)]), [0, 1]);
-        assert_eq!(ordinals(&mut readings, &["#10", "#20"], &[named(0, 10.0)]), [0, 1]);
-    }
-
-    #[test]
-    fn an_earlier_record_says_how_its_faces_were_numbered() {
-        let read = |record: &Value, solid: Option<&str>| {
-            let mut import = ImportStepFeature::new("a.step", b"a".to_vec());
-            import.source_solid = solid.map(str::to_owned);
-            import.sha256 = "abc".into();
-            let shared = serde_json::json!({"abc": record["shared"]});
-            earlier_record(record, &shared, &import).map(|(_, order)| order)
-        };
-        let bodies = serde_json::json!([
-            {"source_solid": "#1", "tier": "repaired_solid", "numerical_record": null},
-            {"source_solid": "#2", "tier": "repaired_solid", "numerical_record": {"any": 1}},
-            {"source_solid": "#3", "tier": "tolerant_solid", "numerical_record": null},
-        ]);
-        let source = serde_json::json!({"name": "a.step", "sha256": "abc"});
-        let tolerant = serde_json::json!({"format": "t/1", "source": source, "tolerant": {"bodies": bodies}});
-        assert_eq!(read(&tolerant, Some("#1")).unwrap(), EarlierOrder::Text);
-        assert_eq!(read(&tolerant, Some("#2")).unwrap(), EarlierOrder::Numbered);
-        assert_eq!(read(&tolerant, Some("#3")).unwrap(), EarlierOrder::Numbered);
-        let shared = serde_json::json!({"format": "t/1", "source": source, "tolerant": {"in": "import_evidence"},
-            "shared": {"bodies": bodies}});
-        assert_eq!(read(&shared, Some("#1")).unwrap(), EarlierOrder::Text);
-        let mut checkpoint = tolerant.clone();
-        checkpoint["derivative"] = serde_json::json!({"sha256": "d"});
-        assert_eq!(read(&checkpoint, Some("#1")).unwrap(), EarlierOrder::Listed);
-        let plain = serde_json::json!({"format": "r/2", "source": source, "changes": []});
-        assert_eq!(read(&plain, None).unwrap(), EarlierOrder::Numbered);
-        let mut other = tolerant;
-        other["source"]["sha256"] = "def".into();
-        assert!(read(&other, Some("#1")).is_err());
+        assert_eq!(ordinals(&mut readings, &["#10", "#10/2", "#20", "#30"]), [0, 3, 1, 2]);
+        assert_eq!(ordinals(&mut readings, &["#10", "#30", "#40"]), [0, 2, 4]);
+        assert_eq!(ordinals(&mut readings, &["#20", "#40"]), [1, 4]);
     }
 }

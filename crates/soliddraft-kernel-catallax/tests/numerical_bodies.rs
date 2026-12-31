@@ -242,7 +242,7 @@ fn an_approximate_pattern_source_is_never_replayed_as_exact() {
     // A body relation reads both operands' recipes, so it refuses an approximate one too.
     let placed = |body| PlacedBody { body, rotation: [0.0, 0.0, 0.0, 1.0], translation: [0.0; 3] };
     let error = k.body_relation(placed(stock), placed(boss), None, 0.0).unwrap_err().to_string();
-    assert!(error.starts_with("One of these bodies is approximate, so "), "{error}");
+    assert!(error.starts_with("These bodies' shapes are known only within a tolerance, so "), "{error}");
 }
 
 #[test]

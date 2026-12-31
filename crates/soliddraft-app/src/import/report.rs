@@ -20,8 +20,8 @@ pub enum Tier {
     Exact,
     /// It closed after stated repairs, each with its bound.
     Repaired,
-    /// Closed material with sampled local tolerances, not a certificate.
-    Tolerant,
+    /// Closed material known only within local tolerances.
+    Close,
     /// Open faces with no volume or mass.
     Surface,
     /// It did not open.
@@ -35,7 +35,7 @@ impl Tier {
         match self {
             Tier::Exact => "Solid",
             Tier::Repaired => "Solid, repaired",
-            Tier::Tolerant => "Tolerant solid",
+            Tier::Close => "Solid, close",
             Tier::Surface => "Surface body",
             Tier::Refused => "Refused",
             Tier::NotEvaluated => "Not evaluated",
@@ -227,7 +227,7 @@ fn opened_as(doc: &Document, id: FeatureId) -> (Tier, String) {
         .body_accuracy(body)
         .is_ok_and(|accuracy| accuracy == soliddraft_kernel_api::BodyAccuracy::Tolerant)
     {
-        return (Tier::Tolerant, crate::document::TOLERANT_WORDS.into());
+        return (Tier::Close, crate::document::CLOSE_WORDS.into());
     }
     let exact = (Tier::Exact, "Exact, as the file states it.".to_owned());
     let Some(record) = doc.model().import_record(model_id(id)) else { return exact };

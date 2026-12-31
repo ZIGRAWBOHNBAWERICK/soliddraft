@@ -295,7 +295,6 @@ mod tests {
             sha256: &catallax_import::sha256_hex(step.as_bytes()),
             was_exact: None,
             prove: false,
-            numbering: None,
             pose: None,
         };
         let imported = kernel.import_step(&OpTag::new("part"), &request).unwrap();

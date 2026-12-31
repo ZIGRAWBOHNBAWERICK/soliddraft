@@ -3452,14 +3452,7 @@ impl Document {
             return;
         };
         let mut readings = std::mem::take(&mut self.readings);
-        readings.settle(
-            f,
-            built.import_record.as_ref(),
-            &mut built.names,
-            &self.kernel.backend().version,
-            || self.kernel.shared_topology(body).ok(),
-            || self.stored_face_refs().into_iter().map(|(_, r)| r).filter(|r| r.feature == f.id).collect(),
-        );
+        readings.settle(f, built.import_record.as_ref(), &mut built.names, || self.kernel.shared_topology(body).ok());
         self.readings = readings;
     }
 
@@ -3471,7 +3464,6 @@ impl Document {
             sha256: &i.sha256,
             was_exact: self.readings.reading(f.id, &f.kind).and_then(Reading::exact),
             prove: i.prove,
-            numbering: self.readings.numbering(f.id, &f.kind),
             pose: i.pose.as_ref(),
         }
     }
@@ -3492,7 +3484,7 @@ impl Document {
                     }
                     return Built::failed(current, "Choose one source solid for each imported body.");
                 }
-                let ImportedBody { name, result, tolerance_mm, proof_left, earlier_faces } = r.bodies.remove(0);
+                let ImportedBody { name, result, tolerance_mm, proof_left } = r.bodies.remove(0);
                 let body = result.body;
                 let reading = Reading { body: name, reader: Some(self.kernel.backend().version), measured: None };
                 Built {
@@ -3511,7 +3503,6 @@ impl Document {
                     import_record: Some(Imported {
                         record: r.record,
                         reading: Some(reading),
-                        earlier: earlier_faces,
                         tolerance_mm,
                         proof_left,
                     }),
@@ -3522,7 +3513,7 @@ impl Document {
     }
 
     fn build_direct_face(&self, f: &Feature, params: &DirectFaceFeature, current: Option<BodyId>) -> Built {
-        let Some(body) = current else { return Built::failed(current, "Pick a face on an imported STEP body") };
+        let Some(body) = current else { return Built::failed(current, "There is no body to edit directly") };
         let Some(face) = &params.face else { return Built::failed(current, "Pick a face to edit") };
         let repair = |r, index| {
             Built::pass(

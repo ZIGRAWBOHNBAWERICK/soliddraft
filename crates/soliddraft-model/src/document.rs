@@ -604,7 +604,7 @@ impl Document {
             return Err("the current part has not been rebuilt; wait for its rebuild before exporting".into());
         }
         if self.active_field().is_none() {
-            return Err(format!("{what} needs an active lattice or gyroid; a CAD part exports its exact body"));
+            return Err(format!("{what} needs an active lattice or gyroid; a CAD part exports its solid body"));
         }
         self.built_body()
     }

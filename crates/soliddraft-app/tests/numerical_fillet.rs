@@ -5,8 +5,8 @@
 use std::sync::Arc;
 
 use soliddraft_app::document::{
-    APPROXIMATE_BODY_NAME, Command, Document, ExtrudeParams, FeatureId, FeatureStatus, FilletParams, PREVIEW_MADE,
-    ProfileKind, Selection,
+    BODY_NAME, Command, Document, ExtrudeParams, FeatureId, FeatureStatus, FilletParams, PREVIEW_MADE, ProfileKind,
+    Selection,
 };
 use soliddraft_kernel_api::OpKind;
 use soliddraft_kernel_catallax::CatallaxKernel;
@@ -75,7 +75,7 @@ fn rounds(doc: &Document, fillet: FeatureId) -> Vec<String> {
 fn a_numerical_fillet_builds_names_its_round_and_says_approximate() {
     let (doc, _, fillet) = filleted(2.0);
     assert_eq!(doc.feature(fillet).unwrap().status, FeatureStatus::Ok);
-    assert_eq!(doc.body_name(0), APPROXIMATE_BODY_NAME);
+    assert_eq!(doc.body_name(0), BODY_NAME);
     let info = doc.describe(Selection::Feature(fillet)).unwrap();
     assert_eq!(row(&info.details, "Accuracy"), Some(WORDS));
     assert_eq!(rounds(&doc, fillet).len(), 1, "one round face, named by the fillet: {:?}", doc.faces);
@@ -114,7 +114,7 @@ fn a_numerical_fillet_takes_a_radius_edit_and_keeps_its_part_when_an_edit_is_ref
     })
     .unwrap();
     assert_eq!(doc.feature(fillet).unwrap().status, FeatureStatus::Ok);
-    assert_eq!(doc.body_name(0), APPROXIMATE_BODY_NAME);
+    assert_eq!(doc.body_name(0), BODY_NAME);
     assert_eq!(rounds(&doc, fillet), round, "the round keeps its name through the edit");
     assert_volume(volume(&doc, fillet), 480.0 - removed(3.0, 10.0));
 
@@ -127,7 +127,7 @@ fn a_numerical_fillet_takes_a_radius_edit_and_keeps_its_part_when_an_edit_is_ref
     assert!(why.starts_with("The radius is too large for this edge."), "{why}");
     assert_eq!(doc.feature(fillet).unwrap().status, FeatureStatus::Ok);
     assert_volume(volume(&doc, fillet), 480.0 - removed(3.0, 10.0));
-    assert_eq!(doc.body_name(0), APPROXIMATE_BODY_NAME);
+    assert_eq!(doc.body_name(0), BODY_NAME);
 }
 
 #[test]
@@ -143,7 +143,7 @@ fn a_numerical_fillet_saves_reopens_and_edits_after_reopening() {
     std::fs::remove_dir_all(&dir).unwrap();
     let id = reopened.features.iter().find(|f| f.name == name).unwrap().id;
     assert_eq!(reopened.feature(id).unwrap().status, FeatureStatus::Ok);
-    assert_eq!(reopened.body_name(0), APPROXIMATE_BODY_NAME);
+    assert_eq!(reopened.body_name(0), BODY_NAME);
     assert_eq!(rounds(&reopened, id), round);
     assert_volume(volume(&reopened, id), 480.0 - removed(2.0, 10.0));
 

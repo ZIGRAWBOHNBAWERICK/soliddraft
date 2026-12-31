@@ -165,13 +165,6 @@ fn all_exact(opened: &OpenedStep) -> bool {
     shapes(opened).into_iter().all(|index| exact(opened, index))
 }
 
-/// The faces of a body in the order the saved part numbered them, where it did not take their
-/// numbers from the file.
-fn earlier_faces(request: &ImportStepRequest<'_>, opened: &OpenedStep, index: usize) -> Vec<EarlierFace> {
-    let numbering = request.numbering;
-    numbering.map_or_else(Vec::new, |numbering| crate::approximate::earlier_faces(opened, index, numbering))
-}
-
 impl CatallaxKernel {
     /// [`placed_step`](Self::placed_step) with the bodies where the file has them.
     pub(crate) fn opened_step(&self, source: &[u8]) -> KernelResult<Arc<OpenedStep>> {
@@ -300,11 +293,7 @@ impl CatallaxKernel {
             let name = opened.source().bodies()[index].name();
             // What the read measured says nothing of an exact body.
             let record = RepairRecord { tolerant: None, ..self.read_record(request, None, opened)? };
-            let mut built = self.build_imported_body(OpKind::ImportStep, tag, request, record, name)?;
-            for body in &mut built.bodies {
-                body.earlier_faces = earlier_faces(request, opened, index);
-            }
-            Ok(Some(built))
+            self.build_imported_body(OpKind::ImportStep, tag, request, record, name).map(Some)
         };
         let share = if wanted { ASKED_EXACT_WORK } else { BUILD_WORK };
         let taken_too_long = || KernelError::cannot("Making this body exact takes too much work", KEEP);
@@ -392,7 +381,6 @@ impl CatallaxKernel {
                 result: OpResult { body, record: history },
                 tolerance_mm: Some(crate::approximate::imported_tolerance(&opened, index)),
                 proof_left: opened.bodies()[index].proof_left() && as_written(&opened, index),
-                earlier_faces: earlier_faces(request, &opened, index),
             }],
             record,
         })
@@ -441,7 +429,6 @@ mod tests {
             sha256: &sha256,
             was_exact: None,
             prove: false,
-            numbering: None,
             pose: None,
         };
         let imported = kernel.import_step(&OpTag::new("healed"), &request).unwrap();
@@ -489,7 +476,6 @@ mod tests {
             sha256: &sha256,
             was_exact: None,
             prove: false,
-            numbering: None,
             pose: None,
         };
         let import = |kernel: &CatallaxKernel| {
@@ -675,7 +661,6 @@ mod tests {
                 sha256: &sha256,
                 was_exact: Some(true),
                 prove: false,
-                numbering: None,
                 pose: None,
             };
             kernel.import_step(&OpTag::new(format!("box{i}")), &request)
@@ -798,7 +783,6 @@ mod tests {
             sha256: &sha256,
             was_exact: None,
             prove: false,
-            numbering: None,
             pose,
         };
         kernel.import_step(&OpTag::new("box"), &request).unwrap().bodies[0].result.body
@@ -852,7 +836,6 @@ mod tests {
             sha256: &catallax_import::sha256_hex(&source),
             was_exact: Some(false),
             prove: false,
-            numbering: None,
             pose: Some(&pose),
         };
         ahead.read_import(ImportFormat::Step, &request).unwrap();
@@ -874,7 +857,6 @@ mod tests {
                 sha256: &catallax_import::sha256_hex(written.as_bytes()),
                 was_exact: None,
                 prove: false,
-                numbering: None,
                 pose: None,
             },
         );
@@ -913,7 +895,6 @@ mod tests {
             sha256: &sha256,
             was_exact: None,
             prove: false,
-            numbering: None,
             pose: None,
         };
         // A face's name is its key in the file. Its number is the session's own.
@@ -1016,7 +997,6 @@ mod tests {
                 sha256: &catallax_import::sha256_hex(source),
                 was_exact,
                 prove,
-                numbering: None,
                 pose: None,
             };
             let read = kernel.import_step(&OpTag::new("part"), &request)?;

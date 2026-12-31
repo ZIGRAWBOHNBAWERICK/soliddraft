@@ -318,7 +318,7 @@ fn import_exported_step(name: &str, faces: usize) -> (KernelResult<f64>, Aabb) {
     match doc.kernel().body_accuracy(body).unwrap() {
         BodyAccuracy::Exact => assert!(matches!(tier, Tier::Exact | Tier::Repaired)),
         BodyAccuracy::Tolerant => {
-            assert_eq!(tier, Tier::Tolerant);
+            assert_eq!(tier, Tier::Close);
             assert!(doc.body_tolerance(0).is_none(), "local fits are not a whole-body bound");
             assert_eq!(
                 doc.model().proof_report().features[0].answer_kind,
@@ -907,7 +907,7 @@ fn phase6_cases(group: &str) {
 /// past that refused with the last good solid kept and still exported.
 #[test]
 fn owner_pocket_rim_saves_reopens_edits_and_keeps_its_solid_when_an_edit_is_refused() {
-    use soliddraft_app::document::{APPROXIMATE_BODY_NAME, FeatureStatus};
+    use soliddraft_app::document::{BODY_NAME, FeatureStatus};
     /// The faces the fillet made, by the names the tree and the picks show.
     fn rounds(doc: &Document, fillet: &str) -> Vec<String> {
         let id = doc.features.iter().find(|f| f.name == fillet).expect("the fillet is in the tree").id;
@@ -918,7 +918,7 @@ fn owner_pocket_rim_saves_reopens_edits_and_keeps_its_solid_when_an_edit_is_refu
         let doc = part.doc();
         let feature = doc.features.iter().find(|f| f.name == fillet).expect("the fillet is in the tree");
         assert_eq!(feature.status, FeatureStatus::Ok, "{stage}");
-        assert_eq!(doc.body_name(0), APPROXIMATE_BODY_NAME, "{stage}");
+        assert_eq!(doc.body_name(0), BODY_NAME, "{stage}");
         assert!(doc.triangle_count() > 0, "{stage}: the part shows nothing");
         assert_eq!(part.topology().faces.len(), OWNER_FACES + 6, "{stage}");
         doc.mass_properties(feature.id).map(|mass| mass.volume.without_mark())
@@ -1023,7 +1023,7 @@ fn owner_pocket_rim_takes_r2() {
 /// hole there builds too, and undo takes it away.
 #[test]
 fn owner_pocket_rim_at_r2_takes_a_through_hole_along_its_length() {
-    use soliddraft_app::document::{APPROXIMATE_BODY_NAME, FeatureStatus};
+    use soliddraft_app::document::{BODY_NAME, FeatureStatus};
     fn made_by(doc: &Document, feature: &str) -> Vec<String> {
         let id = doc.features.iter().find(|f| f.name == feature).expect("the feature is in the tree").id;
         doc.faces.iter().filter(|face| face.feature == id).map(|face| face.label.clone()).collect()
@@ -1032,7 +1032,7 @@ fn owner_pocket_rim_at_r2_takes_a_through_hole_along_its_length() {
     fn standing(part: &Part, faces: usize, stage: &str) {
         let doc = part.doc();
         assert!(doc.features.iter().all(|f| f.status == FeatureStatus::Ok), "{stage}: {:?}", doc.features);
-        assert_eq!(doc.body_name(0), APPROXIMATE_BODY_NAME, "{stage}");
+        assert_eq!(doc.body_name(0), BODY_NAME, "{stage}");
         assert!(doc.triangle_count() > 0, "{stage}: the part shows nothing");
         assert_eq!(part.topology().faces.len(), faces, "{stage}");
     }

@@ -3916,7 +3916,9 @@ impl Kernel for CatallaxKernel {
 
     fn measured_shape(&self, body: BodyId, entity: MeasuredEntity, fine: bool) -> KernelResult<MeasuredShape> {
         self.observe("measured_shape", || match self.approximate(body)? {
-            Some(_) if fine => Err(KernelError::Unsupported("finer samples of an approximate body".into())),
+            Some(_) if fine => {
+                Err(KernelError::Unsupported("finer samples of a shape known only within a tolerance".into()))
+            }
             Some(approximate) => approximate.measured_shape(body, entity),
             None => measure::measured_shape(self, body, entity, fine),
         })
@@ -4251,7 +4253,6 @@ mod tests {
             sha256: &catallax_import::sha256_hex(step.as_bytes()),
             was_exact: None,
             prove: false,
-            numbering: None,
             pose: None,
         };
         let plate = k.import_step(&OpTag::new("z"), &request).unwrap().bodies[0].result.body;

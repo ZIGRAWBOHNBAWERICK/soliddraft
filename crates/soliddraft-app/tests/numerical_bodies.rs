@@ -4,9 +4,7 @@
 
 use std::sync::Arc;
 
-use soliddraft_app::document::{
-    APPROXIMATE_BODY_NAME, Command, Document, ExtrudeParams, FeatureStatus, ProfileKind, Selection,
-};
+use soliddraft_app::document::{BODY_NAME, Command, Document, ExtrudeParams, FeatureStatus, ProfileKind, Selection};
 use soliddraft_kernel_api::{FaceAccuracy, OpKind, Vec3};
 use soliddraft_kernel_catallax::CatallaxKernel;
 
@@ -43,21 +41,21 @@ fn row<'a>(rows: &'a [(String, String)], name: &str) -> Option<&'a str> {
 }
 
 #[test]
-fn a_numerical_body_is_named_approximate_in_the_tree_and_details() {
+fn a_numerical_body_is_a_solid_body_and_details_says_how_close_it_is() {
     let (mut doc, extrude) = block();
     assert_eq!(doc.feature(extrude).unwrap().status, FeatureStatus::Ok);
     assert!(doc.proof_state().current_proved_display(), "{:?}", doc.proof_message());
-    assert_eq!(doc.body_name(0), APPROXIMATE_BODY_NAME);
+    assert_eq!(doc.body_name(0), BODY_NAME);
     assert_eq!(doc.body_tolerance(0).as_deref(), Some("0.01"));
     doc.selection = Some(Selection::Body);
     let info = doc.describe(Selection::Body).unwrap();
-    assert_eq!(info.title, "Approximate solid body");
+    assert_eq!(info.title, "Solid body");
     assert_eq!(row(&info.details, "Accuracy"), Some(WORDS));
     // No kernel codes or internal names reach the user.
     for (_, value) in &info.details {
         assert!(!value.to_lowercase().contains("numerical"), "{value}");
     }
-    let found = soliddraft_app::command_tools::find_entity(&doc, "Approximate solid body");
+    let found = soliddraft_app::command_tools::find_entity(&doc, "Solid body");
     assert_eq!(found, Some(Selection::Body));
 }
 
@@ -105,7 +103,7 @@ fn a_numerical_body_saves_reopens_and_writes_an_approximate_step_file() {
     soliddraft_app::file::save(&mut saved, &path).unwrap();
     let reopened = soliddraft_app::file::open(&path, kernel(), None).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
-    assert_eq!(reopened.body_name(0), APPROXIMATE_BODY_NAME);
+    assert_eq!(reopened.body_name(0), BODY_NAME);
     let id = reopened.features.iter().find(|f| f.name == saved.feature(extrude).unwrap().name).unwrap().id;
     assert_eq!(reopened.mass_properties(id).unwrap(), before);
 

@@ -54,6 +54,7 @@ impl Approximate {
         Ok(Self {
             geometry: Geometry::Opened(Opened { file: opened, bodies: vec![index], written: None, left_out }),
             recipe_built: false,
+            rounding_mm: None,
             stated: Some(BodyAccuracy::Tolerant),
             faces,
             edges,
@@ -126,6 +127,7 @@ impl Approximate {
                 left_out: Vec::new(),
             }),
             recipe_built: true,
+            rounding_mm: Some(published.rounding_mm),
             stated: Some(BodyAccuracy::Approximate { tolerance_mm: super::decimal(body.tolerance_mm()) }),
             faces,
             edges,

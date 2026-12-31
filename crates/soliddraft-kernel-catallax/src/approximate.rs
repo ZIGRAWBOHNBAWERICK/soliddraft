@@ -46,6 +46,8 @@ pub(crate) struct Approximate {
     geometry: Geometry,
     /// A body built by a recipe here (a form, sweep, bend or fitted round), replayed by its recipe.
     recipe_built: bool,
+    /// The rounding of the body's written file, where it has one.
+    rounding_mm: Option<Rational>,
     /// What a body held as an opened file states of its accuracy. Steps go on from the body
     /// as it stands, not from its recipe.
     stated: Option<BodyAccuracy>,
@@ -147,6 +149,7 @@ impl Approximate {
             vertices: entity_ids(definition.vertices.iter().map(|v| &v.key), None, || VertexId::from_raw(id())),
             geometry: Geometry::Sheet(Box::new(sheet)),
             recipe_built: false,
+            rounding_mm: None,
             stated: None,
             face_origins: BTreeMap::new(),
             samples: crate::MeshCache::new(),
@@ -277,6 +280,7 @@ impl Approximate {
         Self {
             geometry: Geometry::Direct(Arc::new(solid)),
             recipe_built: false,
+            rounding_mm: None,
             stated,
             faces,
             edges,
@@ -366,7 +370,7 @@ impl Approximate {
         parents: &[&convert::Ids],
         before: Option<&Self>,
     ) -> HistoryRecord {
-        let mut faces =
+        let faces =
             changes(&self.faces, parents.iter().flat_map(|p| p.faces.values().copied()), before.map(|b| &b.faces));
         let edges =
             changes(&self.edges, parents.iter().flat_map(|p| p.edges.values().copied()), before.map(|b| &b.edges));
@@ -508,7 +512,16 @@ impl Approximate {
         if let Some(topology) = self.topology.get() {
             return Ok(topology.clone());
         }
-        let topology = Arc::new(self.compute_topology()?);
+        let mut computed = self.compute_topology()?;
+        if self.recipe_built
+            && let Some(BodyAccuracy::Approximate { tolerance_mm }) = &self.stated
+            && let Ok(tolerance) = tolerance_mm.parse::<f64>()
+        {
+            for face in &mut computed.faces {
+                face.accuracy = FaceAccuracy::Approximate { tolerance_mm: tolerance };
+            }
+        }
+        let topology = Arc::new(computed);
         Ok(self.topology.get_or_init(|| topology).clone())
     }
 
@@ -737,7 +750,19 @@ impl Approximate {
     /// bounds the rounding of each written length, not the file's distance from the body.
     pub(crate) fn export_step(&self, options: &StepOptions) -> KernelResult<StepExport> {
         if let Geometry::Opened(opened) = &self.geometry {
-            return imported::export_step(opened, options);
+            let mut export = imported::export_step(opened, options)?;
+            if self.recipe_built {
+                let tolerance_mm = match &self.stated {
+                    Some(BodyAccuracy::Approximate { tolerance_mm }) => tolerance_mm.parse().unwrap_or(0.0),
+                    _ => 0.0,
+                };
+                export.report.approximate = Some(ApproximateStep {
+                    tolerance_mm,
+                    max_length_rounding_mm: self.rounding_mm.as_ref().map(crate::step::f64_up).unwrap_or(0.0),
+                });
+                export.report.tolerant = false;
+            }
+            return Ok(export);
         }
         let limit = Rational::from_f64_exact(options.tolerance)
             .filter(|limit| limit.sign() == catallax_numbers::Sign::Positive)

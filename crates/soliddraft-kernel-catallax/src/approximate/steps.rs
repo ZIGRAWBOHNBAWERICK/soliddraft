@@ -687,6 +687,7 @@ impl Approximate {
         let made = Approximate {
             geometry: Geometry::Opened(Opened { file, bodies, written, left_out: Vec::new() }),
             recipe_built: false,
+            rounding_mm: None,
             stated: Some(stated),
             faces,
             edges,
@@ -758,6 +759,7 @@ impl Approximate {
                 left_out: Vec::new(),
             }),
             recipe_built: false,
+            rounding_mm: None,
             stated: Some(BodyAccuracy::Tolerant),
             faces,
             edges,

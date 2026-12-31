@@ -64,6 +64,39 @@ pub(super) fn owned_model_body(
     })
 }
 
+/// Runs `f` on every piece of any body as the one Model holds it.
+pub(super) fn with_body_models<T>(
+    k: &CatallaxKernel,
+    body: BodyId,
+    query: &str,
+    f: impl for<'a> FnOnce(&[ModelBody<'a>]) -> KernelResult<T>,
+) -> KernelResult<T> {
+    let mut dec = Decider::default();
+    if let Some(approximate) = k.approximate(body)? {
+        return approximate.with_models(query, &mut dec, f);
+    }
+    let solid = {
+        let state = k.state()?;
+        if state.fields.contains_key(&body) {
+            return Err(crate::query_error(query, Refusal::new("app.view-solid", "the body has no drawing solid")));
+        }
+        let solid = state.get(body)?.solid.clone().ok_or_else(|| {
+            crate::query_error(query, Refusal::new("app.view-solid", "the body has no drawing solid"))
+        })?;
+        if solid.app.is_surface() {
+            return Err(crate::query_error(query, Refusal::new("app.view-solid", "the body has no drawing solid")));
+        }
+        solid
+    };
+    let built = solid.app.checkpoint.built();
+    f(&[ModelBody {
+        model: &built.model,
+        body: built.result,
+        faces: Cow::Borrowed(&solid.ids.faces),
+        edges: Cow::Borrowed(&solid.ids.edges),
+    }])
+}
+
 /// Runs `f` on any body as the one Model holds it. Exact bodies and unproved bodies
 /// reach the same drawing queries; a sheet or field has no drawing solid.
 pub(super) fn with_body_model<T>(
@@ -143,7 +176,25 @@ pub(super) fn view_curves(k: &CatallaxKernel, body: BodyId, spec: &ViewSpec) -> 
     if !spec.preview {
         check_exact_tolerance(spec)?;
         let approximate_body = k.approximate(body)?.is_some();
-        return with_body_model(k, body, "view_curves", |view| exact_view(view, spec, approximate_body));
+        let frame =
+            spec.frame().ok_or_else(|| KernelError::InvalidInput("view direction is zero or parallel to up".into()))?;
+        return with_body_models(k, body, "view_curves", |models| match models {
+            [view] => exact_view(view.clone(), spec, approximate_body),
+            pieces => {
+                let mut curves = Vec::new();
+                let mut approximate = Vec::new();
+                for piece in pieces {
+                    let view = exact_view(piece.clone(), spec, approximate_body)?;
+                    curves.extend(view.curves);
+                    for code in view.approximate {
+                        if !approximate.contains(&code) {
+                            approximate.push(code);
+                        }
+                    }
+                }
+                Ok(ViewCurves { catallax: true, approximate, ..ViewCurves::new(curves, &frame) })
+            }
+        });
     }
     if k.topology(body)?.kind != BodyKind::Solid {
         return Err(KernelError::cannot("A drawing view cannot show a surface", "thicken it or pick a solid body"));
@@ -269,41 +320,41 @@ pub(super) fn silhouette_curves(k: &CatallaxKernel, body: BodyId, direction: Vec
 /// plane is tagged with its face that leaves the plane, not a face lying in it.
 pub(super) fn section_curves(k: &CatallaxKernel, body: BodyId, plane: &Plane) -> KernelResult<Vec<ViewCurve>> {
     let approximate_body = k.approximate(body)?.is_some();
-    with_body_model(k, body, "section_curves", |view| {
-        let [x, y, z] = [plane.origin.x, plane.origin.y, plane.origin.z].map(|v| exact(v, "section origin"));
-        let plane = SectionPlane { origin: RPoint3::new(x?, y?, z?), normal: vector(plane.normal, "section normal")? };
-        let drawn = catallax("section_curves", |dec| {
-            let section =
-                catallax_app::queries::section_curves(view.model, view.body, &plane, dec).map_err(|q| q.refusal)?;
-            let mut marks = section.marks;
-            let in_plane: BTreeSet<_> = section.value.curves.iter().filter_map(|arc| arc.edge).collect();
-            let mut drawn = Vec::new();
-            for arc in &section.value.curves {
-                let curve = views::drawing_curve(&section.value.model, arc.curve, arc.start, arc.end, dec)?;
-                marks.extend(&curve.marks);
-                // A planar face whose every edge lies in the plane lies in it: a cap.
-                let face = arc
-                    .faces
-                    .iter()
-                    .copied()
-                    .find(|face| arc.edge.is_none() || !in_plane_face(view.model, *face, &in_plane))
-                    .or(arc.faces.first().copied());
-                drawn.push((face, curve.value.fit.is_some(), curve.value.curve));
-            }
-            Ok(Answer::with_marks(drawn, marks))
-        })?;
-        let whole = !view_marks(&drawn.marks).is_empty() || approximate_body;
-        drawn
-            .value
-            .into_iter()
-            .map(|(face, fitted, curve)| {
+    let [x, y, z] = [plane.origin.x, plane.origin.y, plane.origin.z].map(|v| exact(v, "section origin"));
+    let plane = SectionPlane { origin: RPoint3::new(x?, y?, z?), normal: vector(plane.normal, "section normal")? };
+    with_body_models(k, body, "section_curves", |models| {
+        let mut curves = Vec::new();
+        for view in models {
+            let drawn = catallax("section_curves", |dec| {
+                let section =
+                    catallax_app::queries::section_curves(view.model, view.body, &plane, dec).map_err(|q| q.refusal)?;
+                let mut marks = section.marks;
+                let in_plane: BTreeSet<_> = section.value.curves.iter().filter_map(|arc| arc.edge).collect();
+                let mut drawn = Vec::new();
+                for arc in &section.value.curves {
+                    let curve = views::drawing_curve(&section.value.model, arc.curve, arc.start, arc.end, dec)?;
+                    marks.extend(&curve.marks);
+                    // A planar face whose every edge lies in the plane lies in it: a cap.
+                    let face = arc
+                        .faces
+                        .iter()
+                        .copied()
+                        .find(|face| arc.edge.is_none() || !in_plane_face(view.model, *face, &in_plane))
+                        .or(arc.faces.first().copied());
+                    drawn.push((face, curve.value.fit.is_some(), curve.value.curve));
+                }
+                Ok(Answer::with_marks(drawn, marks))
+            })?;
+            let whole = !view_marks(&drawn.marks).is_empty() || approximate_body;
+            curves.extend(drawn.value.into_iter().map(|(face, fitted, curve)| {
                 let source = match face.and_then(|face| view.face(face)) {
                     Some(face) => CurveSource::Section(face),
                     None => CurveSource::Unknown,
                 };
-                Ok(ViewCurve { approximate: fitted || whole, ..ViewCurve::new(curve3(&curve), source, true) })
-            })
-            .collect()
+                ViewCurve { approximate: fitted || whole, ..ViewCurve::new(curve3(&curve), source, true) }
+            }));
+        }
+        Ok(curves)
     })
 }
 

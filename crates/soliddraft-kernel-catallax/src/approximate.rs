@@ -259,17 +259,33 @@ impl Approximate {
         dec: &mut Decider,
         f: impl FnOnce(ModelBody<'_>) -> KernelResult<T>,
     ) -> KernelResult<T> {
+        self.with_models(query, dec, |models| match models {
+            [only] => f(only.clone()),
+            _ => Err(KernelError::cannot(
+                "This body is in several pieces, and its drawing or check reads it as one",
+                "undo the step that parted it",
+            )),
+        })
+    }
+
+    /// Runs `f` on each piece of the body as the one solid model holds it.
+    pub(crate) fn with_models<T>(
+        &self,
+        query: &str,
+        dec: &mut Decider,
+        f: impl FnOnce(&[ModelBody<'_>]) -> KernelResult<T>,
+    ) -> KernelResult<T> {
         match &self.geometry {
-            Geometry::Sheet(sheet) => f(numerical_model_body(sheet.body(), &self.faces, &self.edges)),
+            Geometry::Sheet(sheet) => f(&[numerical_model_body(sheet.body(), &self.faces, &self.edges)]),
             Geometry::Direct(solid) => match solid.body() {
                 catallax_import::tolerant::opened::BodyView::Numerical(body) => {
-                    f(numerical_model_body(body, &self.faces, &self.edges))
+                    f(&[numerical_model_body(body, &self.faces, &self.edges)])
                 }
                 _ => unreachable!("a completed direct edit is numerical"),
             },
             Geometry::Opened(opened) => {
                 if let Some(body) = opened.numerical() {
-                    return f(numerical_model_body(body, &self.faces, &self.edges));
+                    return f(&[numerical_model_body(body, &self.faces, &self.edges)]);
                 }
                 if let Some((model, id)) = opened.healed() {
                     let faces = imported::face_keys(model, id)
@@ -281,35 +297,35 @@ impl Approximate {
                         .into_iter()
                         .filter_map(|edge| self.edges.get(&imported::entity_key(edge.index())).map(|id| (edge, *id)))
                         .collect();
-                    return f(ModelBody { model, body: id, faces: Cow::Owned(faces), edges: Cow::Owned(edges) });
+                    return f(&[ModelBody { model, body: id, faces: Cow::Owned(faces), edges: Cow::Owned(edges) }]);
                 }
-                let [index] = opened.bodies[..] else {
-                    return Err(KernelError::cannot(
-                        "This body is in several pieces, and its drawing or check reads it as one",
-                        "undo the step that parted it",
-                    ));
-                };
-                let filled =
-                    opened.file.solid(index, dec).map_err(|error| crate::query_error(query, imported::error(error)))?;
-                let faces = filled
-                    .faces
-                    .iter()
-                    .filter_map(|(name, face)| self.faces.get(name).map(|id| (*face, *id)))
-                    .collect();
-                let edges = filled
-                    .edges
-                    .iter()
-                    .filter_map(|(name, edge)| {
-                        let edge = (*edge)?;
-                        self.edges.get(name).map(|id| (edge, *id))
-                    })
-                    .collect();
-                f(ModelBody {
-                    model: &filled.model,
-                    body: filled.body,
-                    faces: Cow::Owned(faces),
-                    edges: Cow::Owned(edges),
-                })
+                let mut models = Vec::with_capacity(opened.bodies.len());
+                for &index in &opened.bodies {
+                    let filled = opened
+                        .file
+                        .solid(index, dec)
+                        .map_err(|error| crate::query_error(query, imported::error(error)))?;
+                    let faces = filled
+                        .faces
+                        .iter()
+                        .filter_map(|(name, face)| self.faces.get(name).map(|id| (*face, *id)))
+                        .collect();
+                    let edges = filled
+                        .edges
+                        .iter()
+                        .filter_map(|(name, edge)| {
+                            let edge = (*edge)?;
+                            self.edges.get(name).map(|id| (edge, *id))
+                        })
+                        .collect();
+                    models.push(ModelBody {
+                        model: &filled.model,
+                        body: filled.body,
+                        faces: Cow::Owned(faces),
+                        edges: Cow::Owned(edges),
+                    });
+                }
+                f(&models)
             }
         }
     }

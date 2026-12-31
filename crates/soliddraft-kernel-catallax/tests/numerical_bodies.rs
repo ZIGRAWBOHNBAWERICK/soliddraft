@@ -286,4 +286,15 @@ fn a_numerical_body_is_drawn_and_sectioned_as_its_own_line_work() {
         }
     }
     assert_eq!(circles, 2);
+
+    // The same body cuts on a Model plane and joins an assembly view with its own line work.
+    let cut = k.section_curves(peg, &Plane { origin: Vec3::new(0.0, 0.0, 3.0), ..Plane::XY }).unwrap();
+    assert!(!cut.is_empty());
+    assert!(cut.iter().all(|curve| curve.approximate));
+    let view_solid = k.view_solid(peg).unwrap().expect("an approximate solid");
+    let placed = PlacedSolid { solid: view_solid, translation: [0.0; 3], rotation: [0.0, 0.0, 0.0, 1.0] };
+    let view = drawing::ViewSpec::standard(drawing::StandardView::Front);
+    let assembly = k.assembly_view(&[placed], &view).unwrap();
+    assert!(assembly.instances[0].curves.is_some());
+    assert!(!assembly.approximate.is_empty());
 }

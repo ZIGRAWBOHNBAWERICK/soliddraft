@@ -4167,7 +4167,12 @@ impl Kernel for CatallaxKernel {
     fn edge_drawing(&self, body: BodyId, edge: EdgeId) -> KernelResult<drawing::ViewCurve> {
         self.observe("edge_curve", || {
             let approximate_body = self.approximate(body)?.is_some();
-            drawing_queries::with_body_model(self, body, "edge_curve", |view| {
+            drawing_queries::with_body_models(self, body, "edge_curve", |models| {
+                let view = models
+                    .iter()
+                    .find(|view| view.engine_edge(edge).is_some())
+                    .cloned()
+                    .ok_or(KernelError::UnknownEdge { body, edge })?;
                 drawing_queries::edge_drawing(view, body, edge, approximate_body)
             })
         })
@@ -4182,7 +4187,12 @@ impl Kernel for CatallaxKernel {
     fn face_drawing_loops(&self, body: BodyId, face: FaceId) -> KernelResult<Vec<Vec<drawing::ViewCurve>>> {
         self.observe("face_loops", || {
             let approximate_body = self.approximate(body)?.is_some();
-            drawing_queries::with_body_model(self, body, "face_loops", |view| {
+            drawing_queries::with_body_models(self, body, "face_loops", |models| {
+                let view = models
+                    .iter()
+                    .find(|view| view.engine_face(face).is_some())
+                    .cloned()
+                    .ok_or(KernelError::UnknownFace { body, face })?;
                 drawing_queries::face_drawing_loops(view, body, face, approximate_body)
             })
         })

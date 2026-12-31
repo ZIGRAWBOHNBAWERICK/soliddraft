@@ -843,24 +843,23 @@ fn checked_topology(
 }
 
 pub(super) fn export_step(opened: &Opened, options: &StepOptions) -> KernelResult<StepExport> {
-    let bytes = super::on_request_allowance(crate::RequestPolicy::Export, "export_step", |dec| {
+    let (bytes, rename) = super::on_request_allowance(crate::RequestPolicy::Export, "export_step", |dec| {
         // What a step made is held as the file it wrote.
         if let Some(written) = &opened.written {
-            return Ok(written.to_vec());
+            return Ok((written.to_vec(), opened.bodies.len() <= 1));
         }
         if opened.bodies.is_empty() {
             return Err(Refusal::new("import.not-solid", "the selected body has no admitted solid geometry"));
         }
-        let bytes = match &opened.bodies[..] {
-            [index] => write_opened(&opened.file, *index, dec)?.bytes,
-            _ => opened.file.export_step_document(dec)?.into_bytes(),
-        };
-        Ok(bytes)
+        Ok(match &opened.bodies[..] {
+            [index] => (write_opened(&opened.file, *index, dec)?.bytes, true),
+            _ => (opened.file.export_step_document(dec)?.into_bytes(), false),
+        })
     })
     .map_err(|error| crate::query_error("export_step", error))?;
     let text = String::from_utf8(bytes)
         .map_err(|_| KernelError::InvalidInput("The imported solid could not be written as STEP.".into()))?;
-    let text = named_text(text, &options.product_name);
+    let text = if rename { named_text(text, &options.product_name) } else { text };
     let counts = step_counts(&text);
     Ok(StepExport {
         text,

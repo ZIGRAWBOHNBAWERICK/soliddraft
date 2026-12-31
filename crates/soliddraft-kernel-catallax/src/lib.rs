@@ -181,6 +181,12 @@ impl Stored {
         self.steps.values().any(|step| step["op"].as_str().is_some_and(|op| read.contains(&op)))
     }
 
+    /// Whether the body is as its file left it, with no feature after the import.
+    fn directly_from_file(&self) -> bool {
+        let read = [OpKind::ImportStep.name(), OpKind::ImportIges.name()];
+        self.steps.values().next_back().is_some_and(|step| step["op"].as_str().is_some_and(|op| read.contains(&op)))
+    }
+
     /// Whether this body is a closed triangle mesh as it was read or combined: an imported
     /// mesh, or the mesh Boolean of two. Two such bodies combine as meshes.
     fn mesh(&self) -> bool {
@@ -1034,7 +1040,7 @@ impl CatallaxKernel {
         if !goes_on && let Some(body) = approximates().max_by_key(|a| a.opened_solid()) {
             return Err(if body.opened_solid() { body.needs_exact() } else { approximate::feature_after() });
         }
-        let approximate_parent = inputs.iter().find_map(|body| approximate_of(body).cloned());
+        let approximate_parent = inputs.iter().chain(context).find_map(|body| approximate_of(body).cloned());
         let mut steps = BTreeMap::new();
         // The exact ones among them. For the build, a body that goes on as it stands is one step.
         let mut read = BTreeMap::new();
@@ -1116,6 +1122,8 @@ impl CatallaxKernel {
         let offered = state.offered.clone();
         let keeping = state.kept.is_some();
         let stand_in = state.stand_in.clone();
+        let approximate_from_file =
+            inputs.iter().chain(context).any(|body| state.bodies.get(body).is_some_and(Stored::directly_from_file));
         drop(state);
         let mut before = Vec::with_capacity(standing.len());
         let mut opened = catallax_features::OpenedFiles::new();
@@ -1146,7 +1154,8 @@ impl CatallaxKernel {
             capture.then_some(&mut questions),
             &offered,
             &stand_in,
-        );
+        )
+        .map_err(|error| tolerance_refusal(op, approximate_parent.as_deref(), approximate_from_file, error));
         // An approximate input never yields a body passed off as exact, and a recipe that gave
         // up its own construction leaves the step to the body as it stands.
         let built = built.and_then(|built| match built.0 {
@@ -1483,7 +1492,38 @@ fn stopped_short(built: &catallax_features::Built, step: &str) -> Option<KernelE
 
 /// An extrusion that cannot start or end on the picked face: what, and what to do instead.
 const LIMIT_FACE: (&str, &str) =
-    ("The extrusion cannot start or end on that face", "pick a flat face or give it a depth");
+    ("The extrusion cannot start or end on that face yet", "give it a depth or use up to a face instead");
+
+/// A refusal that is really the tolerance the input body is known within, worded for what
+/// the user can do: an imported body asks for another shape, a fitted feature asks to be
+/// added before the feature that made it.
+fn tolerance_refusal(
+    op: OpKind,
+    approximate: Option<&approximate::Approximate>,
+    from_file: bool,
+    error: KernelError,
+) -> KernelError {
+    let Some(_approximate) = approximate else { return error };
+    let no_way = error == approximate::feature_after();
+    let unsupported_limit = error == KernelError::cannot(LIMIT_FACE.0, LIMIT_FACE.1);
+    let tolerant_draft = matches!(
+        &error,
+        KernelError::Failed { op: OpKind::Draft, message, .. }
+            if message.starts_with("tolerant.") || message.starts_with("recipe.wrong-role")
+    );
+    let tolerance = no_way || (!from_file && (tolerant_draft || (op == OpKind::ExtrudeTo && unsupported_limit)));
+    if !tolerance {
+        return error;
+    }
+    if from_file {
+        KernelError::cannot(
+            "This operation needs a shape known exactly, and this one is known only within a tolerance",
+            "use another shape",
+        )
+    } else {
+        approximate::feature_after()
+    }
+}
 
 fn is_empty(app: &AppBody) -> bool {
     app.is_empty()

@@ -1275,6 +1275,14 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
         part.doc.select_body(0);
         part.doc.selection = None;
         assert!((part.volume() - base_volume).abs() <= 1e-6 * base_volume.abs().max(1.0), "{label}: not reset");
+        let export = part
+            .doc
+            .kernel()
+            .export_step(part.body(), &StepOptions { product_name: format!("{label} part"), tolerance: 1e-7 })
+            .unwrap();
+        let product = format!("PRODUCT('{label} part','{label} part'");
+        assert!(export.text.contains(&product), "{label}: STEP lost its product name");
+        assert!(!export.text.contains("tolerant body-local geometry"), "{label}: STEP wrote a body-kind phrase");
     }
     fn refusal<'a>(
         refusals: &'a std::collections::BTreeMap<(String, String), String>,
@@ -1297,17 +1305,30 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
         "imprint body",
         "imprint path",
     ] {
-        assert!(
-            refusal(&refusals, "opened", name).contains("known only within a tolerance"),
-            "opened, {name}: wrong cause: {}",
-            refusal(&refusals, "opened", name)
+        let said = refusal(&refusals, "opened", name);
+        assert!(said.contains("known only within a tolerance"), "opened, {name}: wrong cause: {said}");
+        assert!(!said.contains("add it before"), "opened, {name}: impossible next step: {said}");
+    }
+    for name in ["extrude up to next", "bend", "twist"] {
+        assert_eq!(
+            refusal(&refusals, "opened", name),
+            "This operation needs a shape known exactly, and this one is known only within a tolerance, so use another shape.",
+            "opened, {name}: wrong cause or next step"
         );
     }
     for name in ["loft from a face", "thicken", "wrap", "fill face", "imprint body", "imprint path"] {
+        let said = refusal(&refusals, "fitted round", name);
+        assert!(said.contains("known only within a tolerance"), "fitted round, {name}: wrong cause: {said}");
+    }
+    for name in ["draft", "extrude up to next"] {
+        let said = refusal(&refusals, "fitted round", name);
         assert!(
-            refusal(&refusals, "fitted round", name).contains("known only within a tolerance"),
-            "fitted round, {name}: wrong cause: {}",
-            refusal(&refusals, "fitted round", name)
+            said.contains("add it before that one in the history"),
+            "fitted round, {name}: true next step lost: {said}"
+        );
+        assert!(
+            !said.contains("pick a flat face") && !said.contains("smaller angle"),
+            "fitted round, {name}: false cause: {said}"
         );
     }
     for name in ["lattice", "gyroid"] {

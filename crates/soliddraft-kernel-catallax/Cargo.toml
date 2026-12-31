@@ -15,25 +15,25 @@ log.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 sha2.workspace = true
-catallax-import = { git = "https://github.com/BohnBawerick/catallax", rev = "94f13e071331214c5eae5901e11156f8f1f6abfd" }
-catallax-boolean = { git = "https://github.com/BohnBawerick/catallax", rev = "94f13e071331214c5eae5901e11156f8f1f6abfd" }
-catallax-app = { git = "https://github.com/BohnBawerick/catallax", rev = "94f13e071331214c5eae5901e11156f8f1f6abfd" }
-catallax-mesh = { git = "https://github.com/BohnBawerick/catallax", rev = "94f13e071331214c5eae5901e11156f8f1f6abfd" }
-catallax-numbers = { git = "https://github.com/BohnBawerick/catallax", rev = "94f13e071331214c5eae5901e11156f8f1f6abfd" }
-catallax-topology = { git = "https://github.com/BohnBawerick/catallax", rev = "94f13e071331214c5eae5901e11156f8f1f6abfd" }
-catallax-trace = { git = "https://github.com/BohnBawerick/catallax", rev = "94f13e071331214c5eae5901e11156f8f1f6abfd" }
-catallax-recipe = { git = "https://github.com/BohnBawerick/catallax", rev = "94f13e071331214c5eae5901e11156f8f1f6abfd" }
-catallax-shapes = { git = "https://github.com/BohnBawerick/catallax", rev = "94f13e071331214c5eae5901e11156f8f1f6abfd" }
-catallax-measure = { git = "https://github.com/BohnBawerick/catallax", rev = "94f13e071331214c5eae5901e11156f8f1f6abfd" }
-catallax-iges = { git = "https://github.com/BohnBawerick/catallax", rev = "94f13e071331214c5eae5901e11156f8f1f6abfd" }
-catallax-step = { git = "https://github.com/BohnBawerick/catallax", rev = "94f13e071331214c5eae5901e11156f8f1f6abfd" }
+catallax-import = { git = "https://github.com/BohnBawerick/catallax", rev = "7e18019656031ef9d7ccc321f9a81e5ba20ba83e" }
+catallax-boolean = { git = "https://github.com/BohnBawerick/catallax", rev = "7e18019656031ef9d7ccc321f9a81e5ba20ba83e" }
+catallax-app = { git = "https://github.com/BohnBawerick/catallax", rev = "7e18019656031ef9d7ccc321f9a81e5ba20ba83e" }
+catallax-mesh = { git = "https://github.com/BohnBawerick/catallax", rev = "7e18019656031ef9d7ccc321f9a81e5ba20ba83e" }
+catallax-numbers = { git = "https://github.com/BohnBawerick/catallax", rev = "7e18019656031ef9d7ccc321f9a81e5ba20ba83e" }
+catallax-topology = { git = "https://github.com/BohnBawerick/catallax", rev = "7e18019656031ef9d7ccc321f9a81e5ba20ba83e" }
+catallax-trace = { git = "https://github.com/BohnBawerick/catallax", rev = "7e18019656031ef9d7ccc321f9a81e5ba20ba83e" }
+catallax-recipe = { git = "https://github.com/BohnBawerick/catallax", rev = "7e18019656031ef9d7ccc321f9a81e5ba20ba83e" }
+catallax-shapes = { git = "https://github.com/BohnBawerick/catallax", rev = "7e18019656031ef9d7ccc321f9a81e5ba20ba83e" }
+catallax-measure = { git = "https://github.com/BohnBawerick/catallax", rev = "7e18019656031ef9d7ccc321f9a81e5ba20ba83e" }
+catallax-iges = { git = "https://github.com/BohnBawerick/catallax", rev = "7e18019656031ef9d7ccc321f9a81e5ba20ba83e" }
+catallax-step = { git = "https://github.com/BohnBawerick/catallax", rev = "7e18019656031ef9d7ccc321f9a81e5ba20ba83e" }
 
-catallax-field = { git = "https://github.com/BohnBawerick/catallax", rev = "94f13e071331214c5eae5901e11156f8f1f6abfd" }
-catallax-features = { git = "https://github.com/BohnBawerick/catallax", rev = "94f13e071331214c5eae5901e11156f8f1f6abfd" }
+catallax-field = { git = "https://github.com/BohnBawerick/catallax", rev = "7e18019656031ef9d7ccc321f9a81e5ba20ba83e" }
+catallax-features = { git = "https://github.com/BohnBawerick/catallax", rev = "7e18019656031ef9d7ccc321f9a81e5ba20ba83e" }
 
-catallax-compare = { git = "https://github.com/BohnBawerick/catallax", rev = "94f13e071331214c5eae5901e11156f8f1f6abfd" }
+catallax-compare = { git = "https://github.com/BohnBawerick/catallax", rev = "7e18019656031ef9d7ccc321f9a81e5ba20ba83e" }
 # The unproved GPU preview mesher, on the renderer's own wgpu device.
-catallax-preview = { git = "https://github.com/BohnBawerick/catallax", rev = "94f13e071331214c5eae5901e11156f8f1f6abfd" }
+catallax-preview = { git = "https://github.com/BohnBawerick/catallax", rev = "7e18019656031ef9d7ccc321f9a81e5ba20ba83e" }
 wgpu.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

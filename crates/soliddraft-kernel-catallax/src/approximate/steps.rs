@@ -56,7 +56,7 @@ impl Opened {
     }
 
     /// The numerical definition of a body that has one.
-    pub fn numerical(&self) -> Option<&NumericalBody> {
+    pub fn numerical(&self) -> Option<&Admission> {
         match (&self.bodies[..], self.view(0)) {
             ([_], Some(BodyView::Numerical(body))) => Some(body),
             _ => None,

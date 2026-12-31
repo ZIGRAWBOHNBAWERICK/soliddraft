@@ -246,7 +246,7 @@ fn sample_of(
 
 /// The display of a numerical body through the one model drawing, by its definition keys.
 pub(super) fn sample_numerical(
-    body: &NumericalBody,
+    body: &Admission,
     options: &PreviewOptions,
     dec: &mut Decider,
 ) -> Result<Sample, Refusal> {
@@ -447,7 +447,7 @@ fn spline_in_line(spline: &catallax_import::StepSplineCurve) -> bool {
 }
 
 /// Whether the edge of a numerical body is straight.
-pub(super) fn straight_edge(body: &NumericalBody, key: &str) -> bool {
+pub(super) fn straight_edge(body: &Admission, key: &str) -> bool {
     body.definition().edges.iter().find(|edge| edge.key == key).is_some_and(|edge| in_line(&edge.curve))
 }
 
@@ -903,12 +903,131 @@ pub(super) fn export_step(opened: &Opened, options: &StepOptions) -> KernelResul
 pub(super) fn named_text(text: String, name: &str) -> String {
     let Some((header, data)) = text.split_once("DATA;") else { return text };
     let quoted = format!("'{}'", name.replace('\'', "''"));
-    let data = data
-        .replace("PRODUCT('part','part'", &format!("PRODUCT({quoted},{quoted}"))
-        .replace("PRODUCT('catallax','catallax'", &format!("PRODUCT({quoted},{quoted}"))
-        .replace("ADVANCED_BREP_SHAPE_REPRESENTATION(''", &format!("ADVANCED_BREP_SHAPE_REPRESENTATION({quoted}"))
-        .replace("SHAPE_REPRESENTATION('catallax'", &format!("SHAPE_REPRESENTATION({quoted}"));
-    format!("{header}DATA;{data}")
+    let mut rewritten = String::with_capacity(data.len());
+    for statement in step_statements(data) {
+        rewritten.push_str(&renamed_statement(statement, &quoted));
+    }
+    format!("{header}DATA;{rewritten}")
+}
+
+/// Splits STEP data at each `;` outside a string literal and a comment.
+fn step_statements(data: &str) -> Vec<&str> {
+    let mut quoted = false;
+    let mut start = 0;
+    let mut at = 0;
+    let mut out = Vec::new();
+    while let Some(next) = data[at..].find(['\'', ';', '/']) {
+        let i = at + next;
+        at = i + 1;
+        match data.as_bytes()[i] {
+            b'\'' => quoted = !quoted,
+            b';' if !quoted => {
+                out.push(&data[start..=i]);
+                start = at;
+            }
+            b'/' if !quoted && data[at..].starts_with('*') => {
+                at = data[at..].find("*/").map_or(data.len(), |end| at + end + 2);
+            }
+            _ => {}
+        }
+    }
+    if start < data.len() {
+        out.push(&data[start..]);
+    }
+    out
+}
+
+fn renamed_statement(statement: &str, quoted: &str) -> String {
+    let trimmed = statement.trim_start();
+    let lead = &statement[..statement.len() - trimmed.len()];
+    let Some((id, definition)) = trimmed.split_once('=') else { return statement.to_owned() };
+    let (kind, rest) = if let Some(rest) = definition.strip_prefix("PRODUCT(") {
+        ("PRODUCT(", rest)
+    } else if let Some(rest) = definition.strip_prefix("ADVANCED_BREP_SHAPE_REPRESENTATION(") {
+        ("ADVANCED_BREP_SHAPE_REPRESENTATION(", rest)
+    } else if let Some(rest) = definition.strip_prefix("SHAPE_REPRESENTATION(") {
+        ("SHAPE_REPRESENTATION(", rest)
+    } else {
+        return statement.to_owned();
+    };
+    let Some(close) = closing_call(rest) else { return statement.to_owned() };
+    let (inside, after) = rest.split_at(close);
+    let mut args = split_args(inside);
+    let changed = if kind == "PRODUCT(" {
+        if args.len() >= 3 && args[2].trim() == "'tolerant body-local geometry'" {
+            args[0] = quoted.to_owned();
+            args[1] = quoted.to_owned();
+            args[2] = "''".to_owned();
+            true
+        } else if args.len() >= 2 && (matches!(args[0].trim(), "'part'" | "'catallax'") || entity_name(&args[0])) {
+            args[0] = quoted.to_owned();
+            args[1] = quoted.to_owned();
+            true
+        } else {
+            false
+        }
+    } else if args.first().is_some_and(|first| {
+        let first = first.trim();
+        matches!(first, "''" | "'part'" | "'catallax'") || entity_name(first)
+    }) {
+        args[0] = quoted.to_owned();
+        true
+    } else {
+        false
+    };
+    if !changed {
+        return statement.to_owned();
+    }
+    format!("{lead}{id}={kind}{}{after}", args.join(","))
+}
+
+fn closing_call(text: &str) -> Option<usize> {
+    let mut quoted = false;
+    let mut depth = 0usize;
+    for (i, c) in text.char_indices() {
+        if c == '\'' {
+            quoted = !quoted;
+        } else if !quoted {
+            match c {
+                '(' => depth += 1,
+                ')' if depth == 0 => return Some(i),
+                ')' => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn split_args(text: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut start = 0;
+    let mut quoted = false;
+    let mut depth = 0usize;
+    for (i, c) in text.char_indices() {
+        if c == '\'' {
+            quoted = !quoted;
+        } else if !quoted {
+            match c {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    args.push(text[start..i].to_owned());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    args.push(text[start..].to_owned());
+    args
+}
+
+fn entity_name(arg: &str) -> bool {
+    arg.trim()
+        .strip_prefix("'#")
+        .and_then(|rest| rest.strip_suffix('\''))
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Counts the faces, edges and vertices written in STEP text.

@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 
-use catallax_app::NumericalBody;
+use catallax_app::Admission;
 use catallax_mesh::{PreviewMesh, PreviewOmission, PreviewOptions};
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_shapes::CurveKind as CatCurve;
@@ -170,7 +170,7 @@ impl Approximate {
         if let Geometry::Sheet(sheet) = &self.geometry { Some(sheet) } else { None }
     }
 
-    pub(crate) fn body(&self) -> KernelResult<&NumericalBody> {
+    pub(crate) fn body(&self) -> KernelResult<&Admission> {
         match &self.geometry {
             Geometry::Sheet(sheet) => Ok(sheet.body()),
             Geometry::Direct(solid) => match solid.body() {
@@ -337,7 +337,7 @@ impl Approximate {
         if matches!(self.geometry, Geometry::Sheet(_)) {
             return Ok(None);
         }
-        let Ok(definition) = self.body().map(NumericalBody::definition) else {
+        let Ok(definition) = self.body().map(Admission::definition) else {
             return self.stated_plane(face, key);
         };
         let Some(face) = definition.faces.iter().find(|f| &f.key == key) else { return Ok(None) };
@@ -562,7 +562,7 @@ impl Approximate {
         self.compute_numerical_topology(self.body()?)
     }
 
-    fn compute_numerical_topology(&self, body: &NumericalBody) -> KernelResult<Topology> {
+    fn compute_numerical_topology(&self, body: &Admission) -> KernelResult<Topology> {
         let options = catallax_mesh::MeshOptions::default();
         let chord = options.chord_tolerance.to_f64_nearest();
         let sample = self.sample(&options)?;
@@ -1050,7 +1050,7 @@ fn estimate(value: f64) -> Measurement {
 }
 
 /// The accuracy of a body built within its tolerance.
-fn within(body: &NumericalBody) -> BodyAccuracy {
+fn within(body: &Admission) -> BodyAccuracy {
     BodyAccuracy::Approximate { tolerance_mm: decimal(&body.options().tolerance_mm) }
 }
 

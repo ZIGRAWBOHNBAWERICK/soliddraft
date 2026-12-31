@@ -18,15 +18,14 @@
 //! nothing to read it from again, and it decides the shape, so it is an input like a typed
 //! dimension and stays in the sketch that uses it (see [`crate::context`]).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use soliddraft_kernel_api::scan::ScanDeviation;
 use soliddraft_kernel_api::{
-    Amount, BodyId, BodyKind, FaceInfo, FaceRole, ImportFormat, Kernel, MassEstimate, RepairRecord, SurfaceKind,
-    Topology,
+    Amount, BodyId, BodyKind, FaceInfo, FaceRole, Kernel, MassEstimate, RepairRecord, SurfaceKind, Topology,
 };
 
 use crate::feature::{Feature, FeatureId, FeatureKind, ImportStepFeature, InheritedName};

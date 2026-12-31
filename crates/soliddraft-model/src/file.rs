@@ -356,7 +356,6 @@ pub struct Snapshot {
     settings: Settings,
     view: PartView,
     backend: BackendInfo,
-    stated_revision: Option<(ContentHash, ContentHash)>,
     called: Option<crate::StatedName>,
 }
 
@@ -366,7 +365,6 @@ impl Snapshot {
     pub fn encode(&self) -> Result<(Manifest, Vec<u8>), FileError> {
         let truth = named_value(&self.recipe)?;
         let mut m = part_manifest(self.id, &self.backend, &truth, self.readings.is_some(), &self.settings, &self.view);
-        m.semantic_hash = as_stated(m.semantic_hash, &self.stated_revision);
         m.called.clone_from(&self.called);
         let mut entries = vec![Entry::new(PART, part_text(&self.recipe).into_bytes())];
         entries.extend(readings_entry(self.readings.as_ref())?);
@@ -386,7 +384,6 @@ impl Document {
             settings: self.settings.clone(),
             view: self.view.clone(),
             backend: self.kernel.backend(),
-            stated_revision: self.stated_revision.clone(),
             called: self.called_in(None),
         }
     }
@@ -495,7 +492,7 @@ impl Document {
     /// Equal while nothing about the part changed, and again once a change is undone; a drawing or
     /// assembly pins it.
     pub fn semantic_hash(&self) -> ContentHash {
-        as_stated(revision_hash(self.hashed_truth()), &self.stated_revision)
+        revision_hash(self.hashed_truth())
     }
 
     /// The hash of what decides the part's shape: the truth without the part's and
@@ -515,7 +512,6 @@ impl Document {
     fn manifest_for(&self, extras: &Extras<'_>) -> Manifest {
         let readings = self.readings_value().is_some();
         let mut m = part_manifest(self.id, &self.kernel.backend(), &self.truth(), readings, &self.settings, &self.view);
-        m.semantic_hash = as_stated(m.semantic_hash, &self.stated_revision);
         m.called = self.called_in(extras.saved_as);
         if self.saves_display_data(extras) {
             m.sections.push(Section::optional(display::FOLDER));
@@ -716,7 +712,7 @@ impl Document {
             let text = package
                 .read_text(LEGACY_PART_TRUTH)?
                 .ok_or_else(|| FileError::Archive("no manifest.json or recipe.json".into()))?;
-            return Self::read_truth(&text, kernel, 1, None, None);
+            return Self::read_truth(&text, kernel, 1, None);
         };
         m.check(DocKind::Part, NEWEST_FORMAT, &[PART, READINGS])?;
         let text = package.read_text(PART)?.ok_or_else(|| FileError::Archive("no part.json".into()))?;
@@ -727,12 +723,6 @@ impl Document {
         }
         doc.id = m.id;
         doc.called.clone_from(&m.called);
-        if reads_files(&doc.features) {
-            // The records of earlier parts counted in their revision. The part has not
-            // changed, so what pins that revision still finds it.
-            let now = revision_hash(doc.hashed_truth());
-            doc.stated_revision = (now != m.semantic_hash).then_some((now, m.semantic_hash));
-        }
         if let Ok(Some(text)) = package.read_text(settings::ENTRY) {
             doc.settings = Settings::from_json(&text).unwrap_or_default();
         }
@@ -757,7 +747,7 @@ impl Document {
 
     /// Decodes authored truth without starting a kernel operation.
     pub(crate) fn from_part_json_unbuilt(text: &str, kernel: Arc<dyn Kernel>) -> Result<Document, FileError> {
-        Self::read_truth(text, kernel, NEWEST_FORMAT, None, None)
+        Self::read_truth(text, kernel, NEWEST_FORMAT, None)
     }
 
     /// Reads truth text whose format's major version is at most `newest`.
@@ -1011,15 +1001,6 @@ impl OpenCheck {
         }
         let differs = self.whole.as_ref().is_some_and(|whole| *whole != shown);
         differs.then(|| "the file opens with a different body".into())
-    }
-}
-
-/// The revision `now`, as the file the part was opened from calls it: `stated_revision` holds
-/// the revision this version gave the part on opening and the one its file states.
-fn as_stated(now: ContentHash, stated_revision: &Option<(ContentHash, ContentHash)>) -> ContentHash {
-    match stated_revision {
-        Some((opened, stated)) if *opened == now => stated.clone(),
-        _ => now,
     }
 }
 

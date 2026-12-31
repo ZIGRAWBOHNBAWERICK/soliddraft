@@ -193,7 +193,6 @@ impl Document {
             materials: self.materials.clone(),
             pmi: self.pmi.clone(),
             opposite_of: self.opposite_of.clone(),
-            stated_revision: self.stated_revision.clone(),
             called: self.called.clone(),
             readings: self.readings.clone(),
             settings: self.settings.clone(),

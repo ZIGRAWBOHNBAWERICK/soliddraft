@@ -163,9 +163,6 @@ pub struct Document {
     pub(crate) pmi: crate::pmi::PartPmi,
     /// The part this one is the opposite hand of, if it was made as one.
     pub(crate) opposite_of: Option<crate::OppositeHand>,
-    /// The revision this version gave the part on opening and the one its file states,
-    /// when an earlier version counted something else in it.
-    pub(crate) stated_revision: Option<(soliddraft_document::ContentHash, soliddraft_document::ContentHash)>,
     /// What the file the part came from says it was saved as, so that whoever writes that
     /// file again says it too: see [`soliddraft_document::StatedName`]. Outside the truth.
     pub(crate) called: Option<soliddraft_document::StatedName>,
@@ -234,7 +231,6 @@ impl Document {
             materials: PartMaterials::default(),
             pmi: crate::pmi::PartPmi::default(),
             opposite_of: None,
-            stated_revision: None,
             called: None,
             readings: Default::default(),
             settings: Settings::default(),

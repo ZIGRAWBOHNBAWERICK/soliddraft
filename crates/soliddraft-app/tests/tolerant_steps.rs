@@ -1294,22 +1294,14 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
             .map(String::as_str)
             .unwrap_or_else(|| panic!("{label}: {name}"))
     }
-    for name in [
-        "extrude up to next",
-        "loft from a face",
-        "bend",
-        "twist",
-        "thicken",
-        "wrap",
-        "fill face",
-        "imprint body",
-        "imprint path",
-    ] {
+    for name in
+        ["extrude up to next", "loft from a face", "thicken", "wrap", "fill face", "imprint body", "imprint path"]
+    {
         let said = refusal(&refusals, "opened", name);
         assert!(said.contains("known only within a tolerance"), "opened, {name}: wrong cause: {said}");
         assert!(!said.contains("add it before"), "opened, {name}: impossible next step: {said}");
     }
-    for name in ["extrude up to next", "bend", "twist"] {
+    for name in ["extrude up to next"] {
         assert_eq!(
             refusal(&refusals, "opened", name),
             "This operation needs a shape known exactly, and this one is known only within a tolerance, so use another shape.",
@@ -1357,5 +1349,10 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
         "direct face offset",
     ] {
         assert_eq!(results.get(&("opened", name)), Some(&true), "opened: {name}");
+    }
+    for label in ["opened", "fitted round"] {
+        for name in ["bend", "twist"] {
+            assert_eq!(results.get(&(label, name)), Some(&true), "{label}: {name}");
+        }
     }
 }

@@ -4260,12 +4260,16 @@ mod tests {
             assert!(!refused(code, "why"), "{code}");
         }
         // Two ways were tried, and one of them says the radius does not fit.
-        let both = "exact path refused fillet.radius-too-large: a face; numerical continuation refused \
-                    fillet.numerical-chain: no chain";
-        assert!(refused("fillet.numerical-chain", both));
-        let both = "exact path refused fillet.unsupported-topology: a ring; numerical continuation refused \
-                    fillet.numerical-chain: no chain";
-        assert!(!refused("fillet.numerical-chain", both));
+        let both = |exact: &'static str| {
+            let refusal = catallax_numbers::Refusal::new(
+                "fillet.numerical-chain",
+                format!("exact path refused {exact}: a face; numerical continuation refused fillet.numerical-chain: no chain"),
+            )
+            .with_cause(catallax_numbers::Refusal::new(exact, "a face"));
+            judges(&Error::Build(catallax_features::BuildError::Geometry { step: StepId::new("a").unwrap(), refusal }))
+        };
+        assert!(both("fillet.radius-too-large"));
+        assert!(!both("fillet.unsupported-topology"));
         assert!(!judges(&Error::ResourceLimit));
     }
 

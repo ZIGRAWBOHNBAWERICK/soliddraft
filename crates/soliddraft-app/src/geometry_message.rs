@@ -304,7 +304,15 @@ fn translate(message: &str) -> String {
     // reason is the one that holds: the exact one may only lack a construction.
     if let Some((exact, general)) = message.split_once(NUMERICAL_REFUSED) {
         let general = general.trim_start_matches([':', ' ']);
-        let fillet = |why: &str| known(&format!("fillet failed: {why}")).unwrap_or_else(|| GENERIC_FILLET.into());
+        let fillet = |why: &str| {
+            known(&format!("fillet failed: {why}"))
+                .or_else(|| {
+                    let code =
+                        message.contains("fillet.setback-too-short") || message.contains("fillet.setback-too-long");
+                    code.then(|| known(message)).flatten()
+                })
+                .unwrap_or_else(|| GENERIC_FILLET.into())
+        };
         // Unless the general one could not take the body in at all: then it said nothing
         // of the fillet, and the exact construction's reason is the one there is.
         if general.starts_with("features.numerical-embedding") {

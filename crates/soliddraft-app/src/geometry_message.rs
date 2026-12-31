@@ -304,6 +304,7 @@ fn translate(message: &str) -> String {
     // When the exact construction and the general one both refused, the general one's
     // reason is the one that holds: the exact one may only lack a construction.
     if let Some((exact, general)) = message.split_once(NUMERICAL_REFUSED) {
+        let general = general.trim_start_matches([':', ' ']);
         let fillet = |why: &str| known(&format!("fillet failed: {why}")).unwrap_or_else(|| GENERIC_FILLET.into());
         // Unless the general one could not take the body in at all: then it said nothing
         // of the fillet, and the exact construction's reason is the one there is.
@@ -383,7 +384,7 @@ const GENERIC_FILLET: &str =
     "This fillet cannot be made on the selected edges, so reduce the radius or select different edges.";
 
 /// What a refusal says before the general fillet construction's own reason.
-const NUMERICAL_REFUSED: &str = "numerical continuation refused ";
+const NUMERICAL_REFUSED: &str = "numerical continuation refused";
 
 /// The radius to offer when a fillet is refused: one that was built on the same edges.
 pub(crate) fn suggested_fillet_radius(message: &str, requested: f64) -> Option<f64> {

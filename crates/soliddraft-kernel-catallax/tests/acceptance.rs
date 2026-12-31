@@ -236,8 +236,11 @@ fn exact_views_and_sections_refuse_profile_only_bodies() {
             (silhouette, "silhouette_curves"),
             (cut, "section_curves"),
         ] {
-            assert!(matches!(failure, KernelError::QueryFailed { query, message, .. }
-                if query == operation && message.starts_with("app.view-solid:")));
+            assert!(
+                matches!(failure, KernelError::QueryFailed { query, message, .. }
+                    if query == operation && message.starts_with("app.view-solid:")),
+                "{operation}: {failure:?}"
+            );
         }
     }
 }

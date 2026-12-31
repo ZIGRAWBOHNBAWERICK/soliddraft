@@ -4115,6 +4115,12 @@ impl Kernel for CatallaxKernel {
                 Ok(section)
             } else {
                 drawing_queries::check_exact_tolerance(&spec.view)?;
+                if self.body_kind(body)? != BodyKind::Solid {
+                    return Err(crate::query_error(
+                        "section_view",
+                        catallax_numbers::Refusal::new("app.view-solid", "the body has no drawing solid"),
+                    ));
+                }
                 if self.approximate(body)?.is_some() {
                     let tolerance = 2e-4 * self.topology(body)?.bbox.diagonal().max(1.0);
                     let view = drawing::ViewSpec { tolerance, ..spec.view };

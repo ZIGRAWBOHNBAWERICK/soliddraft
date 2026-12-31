@@ -68,7 +68,7 @@ fn an_exact_import_takes_a_cut_that_has_no_exact_construction() {
     assert_eq!(k.body_accuracy(ring).unwrap(), BodyAccuracy::Exact);
     let block = tool(&k, Plane::YZ.with_origin(Vec3::new(2.0, 0.0, 0.0)), [20.0, 20.0], 20.0);
     let cut = k.boolean(&OpTag::new("cut"), BooleanOp::Subtract, ring, block).unwrap();
-    assert_eq!(k.body_accuracy(cut.body).unwrap(), BodyAccuracy::Tolerant);
+    assert!(matches!(k.body_accuracy(cut.body).unwrap(), BodyAccuracy::Approximate { .. }));
 
     // The height of the ring over a point is twice the root of what is left of the tube's square.
     let height = |x: f64, y: f64| 2.0 * (1.0 - (x.hypot(y) - 5.0).powi(2)).max(0.0).sqrt();

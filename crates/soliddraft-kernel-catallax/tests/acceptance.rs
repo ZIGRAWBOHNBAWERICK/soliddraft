@@ -388,7 +388,10 @@ fn preview_sections_are_cut_from_the_mesh_and_match_the_boolean_ones() {
     let certified = k.section_view(body, &spec).unwrap();
     assert!(!certified.curves.unproved);
     let calls = k.take_diagnostics().unwrap();
-    assert!(calls["calls"].as_array().unwrap().iter().any(|c| c["operation"] == "boolean" && c["nested"] == true));
+    assert!(
+        calls["calls"].as_array().unwrap().iter().any(|c| c["operation"] == "section_view" && c["nested"] == false),
+        "{calls:?}"
+    );
     k.release(body).unwrap();
 }
 

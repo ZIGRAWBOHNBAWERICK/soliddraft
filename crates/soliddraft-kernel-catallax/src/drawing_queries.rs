@@ -38,6 +38,9 @@ pub(super) fn owned_model_body(
     dec: &mut Decider,
 ) -> KernelResult<OwnedModelBody> {
     if let Some(approximate) = k.approximate(body)? {
+        if approximate.kind() != BodyKind::Solid {
+            return Err(crate::query_error(query, Refusal::new("app.view-solid", "the body has no Model body")));
+        }
         return approximate.model_body(query, dec);
     }
     let solid = {
@@ -73,6 +76,9 @@ pub(super) fn with_body_models<T>(
 ) -> KernelResult<T> {
     let mut dec = Decider::default();
     if let Some(approximate) = k.approximate(body)? {
+        if approximate.kind() != BodyKind::Solid {
+            return Err(crate::query_error(query, Refusal::new("app.view-solid", "the body has no drawing solid")));
+        }
         return approximate.with_models(query, &mut dec, f);
     }
     let solid = {
@@ -107,6 +113,9 @@ pub(super) fn with_body_model<T>(
 ) -> KernelResult<T> {
     let mut dec = Decider::default();
     if let Some(approximate) = k.approximate(body)? {
+        if approximate.kind() != BodyKind::Solid {
+            return Err(crate::query_error(query, Refusal::new("app.view-solid", "the body has no drawing solid")));
+        }
         return approximate.with_model(query, &mut dec, f);
     }
     let solid = {

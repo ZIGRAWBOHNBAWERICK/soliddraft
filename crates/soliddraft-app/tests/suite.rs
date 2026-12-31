@@ -40,6 +40,8 @@ mod body_dimensions;
 mod cancel_refused;
 #[path = "canonical_parts.rs"]
 mod canonical_parts;
+#[path = "capture_screens.rs"]
+mod capture_screens;
 #[path = "catallax_exit.rs"]
 mod catallax_exit;
 #[path = "chrome_contrast.rs"]

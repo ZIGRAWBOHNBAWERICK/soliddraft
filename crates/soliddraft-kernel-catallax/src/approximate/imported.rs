@@ -941,22 +941,17 @@ fn renamed_statement(statement: &str, quoted: &str) -> String {
     let (inside, after) = rest.split_at(close);
     let mut args = split_args(inside);
     let changed = if kind == "PRODUCT(" {
-        if args.len() >= 3 && args[2].trim() == "'tolerant body-local geometry'" {
+        if args.len() >= 2 {
             args[0] = quoted.to_owned();
             args[1] = quoted.to_owned();
-            args[2] = "''".to_owned();
-            true
-        } else if args.len() >= 2 && (matches!(args[0].trim(), "'part'" | "'catallax'") || entity_name(&args[0])) {
-            args[0] = quoted.to_owned();
-            args[1] = quoted.to_owned();
+            if args.len() >= 3 && args[2].trim() == "'tolerant body-local geometry'" {
+                args[2] = "''".to_owned();
+            }
             true
         } else {
             false
         }
-    } else if args.first().is_some_and(|first| {
-        let first = first.trim();
-        matches!(first, "''" | "'part'" | "'catallax'") || entity_name(first)
-    }) {
+    } else if args.first().is_some() {
         args[0] = quoted.to_owned();
         true
     } else {
@@ -1008,13 +1003,6 @@ fn split_args(text: &str) -> Vec<String> {
     }
     args.push(text[start..].to_owned());
     args
-}
-
-fn entity_name(arg: &str) -> bool {
-    arg.trim()
-        .strip_prefix("'#")
-        .and_then(|rest| rest.strip_suffix('\''))
-        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Counts the faces, edges and vertices written in STEP text.

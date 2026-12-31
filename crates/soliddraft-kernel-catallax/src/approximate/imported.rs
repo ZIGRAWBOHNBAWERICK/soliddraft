@@ -53,6 +53,7 @@ impl Approximate {
         let left_out = left_out.collect();
         Ok(Self {
             geometry: Geometry::Opened(Opened { file: opened, bodies: vec![index], written: None, left_out }),
+            recipe_built: false,
             stated: Some(BodyAccuracy::Tolerant),
             faces,
             edges,
@@ -124,6 +125,7 @@ impl Approximate {
                 written: Some(Arc::new(published.bytes)),
                 left_out: Vec::new(),
             }),
+            recipe_built: true,
             stated: Some(BodyAccuracy::Approximate { tolerance_mm: super::decimal(body.tolerance_mm()) }),
             faces,
             edges,
@@ -221,9 +223,60 @@ fn sample_of(
             let preview = catallax_mesh::preview_body(&filled.model, filled.body, options, dec)?;
             Ok(preview.named(&filled))
         }
-        Some(BodyView::Numerical(body)) => catallax_mesh::preview_numerical_body(body, options, dec),
+        Some(BodyView::Numerical(body)) => sample_numerical(body, options, dec),
         _ => Err(Refusal::new(INCOMPLETE, "the selected source body has no admitted display geometry")),
     }
+}
+
+/// The display of a numerical body through the one model drawing, by its definition keys.
+pub(super) fn sample_numerical(
+    body: &NumericalBody,
+    options: &PreviewOptions,
+    dec: &mut Decider,
+) -> Result<Sample, Refusal> {
+    let (model, id) = body.solid();
+    let face_keys: BTreeMap<_, _> =
+        model.faces_of_body(id).into_iter().zip(body.definition().faces.iter().map(|face| face.key.clone())).collect();
+    let edge_keys: BTreeMap<_, _> =
+        model.edges_of_body(id).into_iter().zip(body.definition().edges.iter().map(|edge| edge.key.clone())).collect();
+    let preview = catallax_mesh::preview_body(model, id, options, dec)?;
+    Ok(catallax_mesh::PreviewMesh {
+        positions: preview.positions,
+        triangles: preview
+            .triangles
+            .into_iter()
+            .map(|triangle| catallax_mesh::Triangle {
+                vertices: triangle.vertices,
+                face: face_keys[&triangle.face].clone(),
+            })
+            .collect(),
+        faces: preview
+            .faces
+            .into_iter()
+            .map(|face| catallax_mesh::PreviewFace { face: face_keys[&face.face].clone(), triangles: face.triangles })
+            .collect(),
+        edges: preview
+            .edges
+            .into_iter()
+            .map(|edge| catallax_mesh::PreviewEdge {
+                edge: edge_keys.get(&edge.edge).cloned().unwrap_or_else(|| entity_key(edge.edge.index())),
+                vertices: edge.vertices,
+            })
+            .collect(),
+        omitted: preview
+            .omitted
+            .into_iter()
+            .map(|omission| match omission {
+                catallax_mesh::PreviewOmission::Face { face, reason } => {
+                    catallax_mesh::PreviewOmission::Face { face: face_keys[&face].clone(), reason }
+                }
+                catallax_mesh::PreviewOmission::Edge { edge, reason } => catallax_mesh::PreviewOmission::Edge {
+                    edge: edge_keys.get(&edge).cloned().unwrap_or_else(|| entity_key(edge.index())),
+                    reason,
+                },
+            })
+            .collect(),
+    })
 }
 
 /// The file's number for the surface under the face it numbers `face`.
@@ -261,7 +314,15 @@ pub(super) fn surfaces_of<'a>(
                 }
             }
         }
-        Some(BodyView::Numerical(body)) => return written_surfaces(body, dec),
+        Some(BodyView::Numerical(body)) => {
+            let (model, id) = body.solid();
+            let keys: BTreeMap<_, _> = model
+                .faces_of_body(id)
+                .into_iter()
+                .zip(body.definition().faces.iter().map(|face| face.key.clone()))
+                .collect();
+            return model_surfaces(model, id, |face| keys[&face].clone(), dec);
+        }
         Some(BodyView::Certified { model, body }) => {
             let keys = face_keys(model, body);
             return model_surfaces(model, body, |face| keys[&face].clone(), dec);
@@ -272,26 +333,6 @@ pub(super) fn surfaces_of<'a>(
 }
 
 /// Every face's surface as its STEP file holds it, which is where it can be sampled.
-pub(super) fn written_surfaces(body: &NumericalBody, dec: &mut Decider) -> Result<mesh::Surfaces<'static>, Refusal> {
-    let mut surfaces = mesh::Surfaces::new();
-    let written = write_fitted(body, None, dec)?;
-    let source = ParsedStep::read(&written.bytes, dec)
-        .map_err(|_| Refusal::new("approximate.surfaces", "the written body could not be read back"))?;
-    let keys: BTreeMap<String, &str> =
-        body.definition().faces.iter().map(|face| (step_string(&face.key), face.key.as_str())).collect();
-    let millimetre = Rational::from_ratio(1, 1).expect("one");
-    for (entity, label) in entity_labels(&written.bytes, &["ADVANCED_FACE"]) {
-        let Some(key) = keys.get(&label) else { continue };
-        let Some(entity) = entity.strip_prefix('#').and_then(|name| name.parse().ok()) else { continue };
-        if let Ok(Source::Face { surface: Some(surface), .. }) = source.topology(entity, dec) {
-            let surface =
-                NativeSurface::from_source(&source, surface, &millimetre, AngleUnit::Radians, dec).map_err(error)?;
-            surfaces.insert((*key).to_owned(), mesh::Surface::Read(Box::new(surface)));
-        }
-    }
-    Ok(surfaces)
-}
-
 /// Every face's surface of a checked model, as its STEP file holds it, by `key`. The writer
 /// keeps the body's face order, and gives each further piece of a face a copy of its surface. So
 /// the faces that follow each other on one surface are a group in the model and in the file.

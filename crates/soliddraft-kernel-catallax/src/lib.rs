@@ -50,7 +50,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
-use catallax_app::{Error, EvaluatedApplicationOutcome, NumericalApplicationBody};
+use catallax_app::{Error, EvaluatedApplicationOutcome};
 
 mod evaluated;
 mod handover;
@@ -826,29 +826,6 @@ impl CatallaxKernel {
         }
         let app = match app {
             Outcome::Exact(app) => app,
-            Outcome::Approximate(outcome) => {
-                let parent_ids = parents.iter().map(|p| &p.ids).collect::<Vec<_>>();
-                if outcome.body().definition().faces.is_empty() {
-                    return Err(KernelError::Unsupported(NOTHING_LEFT.into()));
-                }
-                let before = approximate_parent.as_deref();
-                let approximate =
-                    approximate::Approximate::new(outcome, &parent_ids, before, &tags, selected_edges, &mut state.next);
-                let record = approximate.record(seq, tag, op, &parent_ids, before);
-                history.insert(seq, record.clone());
-                let body = BodyId::from_raw(state.id());
-                state.bodies.insert(
-                    body,
-                    Stored {
-                        steps,
-                        result,
-                        history: history.into_values().collect(),
-                        solid: None,
-                        approximate: Some(Arc::new(approximate)),
-                    },
-                );
-                return Ok(OpResult { body, record });
-            }
             Outcome::Model(model) => {
                 let parent_ids = parents.iter().map(|p| &p.ids).collect::<Vec<_>>();
                 let before = approximate_parent.as_deref();
@@ -1191,7 +1168,7 @@ impl CatallaxKernel {
             list.push((key, bytes, None));
         }
         if matches!(&built, Ok((Outcome::Exact(app), _, _, _, _)) if matches!(app.checkpoint, Exact::Checkpoint(_)))
-            || matches!(&built, Ok((Outcome::Approximate(_) | Outcome::Tolerant(_), _, _, _, _)))
+            || matches!(&built, Ok((Outcome::Model(_) | Outcome::Tolerant(_), _, _, _, _)))
         {
             state.fresh += 1;
         }
@@ -1759,7 +1736,6 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
 /// What a build made: exact geometry, or geometry built within a stated tolerance.
 enum Outcome {
     Exact(AppBody),
-    Approximate(Arc<NumericalApplicationBody>),
     /// What a step made on a body as it stood, within a stated tolerance.
     Tolerant(Arc<catallax_features::TolerantEvaluation>),
     /// A fitted body held as one body of the model.
@@ -1770,7 +1746,6 @@ impl From<EvaluatedApplicationOutcome> for Outcome {
     fn from(outcome: EvaluatedApplicationOutcome) -> Self {
         match outcome {
             EvaluatedApplicationOutcome::Exact(app) => Outcome::Exact(app.into()),
-            EvaluatedApplicationOutcome::Numerical(body) => Outcome::Approximate(body),
             EvaluatedApplicationOutcome::Tolerant(body) => Outcome::Tolerant(body),
             EvaluatedApplicationOutcome::Model(body) => Outcome::Model(body),
         }
@@ -3095,7 +3070,6 @@ impl Kernel for CatallaxKernel {
             drop(state);
             let empty = match &evaluated.app {
                 Outcome::Exact(app) => is_empty(app),
-                Outcome::Approximate(outcome) => outcome.body().definition().faces.is_empty(),
                 Outcome::Model(model) => model.counts().faces == 0,
                 Outcome::Tolerant(_) => false,
             };

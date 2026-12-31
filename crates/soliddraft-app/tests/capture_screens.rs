@@ -30,7 +30,6 @@ fn capture_report_long_name_small_window() {
         doc.selection = Some(Selection::Body);
         let mut app = ribbon::app_at(doc, vec2(960.0, 600.0), 1.0);
         theme::set_mode(&app.ctx, mode);
-        app.state_mut().state.options_details = true;
         app.state_mut().state.import_report = true;
         app.run_steps(20);
         ribbon::render_steps::settle_display(&mut app);

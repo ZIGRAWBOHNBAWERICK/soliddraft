@@ -45,7 +45,7 @@ fn native_face(solid: &Solid, body: BodyId, face: FaceId) -> KernelResult<catall
 
 /// A domain this adapter refuses before asking Catallax, with a stable code.
 fn refuse(code: &str, detail: String) -> KernelError {
-    KernelError::Unsupported(format!("{code}: {detail}"))
+    KernelError::refused(code, detail)
 }
 
 /// A proof with accuracy marks, or without a converged upper bound, is not a number.

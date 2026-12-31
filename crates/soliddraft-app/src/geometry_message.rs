@@ -26,17 +26,16 @@ pub fn for_user(message: &str) -> String {
 pub fn refusal(why: impl std::fmt::Display) -> String {
     let message = why.to_string();
     let message = message.as_str();
-    // The document writes this code in front of a sentence of its own.
-    if let Some(said) = message.strip_prefix("measure.unresolved-reference: ") {
-        return for_user(said);
-    }
-    match message.split_once(": ") {
-        Some((head, why)) if head.ends_with(" could not be measured") && for_user(why) != why => match for_user(why) {
+    if let Some((head, why)) = message.split_once(" could not be measured: ")
+        && for_user(why) != why
+    {
+        let head = format!("{head} could not be measured");
+        return match for_user(why) {
             words if words == UNAVAILABLE => format!("{head}, so pick other faces, edges or points."),
             words => format!("{head}. {words}"),
-        },
-        _ => for_user(message),
+        };
     }
+    for_user(message)
 }
 
 /// [`refusal`] for a drawing's: a view's name stays in front of the reason.

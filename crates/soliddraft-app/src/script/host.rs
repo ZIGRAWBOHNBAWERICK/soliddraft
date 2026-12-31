@@ -64,11 +64,7 @@ pub(super) struct Left {
 /// A refusal in words for people: no internal code in front, and plain geometry words.
 pub(super) fn plainly(error: &str) -> String {
     let error = error.strip_prefix("error: ").unwrap_or(error);
-    let rest = match error.split_once(": ") {
-        Some((code, rest)) if code.contains(['.', '-']) && !code.contains([' ', '`']) => rest,
-        _ => error,
-    };
-    let text = crate::geometry_message::for_user(rest);
+    let text = crate::geometry_message::for_user(error);
     let mut letters = text.chars();
     let mut text = letters.next().map(|c| c.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default();
     if !text.ends_with(['.', '!', '?']) {

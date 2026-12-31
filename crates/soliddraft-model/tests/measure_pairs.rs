@@ -304,7 +304,7 @@ fn pair_definitions_follow_both_refs_and_quantity() {
     root(&diag, 1125.0);
     assert_eq!(diag["tracked"]["check"]["state"], "unknown");
     let reason = diag["tracked"]["reason"].as_str().unwrap();
-    assert!(reason.contains("measure.unresolved-reference") && reason.contains(&*e0.label), "{reason}");
+    assert!(reason.contains(&*e0.label), "{reason}");
     let cap = row(&d, "cap_gap");
     about(&cap, 15.0);
     current(&d, &cap, "fail");

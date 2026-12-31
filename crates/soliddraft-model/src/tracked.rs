@@ -73,7 +73,7 @@ impl Endpoint {
             Self::Face { reference } => doc.resolve_face(reference, body).map(PairEndpoint::Face),
             Self::EdgeMidpoint { reference } => doc.resolve_edge(reference, body).map(PairEndpoint::EdgeMidpoint),
         }
-        .map_err(|e| format!("measure.unresolved-reference: {}: {}", self.label(), e.message))
+        .map_err(|e| format!("{}: {}", self.label(), e.message))
     }
 }
 

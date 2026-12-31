@@ -16,7 +16,7 @@ use soliddraft_kernel_api::drawing::section::{CutRegion, SectionSpec, SectionVie
 use soliddraft_kernel_api::drawing::{Curve3, CurveSource, ViewCurve, ViewCurves, ViewSpec, mesh_hlr};
 use soliddraft_kernel_api::*;
 
-use crate::approximate::ModelBody;
+use crate::approximate::{ModelBody, OwnedModelBody};
 use crate::{CatallaxKernel, Solid};
 
 /// An exact body as the same Model view every drawing query takes.
@@ -28,6 +28,40 @@ pub(super) fn solid_view(solid: &Solid) -> ModelBody<'_> {
         faces: Cow::Borrowed(&solid.ids.faces),
         edges: Cow::Borrowed(&solid.ids.edges),
     }
+}
+
+/// Any body kept apart from the kernel, as an assembly view or relation holds it.
+pub(super) fn owned_model_body(
+    k: &CatallaxKernel,
+    body: BodyId,
+    query: &str,
+    dec: &mut Decider,
+) -> KernelResult<OwnedModelBody> {
+    if let Some(approximate) = k.approximate(body)? {
+        return approximate.model_body(query, dec);
+    }
+    let solid = {
+        let state = k.state()?;
+        if state.fields.contains_key(&body) {
+            return Err(crate::query_error(query, Refusal::new("app.view-solid", "the body has no Model body")));
+        }
+        let solid =
+            state.get(body)?.solid.clone().ok_or_else(|| {
+                crate::query_error(query, Refusal::new("app.view-solid", "the body has no Model body"))
+            })?;
+        if solid.app.is_surface() {
+            return Err(crate::query_error(query, Refusal::new("app.view-solid", "the body has no Model body")));
+        }
+        solid
+    };
+    let built = solid.app.checkpoint.built();
+    Ok(OwnedModelBody {
+        model: built.model.clone(),
+        body: built.result,
+        faces: solid.ids.faces.clone(),
+        edges: solid.ids.edges.clone(),
+        approximate: false,
+    })
 }
 
 /// Runs `f` on any body as the one Model holds it. Exact bodies and unproved bodies

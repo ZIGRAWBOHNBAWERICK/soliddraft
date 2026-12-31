@@ -323,34 +323,14 @@ pub(super) fn build_fitted(
     recipe: &catallax_recipe::Recipe,
     dec: &mut catallax_numbers::Decider,
 ) -> Result<catallax_app::EvaluatedApplicationOutcome, catallax_app::Error> {
-    use catallax_app::{Error, EvaluatedApplicationOutcome, NumericalApplicationBody, NumericalOptions};
+    use catallax_app::{Error, EvaluatedApplicationOutcome, NumericalOptions};
     use std::sync::Arc;
     let candidate = catallax_features::general_sweep::prepare_recipe(recipe, NumericalOptions::default(), dec)
         .map_err(Error::Build)?;
-    let (checked, ()) = candidate
-        .admit(
-            |model, id, options, dec| {
-                let (definition, trims) = catallax_features::numerical_embedding::definition_from_exact_model(
-                    &model,
-                    id,
-                    recipe.name.clone(),
-                    &options.tolerance_mm,
-                    dec,
-                )?;
-                let body =
-                    catallax_topology::numerical::build_with_native_trims(definition, trims, options.clone(), dec)?;
-                Ok((body, ()))
-            },
-            dec,
-        )
-        .map_err(|refusal| {
-            Error::Build(catallax_features::BuildError::Geometry { step: recipe.result.clone(), refusal })
-        })?;
-    Ok(EvaluatedApplicationOutcome::Numerical(Arc::new(NumericalApplicationBody::new(
-        checked.body,
-        Arc::new(checked.recipe),
-        checked.face_origins,
-    ))))
+    let (checked, _) = candidate.admit(dec).map_err(|refusal| {
+        Error::Build(catallax_features::BuildError::Geometry { step: recipe.result.clone(), refusal })
+    })?;
+    Ok(EvaluatedApplicationOutcome::Model(Arc::new(checked.body)))
 }
 
 /// What a person reads when a sweep does not build. `code` is Catallax's stable refusal.

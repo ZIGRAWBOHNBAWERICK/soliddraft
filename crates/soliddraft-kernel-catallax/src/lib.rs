@@ -56,7 +56,7 @@ mod evaluated;
 mod handover;
 #[cfg(feature = "numerical-stand-in")]
 mod stand_in;
-use catallax_mesh::{MeshOptions, PreviewMesh, PreviewOptions, preview_mesh_body};
+use catallax_mesh::{MeshOptions, PreviewMesh, PreviewOptions};
 use catallax_numbers::{Decider, Rational};
 use catallax_recipe::StepId;
 pub(crate) use evaluated::{AppBody, Exact};
@@ -504,7 +504,11 @@ impl Solid {
                 return self.app.display(options, &mut Decider::default()).map(|answer| answer.value).map_err(
                     |error| match error {
                         Error::Display(refusal) => query_error(query, refusal),
-                        other => KernelError::QueryFailed { query: query.into(), code: 0, message: other.to_string() },
+                        other => KernelError::QueryFailed {
+                            query: query.into(),
+                            code: 0,
+                            message: format!("{}: {}", other.code(), other),
+                        },
                     },
                 );
             }
@@ -553,7 +557,8 @@ impl Solid {
             let built = self.app.checkpoint.built();
             let mut decider = Decider::default();
             let span = catallax_numbers::OperationSpan::begin("brep", &query, query, &decider);
-            let result = preview_mesh_body(&built.model, built.result, &PreviewOptions::from(options), &mut decider);
+            let result =
+                catallax_mesh::preview_body(&built.model, built.result, &PreviewOptions::from(options), &mut decider);
             span.finish(&decider, result.as_ref().err(), None);
             Ok(result.ok())
         })
@@ -829,6 +834,32 @@ impl CatallaxKernel {
                 let before = approximate_parent.as_deref();
                 let approximate =
                     approximate::Approximate::new(outcome, &parent_ids, before, &tags, selected_edges, &mut state.next);
+                let record = approximate.record(seq, tag, op, &parent_ids, before);
+                history.insert(seq, record.clone());
+                let body = BodyId::from_raw(state.id());
+                state.bodies.insert(
+                    body,
+                    Stored {
+                        steps,
+                        result,
+                        history: history.into_values().collect(),
+                        solid: None,
+                        approximate: Some(Arc::new(approximate)),
+                    },
+                );
+                return Ok(OpResult { body, record });
+            }
+            Outcome::Model(model) => {
+                let parent_ids = parents.iter().map(|p| &p.ids).collect::<Vec<_>>();
+                let before = approximate_parent.as_deref();
+                let approximate = approximate::Approximate::fitted_model(
+                    &model,
+                    &parent_ids,
+                    before,
+                    &tags,
+                    selected_edges,
+                    &mut state.next,
+                )?;
                 let record = approximate.record(seq, tag, op, &parent_ids, before);
                 history.insert(seq, record.clone());
                 let body = BodyId::from_raw(state.id());
@@ -1741,6 +1772,8 @@ enum Outcome {
     Approximate(Arc<NumericalApplicationBody>),
     /// What a step made on a body as it stood, within a stated tolerance.
     Tolerant(Arc<catallax_features::TolerantEvaluation>),
+    /// A fitted body held as one body of the model.
+    Model(Arc<catallax_features::model_body::ModelBody>),
 }
 
 impl From<EvaluatedApplicationOutcome> for Outcome {
@@ -1749,6 +1782,7 @@ impl From<EvaluatedApplicationOutcome> for Outcome {
             EvaluatedApplicationOutcome::Exact(app) => Outcome::Exact(app.into()),
             EvaluatedApplicationOutcome::Numerical(body) => Outcome::Approximate(body),
             EvaluatedApplicationOutcome::Tolerant(body) => Outcome::Tolerant(body),
+            EvaluatedApplicationOutcome::Model(body) => Outcome::Model(body),
         }
     }
 }
@@ -2001,8 +2035,8 @@ fn judges(error: &Error) -> bool {
         return judged(error.code());
     };
     // A round that two ways of building refused names the reason of each.
-    let each = refusal.detail.split("refused ").skip(1).filter_map(|rest| rest.split_once(": "));
-    refusal.undecided().is_none() && each.map(|(code, _)| code).chain([refusal.code]).any(judged)
+    let each = refusal.causes().iter().map(|cause| cause.code);
+    refusal.undecided().is_none() && each.chain([refusal.code]).any(judged)
 }
 
 /// Why a wall or a hole has no room where it was asked for.
@@ -3073,6 +3107,7 @@ impl Kernel for CatallaxKernel {
             let empty = match &evaluated.app {
                 Outcome::Exact(app) => is_empty(app),
                 Outcome::Approximate(outcome) => outcome.body().definition().faces.is_empty(),
+                Outcome::Model(model) => model.counts().faces == 0,
                 Outcome::Tolerant(_) => false,
             };
             if empty {
@@ -4225,12 +4260,16 @@ mod tests {
             assert!(!refused(code, "why"), "{code}");
         }
         // Two ways were tried, and one of them says the radius does not fit.
-        let both = "exact path refused fillet.radius-too-large: a face; numerical continuation refused \
-                    fillet.numerical-chain: no chain";
-        assert!(refused("fillet.numerical-chain", both));
-        let both = "exact path refused fillet.unsupported-topology: a ring; numerical continuation refused \
-                    fillet.numerical-chain: no chain";
-        assert!(!refused("fillet.numerical-chain", both));
+        let both = |exact: &'static str| {
+            let refusal = catallax_numbers::Refusal::new(
+                "fillet.numerical-chain",
+                format!("exact path refused {exact}: a face; numerical continuation refused fillet.numerical-chain: no chain"),
+            )
+            .with_cause(catallax_numbers::Refusal::new(exact, "a face"));
+            judges(&Error::Build(catallax_features::BuildError::Geometry { step: StepId::new("a").unwrap(), refusal }))
+        };
+        assert!(both("fillet.radius-too-large"));
+        assert!(!both("fillet.unsupported-topology"));
         assert!(!judges(&Error::ResourceLimit));
     }
 

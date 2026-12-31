@@ -25,19 +25,19 @@ pub(super) fn recognise(
 
 /// The holes, hole patterns, bosses and slots `read` finds, by the interface's ids of the faces
 /// the body names its own way.
-pub(super) fn found<F>(
-    read: impl FnOnce(&mut Decider) -> Result<cx::Recognised<F>, Refusal>,
-    id: impl Fn(&F) -> Option<FaceId>,
+pub(super) fn found(
+    read: impl FnOnce(&mut Decider) -> Result<cx::Recognised, Refusal>,
+    id: impl Fn(&catallax_topology::FaceId) -> Option<FaceId>,
 ) -> KernelResult<Recognised> {
     let found = numerical("recognise", |dec| Ok(catallax_numbers::Answer::exact(read(dec)?)))
         .map_err(|refusal| crate::query_error("recognise", refusal))?
         .value;
-    let face = |own: &F| {
+    let face = |own: &catallax_topology::FaceId| {
         id(own)
             .ok_or_else(|| KernelError::Unavailable("a recognised feature is on a face the body does not list".into()))
     };
-    let faces = |own: &[F]| own.iter().map(face).collect::<KernelResult<Vec<FaceId>>>();
-    let hole = |hole: &cx::Hole<F>| {
+    let faces = |own: &[catallax_topology::FaceId]| own.iter().map(face).collect::<KernelResult<Vec<FaceId>>>();
+    let hole = |hole: &cx::Hole| {
         Ok(Hole {
             faces: faces(&hole.faces)?,
             diameter: hole.diameter,
@@ -48,7 +48,7 @@ pub(super) fn found<F>(
             bottoms: faces(&hole.bottoms)?,
         })
     };
-    let boss = |boss: &cx::Boss<F>| {
+    let boss = |boss: &cx::Boss| {
         Ok(Boss {
             faces: faces(&boss.faces)?,
             diameter: boss.diameter,
@@ -57,7 +57,7 @@ pub(super) fn found<F>(
             top: face(&boss.top)?,
         })
     };
-    let slot = |slot: &cx::Slot<F>| {
+    let slot = |slot: &cx::Slot| {
         Ok(Slot {
             flats: [face(&slot.flats[0])?, face(&slot.flats[1])?],
             ends: [faces(&slot.ends[0])?, faces(&slot.ends[1])?],

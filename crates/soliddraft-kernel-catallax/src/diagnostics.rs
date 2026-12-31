@@ -193,7 +193,7 @@ mod tests {
         let spend = || {
             OperationAllowance::reserve(APP_REQUEST_WORK + 1)
                 .map(|_| ())
-                .map_err(|e| KernelError::Unavailable(e.to_string()))
+                .map_err(|e| KernelError::Unavailable(format!("{}: {}", e.code, e.detail)))
         };
         diagnostics.observe("extrude", spend).unwrap();
         let refused = diagnostics.observe_export("export_step", spend).unwrap_err();
@@ -208,7 +208,11 @@ mod tests {
     fn a_request_over_the_work_target_is_marked_and_still_answered() {
         let diagnostics = Diagnostics::new(Some(APP_REQUEST_WORK));
         let spend = |units| {
-            move || OperationAllowance::reserve(units).map(|_| ()).map_err(|e| KernelError::Unavailable(e.to_string()))
+            move || {
+                OperationAllowance::reserve(units)
+                    .map(|_| ())
+                    .map_err(|e| KernelError::Unavailable(format!("{}: {}", e.code, e.detail)))
+            }
         };
         diagnostics.observe("fillet", spend(APP_WORK_TARGET)).unwrap();
         diagnostics.observe("fillet", spend(APP_WORK_TARGET + 1)).unwrap();
@@ -271,7 +275,11 @@ mod tests {
     #[test]
     fn an_explicit_mass_allowance_governs_the_observed_query() {
         let diagnostics = Diagnostics::new(Some(1));
-        let spend = || OperationAllowance::reserve(4).map(|_| ()).map_err(|e| KernelError::Unavailable(e.to_string()));
+        let spend = || {
+            OperationAllowance::reserve(4)
+                .map(|_| ())
+                .map_err(|e| KernelError::Unavailable(format!("{}: {}", e.code, e.detail)))
+        };
         let (answer, work) = with_request_allowance(10, || diagnostics.observe("mass_properties", spend));
         answer.unwrap();
         assert_eq!(work.used, 4);

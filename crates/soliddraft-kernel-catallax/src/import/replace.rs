@@ -4,8 +4,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 use catallax_import::tolerant::opened::OpenedStep;
-use catallax_import::tolerant::{TolerantBody, TolerantFace};
-use catallax_import::{Curve, Surface};
 
 use super::*;
 
@@ -17,24 +15,25 @@ struct Stated {
     definition: Option<String>,
 }
 
-fn definition(body: &TolerantBody, face: &TolerantFace) -> Option<String> {
-    let dec = Decider::default();
-    let surface = match &face.surface {
-        Surface::Retained(kept) => kept.plain_surface(&dec)?,
-        surface => (surface.clone(), false),
-    };
-    let mut text = format!("{surface:?} {}", face.same_sense);
-    let point = |vertex: usize| &body.vertices()[vertex].source.point;
-    for bound in &face.loops {
-        write!(text, "\n{} {} {:?}", bound.outer, bound.orientation, bound.vertex.map(point)).ok()?;
-        for usage in &bound.edges {
-            let edge = &body.edges()[usage.edge];
-            let curve = match &edge.curve {
-                Curve::Retained(kept) => kept.plain_curve(&dec)?,
-                curve => curve.clone(),
-            };
-            let ends = edge.vertices.map(point);
-            write!(text, "\n{curve:?} {} {} {ends:?}", edge.curve_same_sense, usage.forward).ok()?;
+fn definition(model: &catallax_topology::Model, face: catallax_topology::FaceId) -> Option<String> {
+    let f = model.face(face);
+    let surface = model.geom().surface(f.surface);
+    let point = |vertex: catallax_topology::VertexId| model.geom().point(model.vertex(vertex).point);
+    let mut text = format!("{surface:?} {:?}", f.sense);
+    for &bound in &f.loops {
+        match model.loop_(bound) {
+            catallax_topology::Loop::Vertex(vertex) => {
+                write!(text, "\nvertex {:?}", point(*vertex)).ok()?;
+            }
+            catallax_topology::Loop::Coedges(coedges) => {
+                for &usage in coedges {
+                    let coedge = model.coedge(usage);
+                    let edge = model.edge(coedge.edge);
+                    let curve = model.geom().curve(edge.curve);
+                    let ends = (edge.start.map(point), edge.end.map(point));
+                    write!(text, "\n{curve:?} {:?} {:?} {ends:?}", edge.sense, coedge.sense).ok()?;
+                }
+            }
         }
     }
     Some(catallax_import::sha256_hex(text.as_bytes()))
@@ -44,11 +43,14 @@ fn definition(body: &TolerantBody, face: &TolerantFace) -> Option<String> {
 fn stated(opened: &OpenedStep) -> KernelResult<Vec<Stated>> {
     let mut faces = Vec::new();
     for index in tolerant::required_shapes(opened)? {
-        let body = &opened.source().bodies()[index];
-        let Ok(body) = body.materialize(&mut Decider::default()) else { continue };
-        for face in body.shells().iter().flat_map(|shell| &shell.faces) {
-            let definition = definition(&body, face);
-            faces.push(Stated { solid: body.name().to_owned(), face: face.name.clone(), definition });
+        let solid = opened.source().bodies()[index].name().to_owned();
+        let Ok(filled) = opened.solid(index, &mut Decider::default()).map_err(crate::approximate::imported::error)
+        else {
+            continue;
+        };
+        for (name, face) in &filled.faces {
+            let definition = definition(&filled.model, *face);
+            faces.push(Stated { solid: solid.clone(), face: name.clone(), definition });
         }
     }
     Ok(faces)

@@ -1232,6 +1232,7 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
         },
     ];
     let mut results = std::collections::BTreeMap::new();
+    let mut refusals: std::collections::BTreeMap<(String, String), String> = std::collections::BTreeMap::new();
     for (label, mut part) in [("opened", Part::opened("offered-opened", BLOCK)), ("fitted round", Part::fitted())] {
         part.sound(label);
         let base_depth = part.doc.undo_depth();
@@ -1258,6 +1259,7 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
                         assert!(!lower.contains(kind), "{label}, {}: kind wording in refusal: {shown}", offer.name);
                     }
                     assert!(!shown.trim().is_empty(), "{label}, {}: empty refusal", offer.name);
+                    refusals.insert((label.to_string(), offer.name.to_string()), shown.clone());
                     assert_eq!(part.doc.undo_depth(), depth, "{label}, {}: refusal changed the part", offer.name);
                     let after = part.volume();
                     assert!(
@@ -1274,6 +1276,59 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
         part.doc.selection = None;
         assert!((part.volume() - base_volume).abs() <= 1e-6 * base_volume.abs().max(1.0), "{label}: not reset");
     }
+    fn refusal<'a>(
+        refusals: &'a std::collections::BTreeMap<(String, String), String>,
+        label: &str,
+        name: &str,
+    ) -> &'a str {
+        refusals
+            .get(&(label.to_string(), name.to_string()))
+            .map(String::as_str)
+            .unwrap_or_else(|| panic!("{label}: {name}"))
+    }
+    for name in [
+        "extrude up to next",
+        "loft from a face",
+        "bend",
+        "twist",
+        "thicken",
+        "draft",
+        "wrap",
+        "fill face",
+        "imprint body",
+        "imprint path",
+    ] {
+        assert!(
+            refusal(&refusals, "opened", name).contains("known only within a tolerance"),
+            "opened, {name}: wrong cause: {}",
+            refusal(&refusals, "opened", name)
+        );
+    }
+    for name in [
+        "extrude up to next",
+        "loft from a face",
+        "thicken",
+        "draft",
+        "wrap",
+        "fill face",
+        "imprint body",
+        "imprint path",
+    ] {
+        assert!(
+            refusal(&refusals, "fitted round", name).contains("known only within a tolerance"),
+            "fitted round, {name}: wrong cause: {}",
+            refusal(&refusals, "fitted round", name)
+        );
+    }
+    for name in ["lattice", "gyroid"] {
+        let said = refusal(&refusals, "opened", name);
+        assert!(
+            said.contains("lattice or gyroid") && said.contains("does not meet its curve exactly"),
+            "opened, {name}: wrong cause: {said}"
+        );
+    }
+    let extend = refusal(&refusals, "opened", "extend surface");
+    assert!(extend.contains("solid body has no surface to extend"), "opened, extend surface: wrong cause: {extend}");
     // What already worked on an opened part before this job still does.
     for name in [
         "sketch on a face",

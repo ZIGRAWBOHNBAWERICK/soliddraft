@@ -145,7 +145,7 @@ impl Report {
     pub fn summary(&self) -> String {
         match self {
             Report::Step(StepReport { tolerant: true, faces, edges, .. }) => {
-                format!("{faces} faces, {edges} edges; tolerant import; the file's distance from the part is unknown")
+                format!("{faces} faces, {edges} edges; the file's distance from the part is not known")
             }
             Report::Step(StepReport { approximate: Some(approximate), faces, edges, .. }) => format!(
                 "{faces} faces, {edges} edges; approximate part built within {} mm; lengths written to within {} mm; \

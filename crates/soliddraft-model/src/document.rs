@@ -550,7 +550,7 @@ impl Document {
                             {
                                 (
                                     AnswerKind::Approximate,
-                                    Some("Tolerant import, fitted within local tolerances".into()),
+                                    Some("Close, not exact; fitted within local tolerances".into()),
                                 )
                             }
                             Some(FeatureStatus::Ok)

@@ -881,7 +881,10 @@ impl AssemblyDocument {
     ) -> Result<PartMesh, (CheckCode, String)> {
         let def = self.store.get(self.table.definition(row));
         if def.kind == DocKind::Mesh {
-            return Err((CheckCode::MeshReference, format!("{label} is a mesh reference body; it has no exact solid")));
+            return Err((
+                CheckCode::MeshReference,
+                format!("{label} is a mesh reference body; it has no solid of its own"),
+            ));
         }
         let source = {
             let scope = Scope::new(&self.assembly, &self.table, &self.store);

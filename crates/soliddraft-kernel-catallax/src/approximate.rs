@@ -497,7 +497,7 @@ impl Approximate {
                 }
             })
             .map_err(|refusal| match refusal.code {
-                INCOMPLETE => KernelError::Unsupported("The display of this approximate body is incomplete.".into()),
+                INCOMPLETE => KernelError::Unsupported("The display of this shape is incomplete.".into()),
                 _ => crate::query_error("approximate_display", refusal),
             })
         })

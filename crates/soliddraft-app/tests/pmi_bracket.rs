@@ -123,26 +123,6 @@ fn export(state: &mut AppState, path: &std::path::Path) -> Value {
 }
 
 #[test]
-fn tmp_imported_bracket_package_timing() {
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/fixtures/pmi/p1-bracket-pmi.step");
-    let mut s = state("Imported bracket");
-    let preview = call(&mut s, "preview_import", json!({"path": fixture}));
-    call(&mut s, "import_step", json!({"path": fixture, "preview_token": preview["token"]}));
-    if let Some(body) = s.doc.model().body() {
-        eprintln!("accuracy: {:?}", s.doc.kernel().body_accuracy(body));
-        for (face, label) in s.doc.model().face_labels(body) {
-            let at = s.doc.named_face(face).map(|f| f.centroid);
-            eprintln!("face {:?} {:?} {:?}", face, label.map(|l| l.text), at);
-        }
-    }
-    let dir = std::env::temp_dir().join(format!("sd-pkg-timing-{}", std::process::id()));
-    let start = std::time::Instant::now();
-    let report = call(&mut s, "manufacturing_package", json!({"path": dir.join("out.step")}));
-    eprintln!("imported bracket package took {:?}: {report}", start.elapsed());
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[test]
 fn the_bracket_carries_its_manufacturing_information_through_step_and_a_bore_edit() {
     let kept = std::env::var_os("SOLIDDRAFT_PMI_PROOF_DIR").map(std::path::PathBuf::from);
     let scratch = std::env::temp_dir().join(format!("soliddraft-pmi-bracket-{}", std::process::id()));

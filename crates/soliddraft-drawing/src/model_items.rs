@@ -1307,7 +1307,8 @@ fn place(drawing: &mut Drawing, sheet: usize, index: &PartIndex, plans: Vec<Plan
             }
             (local.shifted(pos), leaders)
         };
-        let mut chosen: Option<(Point2, Box2, Vec<(Point2, Point2)>)> = None;
+        type Chosen = (Point2, Box2, Vec<(Point2, Point2)>);
+        let mut chosen: Option<Chosen> = None;
         'outer: for extra in 0..12 {
             let outset = LEADER_OUTSET + f64::from(extra) * 6.0;
             for side in sides {

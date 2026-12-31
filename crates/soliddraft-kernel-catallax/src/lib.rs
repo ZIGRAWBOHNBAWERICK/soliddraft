@@ -3736,8 +3736,10 @@ impl Kernel for CatallaxKernel {
                 return Err(KernelError::Unsupported("a field's moments need an explicit field mass request".into()));
             }
             if let Some(approximate) = self.approximate(body)? {
+                eprintln!("MASS approximate");
                 return approximate.mass_properties();
             }
+            eprintln!("MASS exact");
             let solid = self.solid(body)?;
             if let Some(mass) = solid.mass.get() {
                 return mass.clone();

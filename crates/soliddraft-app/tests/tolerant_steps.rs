@@ -883,7 +883,7 @@ fn top_cut_sketch(part: &mut Part) {
     let top = part.face(Vec3::Z);
     part.ok(
         "sketch",
-        json!({ "plane": top, "shapes": [{ "shape": "rectangle", "center": [-5, 0, 6], "width": 4, "height": 3 }] }),
+        json!({ "plane": top, "shapes": [{ "shape": "rectangle", "center": [-6.5, 0, 6], "width": 4, "height": 3 }] }),
     );
 }
 
@@ -1038,7 +1038,7 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
             name: "bend",
             prep: no_prep,
             offer: |part| {
-                part.call("bend", json!({ "point": [0, 0, 0], "axis": [0, 0, 1], "toward": [0, 1, 0], "radius": 20 }))
+                part.call("bend", json!({ "point": [0, 20, 0], "axis": [0, 0, 1], "toward": [0, -1, 0], "radius": 20 }))
             },
         },
         Offered {
@@ -1061,14 +1061,14 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
             prep: no_prep,
             offer: |part| {
                 let top = part.face(Vec3::Z);
-                part.call("slot", json!({ "plane": top, "start": [-5, 4], "end": [5, 4], "width": 2, "depth": 2 }))
+                part.call("slot", json!({ "plane": top, "start": [-5, 5], "end": [5, 5], "width": 2, "depth": 2 }))
             },
         },
         Offered {
             name: "fillet",
             prep: no_prep,
             offer: |part| {
-                let edge = part.edge(Vec3::new(0.0, 8.0, 6.0));
+                let edge = part.edge(Vec3::new(0.0, 8.0, 0.0));
                 part.call("fillet", json!({ "edges": [edge], "radius": 1 }))
             },
         },
@@ -1076,7 +1076,7 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
             name: "chamfer",
             prep: no_prep,
             offer: |part| {
-                let edge = part.edge(Vec3::new(0.0, 8.0, 6.0));
+                let edge = part.edge(Vec3::new(0.0, 8.0, 0.0));
                 part.call("chamfer", json!({ "edges": [edge], "distance": 1 }))
             },
         },
@@ -1171,7 +1171,11 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
         Offered {
             name: "imprint body",
             prep: second_body,
-            offer: |part| part.call("imprint", json!({ "tool_body": 1 })),
+            offer: |part| {
+                let tool =
+                    part.doc.model().live_bodies().into_iter().find(|(key, _)| *key != 0).map(|(key, _)| key).unwrap();
+                part.call("imprint", json!({ "tool_body": tool }))
+            },
         },
         Offered {
             name: "imprint path",

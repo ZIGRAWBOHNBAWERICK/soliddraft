@@ -20,8 +20,8 @@ pub enum Tier {
     Exact,
     /// It closed after stated repairs, each with its bound.
     Repaired,
-    /// Closed material with sampled local tolerances, not a certificate.
-    Tolerant,
+    /// Closed material known only within local tolerances.
+    Close,
     /// Open faces with no volume or mass.
     Surface,
     /// It did not open.
@@ -35,7 +35,7 @@ impl Tier {
         match self {
             Tier::Exact => "Solid",
             Tier::Repaired => "Solid, repaired",
-            Tier::Tolerant => "Tolerant solid",
+            Tier::Close => "Solid, not exact",
             Tier::Surface => "Surface body",
             Tier::Refused => "Refused",
             Tier::NotEvaluated => "Not evaluated",
@@ -227,7 +227,7 @@ fn opened_as(doc: &Document, id: FeatureId) -> (Tier, String) {
         .body_accuracy(body)
         .is_ok_and(|accuracy| accuracy == soliddraft_kernel_api::BodyAccuracy::Tolerant)
     {
-        return (Tier::Tolerant, crate::document::TOLERANT_WORDS.into());
+        return (Tier::Close, crate::document::CLOSE_WORDS.into());
     }
     let exact = (Tier::Exact, "Exact, as the file states it.".to_owned());
     let Some(record) = doc.model().import_record(model_id(id)) else { return exact };
@@ -326,6 +326,13 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
             ui.label("No file has been imported into this part.");
             return;
         }
+        let window_width = (ctx.content_rect().width() - 80.0).clamp(340.0, 840.0);
+        let file_width = (window_width * 0.23).clamp(96.0, 190.0);
+        let tier_width = 126.0;
+        let action_width = 116.0;
+        let why_width = (window_width - file_width - tier_width - action_width - 64.0).max(220.0);
+        ui.set_min_width(window_width);
+        ui.set_max_width(window_width);
         egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
             egui::Grid::new("import report").num_columns(4).striped(true).spacing([16.0, 6.0]).show(ui, |ui| {
                 ui.strong("File");
@@ -334,22 +341,47 @@ pub fn window(ctx: &egui::Context, state: &mut AppState) {
                 ui.label("");
                 ui.end_row();
                 for row in &rows {
-                    ui.label(&row.file).on_hover_text(row.format.label());
-                    ui.label(row.tier.label());
-                    ui.add(egui::Label::new(&row.why).wrap());
-                    ui.horizontal(|ui| {
-                        if let Some(feature) = row.feature {
-                            if super::exact_command(&state.doc, feature).is_ok() && ui.button("Make exact").clicked() {
-                                action = Some(AppAction::MakeExact(feature));
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(file_width, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            let label = ui.add(egui::Label::new(&row.file).truncate());
+                            label.on_hover_text(format!("{}\n{}", row.file, row.format.label()));
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(tier_width, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.add(egui::Label::new(row.tier.label()).wrap());
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(why_width, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            ui.add(egui::Label::new(&row.why).wrap());
+                        },
+                    );
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(action_width, 0.0),
+                        egui::Layout::top_down(egui::Align::Min),
+                        |ui| {
+                            if let Some(feature) = row.feature {
+                                if super::exact_command(&state.doc, feature).is_ok()
+                                    && ui.button("Make exact").clicked()
+                                {
+                                    action = Some(AppAction::MakeExact(feature));
+                                }
+                                if ui.button("Show in tree").clicked() {
+                                    action = Some(AppAction::Select(Some(Selection::Feature(feature))));
+                                }
+                                if !cfg!(target_arch = "wasm32") && ui.button("Replace file…").clicked() {
+                                    action = Some(AppAction::ReplaceImport { feature, path: None });
+                                }
                             }
-                            if ui.button("Show in tree").clicked() {
-                                action = Some(AppAction::Select(Some(Selection::Feature(feature))));
-                            }
-                            if !cfg!(target_arch = "wasm32") && ui.button("Replace file…").clicked() {
-                                action = Some(AppAction::ReplaceImport { feature, path: None });
-                            }
-                        }
-                    });
+                        },
+                    );
                     ui.end_row();
                 }
             });

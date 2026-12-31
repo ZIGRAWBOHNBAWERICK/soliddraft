@@ -236,7 +236,7 @@ fn gather(doc: &mut AssemblyDocument, view: BomView, drawn: Option<&DocRef>) -> 
             // name rather than leaving a hole where it stands.
             let what = if occ.kind == DocKind::Mesh { "a mesh reference" } else { "not a part" };
             return Err(format!(
-                "{} is {what} with no exact body to draw; hide it or take it out of the assembly to draw the rest",
+                "{} is {what} with no solid body to draw; hide it or take it out of the assembly to draw the rest",
                 occ.label
             ));
         }

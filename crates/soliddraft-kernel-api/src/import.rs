@@ -99,26 +99,6 @@ impl RepairRecord {
     }
 }
 
-/// How a part from before `soliddraft-part/17` numbered a tolerant import's faces, where
-/// it did not take their numbers from the file. Both follow the order the file lists them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EarlierNumbering {
-    /// In the file's order.
-    Listed,
-    /// By place in the file's order, sorted as text: 10 comes before 2.
-    Text,
-}
-
-/// A face as an earlier part numbered it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EarlierFace {
-    /// The key the earlier part knew it by, when that can still be told.
-    pub key: Option<String>,
-    /// The face's number in the file.
-    pub source: String,
-}
-
 /// A JSON value several records hold at once. A file's tolerant import evidence is the
 /// same for each of its bodies and can be many megabytes, so they share one copy.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -179,8 +159,6 @@ pub struct ImportStepRequest<'a> {
     /// made exact is refused with the reason when it is new, and comes back as it was read when
     /// its part is opened again.
     pub prove: bool,
-    /// How the saved part numbered the body's faces, when not by their numbers in the file.
-    pub numbering: Option<EarlierNumbering>,
     /// Where the solid goes in the part. `None` leaves it where the file has it.
     pub pose: Option<&'a ImportPose>,
 }
@@ -198,9 +176,6 @@ pub struct ImportedBody {
     /// Whether the body is not exact only because proving it takes longer than opening it.
     /// [`ImportStepRequest::prove`] asks for that.
     pub proof_left: bool,
-    /// The faces in the order the request's `numbering` gave them. Empty when the request
-    /// has none, or when that order cannot be told.
-    pub earlier_faces: Vec<EarlierFace>,
 }
 
 /// What an import gives back.

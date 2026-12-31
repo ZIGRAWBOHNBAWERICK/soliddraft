@@ -428,7 +428,6 @@ fn imported(kernel: &dyn Kernel, mesh: &Mesh, name: &str) -> soliddraft_kernel_a
         sha256: &sha256,
         was_exact: None,
         prove: false,
-        numbering: None,
         pose: None,
     };
     kernel.import_source(ImportFormat::Mesh, &OpTag::new(format!("{name}.import")), &request).unwrap().bodies[0]

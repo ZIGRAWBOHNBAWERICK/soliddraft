@@ -61,7 +61,6 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use soliddraft_document::hash::canonical_json;
 use soliddraft_document::manifest::{self, Entry, LEGACY_PART_TRUTH, Manifest, Package, Section};
 use soliddraft_document::{
     ConfigurationId, ContentHash, DocKind, DocumentId, EnvelopeError,
@@ -122,10 +121,6 @@ pub const OPPOSITE_HAND_FORMAT: &str = "soliddraft-part/12";
 /// not know either.
 pub const SHEET_METAL_FORMAT: &str = "soliddraft-part/13";
 const SHEET_METAL_VERSION: u32 = 13;
-/// Parts that kept one copy of an imported file's evidence for the bodies that shared it.
-/// They still open, and save as [`READINGS_FORMAT`].
-pub const SHARED_EVIDENCE_FORMAT: &str = "soliddraft-part/14";
-const SHARED_EVIDENCE_VERSION: u32 = 14;
 /// Parts that keep the script that made them require this version. An older reader would
 /// change the part and leave its script behind.
 pub const SCRIPT_FORMAT: &str = "soliddraft-part/15";
@@ -137,7 +132,8 @@ pub const IN_CONTEXT_FORMAT: &str = "soliddraft-part/16";
 const IN_CONTEXT_VERSION: u32 = 16;
 /// Parts with an imported body or a fitted scan require this version, which also reads
 /// everything before it: what the reader made of the file is kept beside the features, with
-/// the names of the file's faces by their numbers in it.
+/// the names of the file's faces by their numbers in it. Parts of an imported body saved
+/// before it are refused; the one record of a reading is read in this version only.
 pub const READINGS_FORMAT: &str = "soliddraft-part/17";
 const READINGS_VERSION: u32 = 17;
 /// Parts with an import that turns or moves its solid require this version, which also reads
@@ -199,7 +195,7 @@ pub enum FileError {
     Json(#[from] serde_json::Error),
     /// The format tag is not one this version reads.
     #[error(
-        "the file {}, this version reads {FORM_FORMAT}, {HIDDEN_EDGES_FORMAT}, {PLASTIC_FORMAT}, {PART_RELATIONS_FORMAT}, {THREAD_MARK_FORMAT}, {IMPORT_POSE_FORMAT}, {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHARED_EVIDENCE_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
+        "the file {}, this version reads {FORM_FORMAT}, {HIDDEN_EDGES_FORMAT}, {PLASTIC_FORMAT}, {PART_RELATIONS_FORMAT}, {THREAD_MARK_FORMAT}, {IMPORT_POSE_FORMAT}, {READINGS_FORMAT}, {IN_CONTEXT_FORMAT}, {SCRIPT_FORMAT}, {SHEET_METAL_FORMAT}, {OPPOSITE_HAND_FORMAT}, {OFFSET_PATHS_FORMAT}, {SURFACE_TOOLS_FORMAT}, {SLOTS_AND_GRIDS_FORMAT}, {GRADED_WALL_FORMAT}, {HOLE_WIZARD_FORMAT}, {OPTIONS_FORMAT}, {PART_OPTIONS_FORMAT}, {EARLY_OPTIONS_FORMAT}, {MULTIBODY_FORMAT}, {FORMAT} and {LEGACY_FORMAT}",
         found_tag(.found)
     )]
     Format {
@@ -243,9 +239,6 @@ struct Recipe {
     name: String,
     units: Units,
     features: Vec<Feature>,
-    /// The table of format 14, which [`Readings::from_earlier`] reads.
-    #[serde(default, skip_serializing, rename = "import_evidence")]
-    _import_evidence: serde::de::IgnoredAny,
     #[serde(default, skip_serializing_if = "crate::values::Values::is_empty")]
     values: crate::values::Values,
     #[serde(default, skip_serializing_if = "crate::configs::Configurations::is_empty")]
@@ -363,7 +356,6 @@ pub struct Snapshot {
     settings: Settings,
     view: PartView,
     backend: BackendInfo,
-    stated_revision: Option<(ContentHash, ContentHash)>,
     called: Option<crate::StatedName>,
 }
 
@@ -373,7 +365,6 @@ impl Snapshot {
     pub fn encode(&self) -> Result<(Manifest, Vec<u8>), FileError> {
         let truth = named_value(&self.recipe)?;
         let mut m = part_manifest(self.id, &self.backend, &truth, self.readings.is_some(), &self.settings, &self.view);
-        m.semantic_hash = as_stated(m.semantic_hash, &self.stated_revision);
         m.called.clone_from(&self.called);
         let mut entries = vec![Entry::new(PART, part_text(&self.recipe).into_bytes())];
         entries.extend(readings_entry(self.readings.as_ref())?);
@@ -393,7 +384,6 @@ impl Document {
             settings: self.settings.clone(),
             view: self.view.clone(),
             backend: self.kernel.backend(),
-            stated_revision: self.stated_revision.clone(),
             called: self.called_in(None),
         }
     }
@@ -463,7 +453,6 @@ impl Document {
             name: self.name.clone(),
             units: Units::Mm,
             features: self.features.clone(),
-            _import_evidence: Default::default(),
             values: self.values.for_file(self.configurations.holds_formulas()),
             configurations: self.configurations.clone(),
             properties: self.properties.clone(),
@@ -503,7 +492,7 @@ impl Document {
     /// Equal while nothing about the part changed, and again once a change is undone; a drawing or
     /// assembly pins it.
     pub fn semantic_hash(&self) -> ContentHash {
-        as_stated(revision_hash(self.hashed_truth()), &self.stated_revision)
+        revision_hash(self.hashed_truth())
     }
 
     /// The hash of what decides the part's shape: the truth without the part's and
@@ -523,7 +512,6 @@ impl Document {
     fn manifest_for(&self, extras: &Extras<'_>) -> Manifest {
         let readings = self.readings_value().is_some();
         let mut m = part_manifest(self.id, &self.kernel.backend(), &self.truth(), readings, &self.settings, &self.view);
-        m.semantic_hash = as_stated(m.semantic_hash, &self.stated_revision);
         m.called = self.called_in(extras.saved_as);
         if self.saves_display_data(extras) {
             m.sections.push(Section::optional(display::FOLDER));
@@ -724,24 +712,17 @@ impl Document {
             let text = package
                 .read_text(LEGACY_PART_TRUTH)?
                 .ok_or_else(|| FileError::Archive("no manifest.json or recipe.json".into()))?;
-            return Self::read_truth(&text, kernel, 1, None, None);
+            return Self::read_truth(&text, kernel, 1, None);
         };
         m.check(DocKind::Part, NEWEST_FORMAT, &[PART, READINGS])?;
         let text = package.read_text(PART)?.ok_or_else(|| FileError::Archive("no part.json".into()))?;
-        let saved_by = m.kernel.as_deref().and_then(|kernel| Some(kernel.split_once(' ')?.1));
-        let mut doc = Self::read_truth(&text, kernel, NEWEST_FORMAT, Some(&m.format), saved_by)?;
+        let mut doc = Self::read_truth(&text, kernel, NEWEST_FORMAT, Some(&m.format))?;
         if m.sections.iter().any(|section| section.name == READINGS) {
             let text = package.read_text(READINGS)?.ok_or_else(|| FileError::Archive(format!("no {READINGS}")))?;
             doc.readings = Readings::from_value(serde_json::from_str(&text)?, &doc.features)?;
         }
         doc.id = m.id;
         doc.called.clone_from(&m.called);
-        if reads_files(&doc.features) {
-            // The records of earlier parts counted in their revision. The part has not
-            // changed, so what pins that revision still finds it.
-            let now = revision_hash(doc.hashed_truth());
-            doc.stated_revision = (now != m.semantic_hash).then_some((now, m.semantic_hash));
-        }
         if let Ok(Some(text)) = package.read_text(settings::ENTRY) {
             doc.settings = Settings::from_json(&text).unwrap_or_default();
         }
@@ -759,24 +740,22 @@ impl Document {
     /// rebuilds it on `kernel`. Without a manifest there is no recorded id, so the part
     /// gets the id derived from its content, as a pre-envelope file does.
     pub fn from_part_json(text: &str, kernel: Arc<dyn Kernel>) -> Result<Document, FileError> {
-        let mut doc = Self::read_truth(text, kernel, NEWEST_FORMAT, None, None)?;
+        let mut doc = Self::read_truth(text, kernel, NEWEST_FORMAT, None)?;
         doc.rebuild();
         Ok(doc)
     }
 
     /// Decodes authored truth without starting a kernel operation.
     pub(crate) fn from_part_json_unbuilt(text: &str, kernel: Arc<dyn Kernel>) -> Result<Document, FileError> {
-        Self::read_truth(text, kernel, NEWEST_FORMAT, None, None)
+        Self::read_truth(text, kernel, NEWEST_FORMAT, None)
     }
 
-    /// Reads truth text whose format's major version is at most `newest`. `saved_by` is the
-    /// version of the kernel that saved it.
+    /// Reads truth text whose format's major version is at most `newest`.
     fn read_truth(
         text: &str,
         kernel: Arc<dyn Kernel>,
         newest: u32,
         manifest_format: Option<&str>,
-        saved_by: Option<&str>,
     ) -> Result<Document, FileError> {
         let mut probe: Value = serde_json::from_str(text)?;
         let found = probe.get("format").and_then(|f| f.as_str()).unwrap_or_default().to_string();
@@ -789,7 +768,6 @@ impl Document {
         {
             return Err(FileError::Invalid(format!("manifest format {tag} does not match part.json format {found}")));
         }
-        let shared = probe.get("import_evidence").is_some();
         let mut recipe = read_recipe(text, &mut probe)?;
         let mut ids: Vec<FeatureId> = recipe.features.iter().map(|f| f.id).collect();
         ids.sort();
@@ -874,11 +852,6 @@ impl Document {
         if version < IN_CONTEXT_VERSION && crate::context::needs_format(&recipe.features) {
             return Err(FileError::Invalid(format!("in-context references require {IN_CONTEXT_FORMAT} or later")));
         }
-        if version < SHARED_EVIDENCE_VERSION && shared {
-            return Err(FileError::Invalid(format!(
-                "shared import evidence requires {SHARED_EVIDENCE_FORMAT} or later"
-            )));
-        }
         if version < THREAD_MARK_VERSION && uses_thread_marks(&recipe.features) {
             return Err(FileError::Invalid(format!(
                 "threads on shafts and turned cuts require {THREAD_MARK_FORMAT} or later"
@@ -938,7 +911,9 @@ impl Document {
         doc.properties = recipe.properties;
         doc.features = recipe.features;
         if version < READINGS_VERSION && reads_files(&doc.features) {
-            doc.readings = Readings::from_earlier(&probe, &doc.features, saved_by).map_err(FileError::Invalid)?;
+            return Err(FileError::Unsupported(format!(
+                "a part with an imported body requires {READINGS_FORMAT} or later"
+            )));
         }
         doc.opposite_of = recipe.opposite_of;
         doc.rollback = recipe.rollback;
@@ -1026,15 +1001,6 @@ impl OpenCheck {
         }
         let differs = self.whole.as_ref().is_some_and(|whole| *whole != shown);
         differs.then(|| "the file opens with a different body".into())
-    }
-}
-
-/// The revision `now`, as the file the part was opened from calls it: `stated_revision` holds
-/// the revision this version gave the part on opening and the one its file states.
-fn as_stated(now: ContentHash, stated_revision: &Option<(ContentHash, ContentHash)>) -> ContentHash {
-    match stated_revision {
-        Some((opened, stated)) if *opened == now => stated.clone(),
-        _ => now,
     }
 }
 
@@ -1177,29 +1143,7 @@ fn revision_hash(mut truth: Value) -> ContentHash {
         map.remove("sources");
         leave_counter_out(map);
     }
-    inline_hash(truth)
-}
-
-/// The hash of a part's truth as it reads with a copy of its file's evidence in each
-/// record. That is how parts were hashed before there was a table, so a part saved then
-/// keeps its revision. The evidence is written out once and hashed where each record
-/// points to it. Parts saved now hold neither.
-fn inline_hash(mut truth: Value) -> ContentHash {
-    let table = match truth.as_object_mut().and_then(|map| map.remove("import_evidence")) {
-        Some(Value::Object(table)) => table,
-        _ => Default::default(),
-    };
-    let table: BTreeMap<String, String> =
-        table.into_iter().map(|(sha256, evidence)| (sha256, canonical_json(&evidence))).collect();
-    // What a record holds in place of evidence kept in the table.
-    let marker = serde_json::json!({"in": "import_evidence"});
-    ContentHash::of_entries_standing_in([(PART, &truth)], |record, key| {
-        if key != "tolerant" || record.get(key) != Some(&marker) {
-            return None;
-        }
-        let sha256 = record.get("source")?.get("sha256")?.as_str()?;
-        table.get(sha256).map(String::as_str)
-    })
+    ContentHash::of_entries([(PART, &truth)])
 }
 
 /// Whether any import turns or moves its solid.
@@ -1416,7 +1360,7 @@ fn shape_hash(mut truth: Value) -> ContentHash {
         leave_counter_out(map);
     }
     strip_labels(&mut truth);
-    inline_hash(truth)
+    ContentHash::of_entries([(PART, &truth)])
 }
 
 /// Removes every `label` key: the words a reference keeps for repair prompts.

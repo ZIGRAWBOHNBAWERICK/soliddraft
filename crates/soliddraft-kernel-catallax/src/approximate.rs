@@ -26,7 +26,7 @@ mod shapes;
 mod steps;
 mod written;
 
-pub(crate) use imported::{earlier_faces, imported_tolerance, listed_faces};
+pub(crate) use imported::{imported_tolerance, listed_faces};
 pub(crate) use reading::recognise_import;
 pub(crate) use shapes::drawn_support;
 use steps::Opened;
@@ -122,11 +122,14 @@ impl Approximate {
     /// file or an earlier feature made it approximate, and the caller does not.
     pub(crate) fn needs_exact(&self) -> KernelError {
         if self.stated == Some(BodyAccuracy::Tolerant) {
-            KernelError::cannot("This needs an exact body and this imported body is approximate", "use an exact body")
+            KernelError::cannot(
+                "This operation needs a shape known exactly, and this one is known only within a tolerance",
+                "use another shape",
+            )
         } else {
             KernelError::cannot(
-                "This needs an exact body and an earlier feature made this one approximate",
-                "turn that feature off or use another body",
+                "An earlier feature left this shape known only within a tolerance",
+                "turn that feature off or use another shape",
             )
         }
     }
@@ -271,9 +274,9 @@ impl Approximate {
                     .map(Arc::new)
                     .map_err(|_| crate::import::fixed_faces())
             }
-            Geometry::Sheet(_) | Geometry::Numerical(_) => {
-                Err(KernelError::InvalidInput("Pick a face on an imported STEP body".into()))
-            }
+            Geometry::Sheet(_) | Geometry::Numerical(_) => Err(KernelError::InvalidInput(
+                "This shape was built here, so its faces cannot be edited directly; edit its features instead".into(),
+            )),
         }
     }
 
@@ -494,7 +497,7 @@ impl Approximate {
                 }
             })
             .map_err(|refusal| match refusal.code {
-                INCOMPLETE => KernelError::Unsupported("The display of this approximate body is incomplete.".into()),
+                INCOMPLETE => KernelError::Unsupported("The display of this shape is incomplete.".into()),
                 _ => crate::query_error("approximate_display", refusal),
             })
         })

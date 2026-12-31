@@ -2,14 +2,16 @@
 //! colours, undo and saving as on any other part, with volumes worked out by hand.
 
 use std::f64::consts::PI;
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
-use soliddraft_app::document::{Document, FeatureStatus};
+use soliddraft_app::document::{Command, Document, FeatureKind, FeatureStatus};
 use soliddraft_assistant::{Caller, ToolHost};
-use soliddraft_kernel_api::{BodyAccuracy, FaceInfo, StepOptions, Vec3, drawing};
+use soliddraft_kernel_api::{BodyAccuracy, FaceInfo, OpKind, StepOptions, Vec3, drawing};
+use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_materials::{Appearance, Srgb};
-use soliddraft_model::AppearanceTarget;
+use soliddraft_model::{AppearanceTarget, DirectFaceFeature, DirectFaceOperation};
 
 /// A 20 x 16 x 6 mm block with a 6 mm bore down its middle, one corner written 0.003 mm high.
 const BLOCK: &str = include_str!("data/bored-block.step");
@@ -37,6 +39,25 @@ impl Part {
         let preview = part.call("preview_import", json!({ "path": path, "format": format })).unwrap();
         part.ok(tool, json!({ "path": path, "preview_token": preview["token"] }));
         std::fs::remove_file(path).unwrap();
+        part
+    }
+
+    /// The 20 x 16 x 6 mm block, made here with one round fitted within a stated tolerance.
+    fn fitted() -> Self {
+        let kernel = Arc::new(CatallaxKernel::with_numerical_stand_in(&[OpKind::Fillet]));
+        let mut part = Self { doc: Document::new("fitted round", kernel), book: ProposalBook::default() };
+        let block = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 20, "height": 16 });
+        part.ok("sketch", json!({ "plane": "top", "shapes": [block] }));
+        part.ok("extrude", json!({ "sketch": "Sketch1", "depth": 6, "flip": false }));
+        let edge = part.edge(Vec3::new(10.0, 0.0, 6.0));
+        part.ok("fillet", json!({ "edges": [edge], "radius": 2 }));
+        assert!(
+            matches!(
+                part.doc.kernel().body_accuracy(part.body()).unwrap(),
+                BodyAccuracy::Approximate { tolerance_mm } if tolerance_mm == "0.01"
+            ),
+            "the fitted round is known within a tolerance"
+        );
         part
     }
 
@@ -295,8 +316,8 @@ fn an_opened_part_is_hollowed_and_grown() {
     part.is("grown", block - bore);
 }
 
-/// What still needs an exact body, and a hole or a round with no room, says so in plain words
-/// and leaves the part as it was.
+/// What needs a shape known exactly, and a hole or a round with no room, says so in plain
+/// words and leaves the part as it was.
 #[test]
 fn what_cannot_be_done_on_a_tolerant_part_says_so() {
     let mut part = Part::opened("refused", BLOCK);
@@ -305,7 +326,7 @@ fn what_cannot_be_done_on_a_tolerant_part_says_so() {
     let depth = part.doc.undo_depth();
     for (tool, input, says) in [
         ("shell", json!({ "open_faces": [top], "thickness": 7 }), "too thick"),
-        ("thicken", json!({ "faces": [top], "thickness": 1, "side": "front" }), "use an exact body"),
+        ("thicken", json!({ "faces": [top], "thickness": 1, "side": "front" }), "known only within a tolerance"),
         ("hole", json!({ "face": top, "points": [[40, 0, 6]], "diameter": 2 }), "does not meet the part"),
         ("fillet", json!({ "edges": [edge], "radius": 30 }), "radius"),
     ] {
@@ -838,4 +859,492 @@ fn an_opened_part_is_extruded_up_to_a_face() {
     let why = soliddraft_app::geometry_message::for_user(&why.expect_err("half of it misses"));
     assert!(!why.contains("features.") && !why.contains("tolerant") && !why.contains("kernel"), "{why}");
     assert_eq!(part.doc.undo_depth(), before);
+}
+
+/// One modelling command offered on a part: its setup, then the command itself.
+struct Offered {
+    name: &'static str,
+    prep: fn(&mut Part),
+    offer: fn(&mut Part) -> Result<Value, String>,
+}
+
+fn last_sketch(part: &Part) -> String {
+    part.doc.features.iter().rev().find(|f| f.is_sketch()).expect("a sketch").name.clone()
+}
+
+fn no_prep(_: &mut Part) {}
+
+fn top_small_sketch(part: &mut Part) {
+    let top = part.face(Vec3::Z);
+    part.ok("sketch", json!({ "plane": top, "shapes": [{ "shape": "circle", "center": [5, 0, 6], "diameter": 3 }] }));
+}
+
+fn top_cut_sketch(part: &mut Part) {
+    let top = part.face(Vec3::Z);
+    part.ok(
+        "sketch",
+        json!({ "plane": top, "shapes": [{ "shape": "rectangle", "center": [-6.5, 0, 6], "width": 4, "height": 3 }] }),
+    );
+}
+
+fn above_sketch(part: &mut Part) {
+    part.ok(
+        "sketch",
+        json!({ "plane": "top", "offset": 10, "shapes": [{ "shape": "circle", "center": [5, 0, 10], "diameter": 3 }] }),
+    );
+}
+
+fn revolve_sketch(part: &mut Part) {
+    part.ok(
+        "sketch",
+        json!({ "plane": "top", "shapes": [{ "shape": "rectangle", "center": [9, 6, 0], "width": 6, "height": 12 }] }),
+    );
+}
+
+fn sweep_sketch(part: &mut Part) {
+    part.ok(
+        "sketch",
+        json!({ "plane": "top", "shapes": [{ "shape": "rectangle", "center": [5, 0, 0], "width": 4, "height": 2 }] }),
+    );
+}
+
+fn loft_sketches(part: &mut Part) {
+    for z in [10, 12, 14] {
+        part.ok(
+            "sketch",
+            json!({ "plane": "top", "offset": z, "shapes": [
+                { "shape": "rectangle", "center": [5, 0, z], "width": 3, "height": 3 }
+            ] }),
+        );
+    }
+}
+
+fn wrap_sketch(part: &mut Part) {
+    let top = part.face(Vec3::Z);
+    part.ok(
+        "sketch",
+        json!({ "plane": top, "shapes": [{ "shape": "rectangle", "center": [-6, 0, 6], "width": 3, "height": 2 }] }),
+    );
+}
+
+fn second_body(part: &mut Part) {
+    part.doc.new_body();
+    part.ok(
+        "sketch",
+        json!({ "plane": "top", "offset": 3, "shapes": [
+            { "shape": "rectangle", "center": [0, 0, 3], "width": 4, "height": 4 }
+        ] }),
+    );
+    let sketch = last_sketch(part);
+    part.ok("extrude", json!({ "sketch": sketch, "depth": 4, "flip": false }));
+    part.doc.select_body(0);
+    part.doc.selection = None;
+}
+
+/// Every modelling command is offered on an opened part and on a part whose round was
+/// fitted within a tolerance. Each answer is recorded; a refusal names a geometric reason
+/// and never a kind of body, and leaves the part unchanged.
+#[test]
+fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() {
+    let offers = vec![
+        Offered {
+            name: "sketch on a face",
+            prep: no_prep,
+            offer: |part| {
+                let top = part.face(Vec3::Z);
+                part.call(
+                    "sketch",
+                    json!({ "plane": top, "shapes": [{ "shape": "rectangle", "center": [5, 0, 6], "width": 4, "height": 4 }] }),
+                )
+            },
+        },
+        Offered {
+            name: "extrude boss",
+            prep: top_small_sketch,
+            offer: |part| {
+                let sketch = last_sketch(part);
+                part.call("extrude", json!({ "sketch": sketch, "depth": 3, "flip": false }))
+            },
+        },
+        Offered {
+            name: "extrude cut",
+            prep: top_cut_sketch,
+            offer: |part| {
+                let sketch = last_sketch(part);
+                part.call("cut", json!({ "sketch": sketch, "through_all": false, "depth": 2, "flip": false }))
+            },
+        },
+        Offered {
+            name: "extrude up to a face",
+            prep: above_sketch,
+            offer: |part| {
+                let top = part.face(Vec3::Z);
+                let sketch = last_sketch(part);
+                part.call("extrude", json!({ "sketch": sketch, "depth": 1, "flip": true, "up_to_face": top }))
+            },
+        },
+        Offered {
+            name: "extrude up to next",
+            prep: above_sketch,
+            offer: |part| {
+                let sketch = last_sketch(part);
+                part.call("extrude", json!({ "sketch": sketch, "depth": 1, "flip": true, "up_to_next": true }))
+            },
+        },
+        Offered {
+            name: "revolve",
+            prep: revolve_sketch,
+            offer: |part| {
+                let sketch = last_sketch(part);
+                part.call(
+                    "revolve",
+                    json!({ "sketch": sketch, "axis_origin": [0, 0, 0], "axis_direction": [0, 1, 0], "angle_deg": 180 }),
+                )
+            },
+        },
+        Offered {
+            name: "sweep",
+            prep: sweep_sketch,
+            offer: |part| {
+                let sketch = last_sketch(part);
+                part.call("sweep", json!({ "sketch": sketch, "start": [0, 0, 0], "end": [0, 0, 10] }))
+            },
+        },
+        Offered {
+            name: "loft from sketches",
+            prep: loft_sketches,
+            offer: |part| {
+                let mut profiles: Vec<String> =
+                    part.doc.features.iter().filter(|f| f.is_sketch()).map(|f| f.name.clone()).collect();
+                profiles = profiles.split_off(profiles.len().saturating_sub(3));
+                part.call("loft", json!({ "profiles": profiles, "shape": "ruled" }))
+            },
+        },
+        Offered {
+            name: "loft from a face",
+            prep: above_sketch,
+            offer: |part| {
+                let top = part.face(Vec3::Z);
+                let sketch = last_sketch(part);
+                part.call("loft", json!({ "profiles": [top, sketch], "shape": "ruled" }))
+            },
+        },
+        Offered {
+            name: "form",
+            prep: no_prep,
+            offer: |part| part.call("form", json!({ "box": { "size": [10, 10, 10] } })),
+        },
+        Offered {
+            name: "bend",
+            prep: no_prep,
+            offer: |part| {
+                part.call("bend", json!({ "point": [0, 20, 0], "axis": [0, 0, 1], "toward": [0, -1, 0], "radius": 20 }))
+            },
+        },
+        Offered {
+            name: "twist",
+            prep: no_prep,
+            offer: |part| {
+                part.call("twist", json!({ "point": [0, 0, 0], "axis": [0, 0, 1], "angle": 15, "length": 100 }))
+            },
+        },
+        Offered {
+            name: "hole",
+            prep: no_prep,
+            offer: |part| {
+                let top = part.face(Vec3::Z);
+                part.call("hole", json!({ "face": top, "points": [[5, 0, 6]], "diameter": 2, "depth": 3 }))
+            },
+        },
+        Offered {
+            name: "slot",
+            prep: no_prep,
+            offer: |part| {
+                let top = part.face(Vec3::Z);
+                part.call("slot", json!({ "plane": top, "start": [-5, 5], "end": [5, 5], "width": 2, "depth": 2 }))
+            },
+        },
+        Offered {
+            name: "fillet",
+            prep: no_prep,
+            offer: |part| {
+                let edge = part.edge(Vec3::new(0.0, 8.0, 0.0));
+                part.call("fillet", json!({ "edges": [edge], "radius": 1 }))
+            },
+        },
+        Offered {
+            name: "chamfer",
+            prep: no_prep,
+            offer: |part| {
+                let edge = part.edge(Vec3::new(0.0, 8.0, 0.0));
+                part.call("chamfer", json!({ "edges": [edge], "distance": 1 }))
+            },
+        },
+        Offered {
+            name: "linear pattern",
+            prep: no_prep,
+            offer: |part| part.call("linear_pattern", json!({ "direction": [0, 1, 0], "spacing": 30, "count": 2 })),
+        },
+        Offered {
+            name: "circular pattern",
+            prep: no_prep,
+            offer: |part| {
+                part.call(
+                    "circular_pattern",
+                    json!({ "axis_origin": [0, 0, 0], "axis_direction": [0, 0, 1], "count": 2, "angle": 90 }),
+                )
+            },
+        },
+        Offered {
+            name: "mirror",
+            prep: no_prep,
+            offer: |part| {
+                let right = part.face(Vec3::X);
+                part.call("mirror", json!({ "plane": right, "keep_original": true }))
+            },
+        },
+        Offered {
+            name: "shell open faces",
+            prep: no_prep,
+            offer: |part| {
+                let top = part.face(Vec3::Z);
+                part.call("shell", json!({ "open_faces": [top], "thickness": 1 }))
+            },
+        },
+        Offered {
+            name: "shell all faces closed",
+            prep: no_prep,
+            offer: |part| part.call("shell", json!({ "open_faces": [], "thickness": 1 })),
+        },
+        Offered { name: "offset", prep: no_prep, offer: |part| part.call("offset", json!({ "distance": 1 })) },
+        Offered {
+            name: "thicken",
+            prep: no_prep,
+            offer: |part| {
+                let top = part.face(Vec3::Z);
+                part.call("thicken", json!({ "faces": [top], "thickness": 1, "side": "front" }))
+            },
+        },
+        Offered {
+            name: "draft",
+            prep: no_prep,
+            offer: |part| {
+                let (right, top) = (part.face(Vec3::X), part.face(Vec3::Z));
+                part.call("draft", json!({ "faces": [right], "neutral": top, "angle": 3, "reverse": false }))
+            },
+        },
+        Offered {
+            name: "wrap",
+            prep: wrap_sketch,
+            offer: |part| {
+                let top = part.face(Vec3::Z);
+                let sketch = last_sketch(part);
+                part.call("wrap", json!({ "sketch": sketch, "face": top, "mode": "emboss", "height": 1 }))
+            },
+        },
+        Offered {
+            name: "fill face",
+            prep: no_prep,
+            offer: |part| {
+                let top = part.face(Vec3::Z);
+                part.call("fill", json!({ "face": top }))
+            },
+        },
+        Offered {
+            name: "fill path",
+            prep: no_prep,
+            offer: |part| {
+                let path = json!({ "start": [0, 0, 10], "segments": [
+                    { "kind": "line", "to": [4, 0, 10] },
+                    { "kind": "line", "to": [4, 4, 10] },
+                    { "kind": "line", "to": [0, 4, 10] },
+                    { "kind": "line", "to": [0, 0, 10] }
+                ] });
+                part.call("fill", json!({ "path": path }))
+            },
+        },
+        Offered {
+            name: "split plane",
+            prep: no_prep,
+            offer: |part| part.call("split", json!({ "point": [0, 0, 3], "normal": [0, 0, 1], "keep_above": true })),
+        },
+        Offered {
+            name: "imprint body",
+            prep: second_body,
+            offer: |part| {
+                let tool =
+                    part.doc.model().live_bodies().into_iter().find(|(key, _)| *key != 0).map(|(key, _)| key).unwrap();
+                part.call("imprint", json!({ "tool_body": tool }))
+            },
+        },
+        Offered {
+            name: "imprint path",
+            prep: no_prep,
+            offer: |part| part.call("imprint", json!({ "path": { "start": [-5, -8, 6], "end": [-5, 8, 6] } })),
+        },
+        Offered {
+            name: "combine join",
+            prep: second_body,
+            offer: |part| {
+                let body = part.doc.features.iter().find(|f| f.body_key == 0).unwrap().name.clone();
+                let with = part.doc.features.iter().rev().find(|f| f.body_key != 0).unwrap().name.clone();
+                part.call("combine", json!({ "body": body, "with": with, "operation": "join" }))
+            },
+        },
+        Offered {
+            name: "direct face offset",
+            prep: no_prep,
+            offer: |part| {
+                let side = part.faces().into_iter().find(|f| f.normal == Some(Vec3::X)).expect("a side face");
+                let face = part.doc.any_face_ref(side.id);
+                let edit = DirectFaceOperation::Offset { distance: 1.0 };
+                let command = Command::AddFeature(FeatureKind::DirectFace(DirectFaceFeature { face, edit }));
+                part.doc
+                    .apply_form(command)
+                    .map(|_| Value::Null)
+                    .map_err(|error| soliddraft_app::geometry_message::for_user(&error))
+            },
+        },
+        Offered {
+            name: "lattice",
+            prep: no_prep,
+            offer: |part| {
+                part.call(
+                    "lattice",
+                    json!({ "cell": "cubic", "cell_size": 5, "radius": 1, "accuracy": 0.5, "min_detail": 0.5 }),
+                )
+            },
+        },
+        Offered {
+            name: "gyroid",
+            prep: no_prep,
+            offer: |part| {
+                part.call(
+                    "gyroid",
+                    json!({ "kind": "network", "period": 10, "level": 0, "accuracy": 0.5, "min_detail": 0.5 }),
+                )
+            },
+        },
+        Offered {
+            name: "extend surface",
+            prep: no_prep,
+            offer: |part| part.call("extend_surface", json!({ "along_v": false, "target": 1.25 })),
+        },
+    ];
+    let mut results = std::collections::BTreeMap::new();
+    let mut refusals: std::collections::BTreeMap<(String, String), String> = std::collections::BTreeMap::new();
+    for (label, mut part) in [("opened", Part::opened("offered-opened", BLOCK)), ("fitted round", Part::fitted())] {
+        part.sound(label);
+        let base_depth = part.doc.undo_depth();
+        let base_volume = part.volume();
+        println!("--- {label} ---");
+        for offer in &offers {
+            part.undo_to(base_depth);
+            part.doc.select_body(0);
+            part.doc.selection = None;
+            (offer.prep)(&mut part);
+            let depth = part.doc.undo_depth();
+            let before = part.volume();
+            match (offer.offer)(&mut part) {
+                Ok(_) => {
+                    part.sound(offer.name);
+                    println!("{}: built", offer.name);
+                    results.insert((label, offer.name), true);
+                }
+                Err(why) => {
+                    let shown = soliddraft_app::geometry_message::for_user(&why);
+                    println!("{}: refused: {shown}", offer.name);
+                    let lower = shown.to_lowercase();
+                    for kind in ["tolerant", "exact body", "approximate", "opened", "numerical", "kind of body"] {
+                        assert!(!lower.contains(kind), "{label}, {}: kind wording in refusal: {shown}", offer.name);
+                    }
+                    assert!(!shown.trim().is_empty(), "{label}, {}: empty refusal", offer.name);
+                    refusals.insert((label.to_string(), offer.name.to_string()), shown.clone());
+                    assert_eq!(part.doc.undo_depth(), depth, "{label}, {}: refusal changed the part", offer.name);
+                    let after = part.volume();
+                    assert!(
+                        (after - before).abs() <= 1e-6 * before.abs().max(1.0),
+                        "{label}, {}: refusal changed the body",
+                        offer.name
+                    );
+                    results.insert((label, offer.name), false);
+                }
+            }
+        }
+        part.undo_to(base_depth);
+        part.doc.select_body(0);
+        part.doc.selection = None;
+        assert!((part.volume() - base_volume).abs() <= 1e-6 * base_volume.abs().max(1.0), "{label}: not reset");
+    }
+    fn refusal<'a>(
+        refusals: &'a std::collections::BTreeMap<(String, String), String>,
+        label: &str,
+        name: &str,
+    ) -> &'a str {
+        refusals
+            .get(&(label.to_string(), name.to_string()))
+            .map(String::as_str)
+            .unwrap_or_else(|| panic!("{label}: {name}"))
+    }
+    for name in [
+        "extrude up to next",
+        "loft from a face",
+        "bend",
+        "twist",
+        "thicken",
+        "draft",
+        "wrap",
+        "fill face",
+        "imprint body",
+        "imprint path",
+    ] {
+        assert!(
+            refusal(&refusals, "opened", name).contains("known only within a tolerance"),
+            "opened, {name}: wrong cause: {}",
+            refusal(&refusals, "opened", name)
+        );
+    }
+    for name in [
+        "extrude up to next",
+        "loft from a face",
+        "thicken",
+        "draft",
+        "wrap",
+        "fill face",
+        "imprint body",
+        "imprint path",
+    ] {
+        assert!(
+            refusal(&refusals, "fitted round", name).contains("known only within a tolerance"),
+            "fitted round, {name}: wrong cause: {}",
+            refusal(&refusals, "fitted round", name)
+        );
+    }
+    for name in ["lattice", "gyroid"] {
+        let said = refusal(&refusals, "opened", name);
+        assert!(
+            said.contains("lattice or gyroid") && said.contains("does not meet its curve exactly"),
+            "opened, {name}: wrong cause: {said}"
+        );
+    }
+    let extend = refusal(&refusals, "opened", "extend surface");
+    assert!(extend.contains("solid body has no surface to extend"), "opened, extend surface: wrong cause: {extend}");
+    // What already worked on an opened part before this job still does.
+    for name in [
+        "sketch on a face",
+        "extrude boss",
+        "extrude cut",
+        "extrude up to a face",
+        "hole",
+        "fillet",
+        "chamfer",
+        "mirror",
+        "shell open faces",
+        "offset",
+        "split plane",
+        "combine join",
+        "direct face offset",
+    ] {
+        assert_eq!(results.get(&("opened", name)), Some(&true), "opened: {name}");
+    }
 }

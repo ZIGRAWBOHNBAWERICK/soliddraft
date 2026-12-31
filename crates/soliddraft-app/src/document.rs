@@ -1910,14 +1910,8 @@ pub const KEPT_APART: &str = "The shape could not be joined to the part, so it i
 pub const BODY_NAME: &str = "Solid body";
 /// The body row's name when the part's one body is open faces, as an imported surface.
 pub const SURFACE_BODY_NAME: &str = "Surface body";
-/// The body row's name when the part's one body was built within a stated tolerance.
-pub const APPROXIMATE_BODY_NAME: &str = "Approximate solid body";
-/// The body row's name when that body is also open faces.
-pub const APPROXIMATE_SURFACE_BODY_NAME: &str = "Approximate surface body";
-/// A STEP body admitted with local, sampled tolerances rather than a certificate.
-pub const TOLERANT_BODY_NAME: &str = "Tolerant solid body";
-/// What is said of a body that came from a file and is not exact.
-pub const TOLERANT_WORDS: &str = "Close, not exact. Display, measurements and mass are estimates";
+/// What is said of a body whose geometry is known only within a tolerance.
+pub const CLOSE_WORDS: &str = "Close, not exact. Display, measurements and mass are estimates";
 
 /// How a body built within `tolerance_mm` is described, in Details.
 pub fn approximate_words(tolerance_mm: &str) -> String {
@@ -5312,8 +5306,8 @@ impl Document {
     }
 
     /// The body label used by the tree and the property panel. A body of open faces, such
-    /// as a STEP surface model imported as it is, is named a surface body, and one built
-    /// within a stated tolerance an approximate body.
+    /// as a STEP surface model imported as it is, is named a surface body; every other body
+    /// is a solid body. How closely it is known is a property shown in Details, not its name.
     pub fn body_name(&self, key: u32) -> String {
         self.model.visibility().body_name(key).map_or_else(|| self.plain_body_name(key), str::to_owned)
     }
@@ -5323,30 +5317,12 @@ impl Document {
         if let Some(name) = self.file_body_name(key) {
             return name;
         }
-        if self
-            .model
-            .live_bodies()
-            .into_iter()
-            .find(|(k, _)| *k == key)
-            .is_some_and(|(_, body)| self.kernel_body_is_tolerant(body))
-        {
-            return if key == 0 && self.model.next_body() == 1 {
-                TOLERANT_BODY_NAME.to_owned()
-            } else {
-                format!("Tolerant body {}", key + 1)
-            };
-        }
         let surface = self.body_is_surface(key);
-        let approximate = self.body_tolerance(key).is_some();
-        match (key == 0 && self.model.next_body() == 1, surface, approximate) {
-            (true, false, false) => BODY_NAME.to_owned(),
-            (true, true, false) => SURFACE_BODY_NAME.to_owned(),
-            (true, false, true) => APPROXIMATE_BODY_NAME.to_owned(),
-            (true, true, true) => APPROXIMATE_SURFACE_BODY_NAME.to_owned(),
-            (false, false, false) => format!("Body {}", key + 1),
-            (false, true, false) => format!("Surface body {}", key + 1),
-            (false, false, true) => format!("Approximate body {}", key + 1),
-            (false, true, true) => format!("Approximate surface body {}", key + 1),
+        match (key == 0 && self.model.next_body() == 1, surface) {
+            (true, false) => BODY_NAME.to_owned(),
+            (true, true) => SURFACE_BODY_NAME.to_owned(),
+            (false, false) => format!("Body {}", key + 1),
+            (false, true) => format!("Surface body {}", key + 1),
         }
     }
 
@@ -5423,20 +5399,12 @@ impl Document {
         }
     }
 
-    /// Whether a body came from the default reader's sampled admission.
-    pub fn kernel_body_is_tolerant(&self, body: BodyId) -> bool {
-        self.model
-            .kernel()
-            .body_accuracy(body)
-            .is_ok_and(|accuracy| accuracy == soliddraft_kernel_api::BodyAccuracy::Tolerant)
-    }
-
     /// Accuracy words for Details and measurement panels.
     pub fn kernel_body_accuracy_words(&self, body: BodyId) -> Option<String> {
         match self.model.kernel().body_accuracy(body).ok()? {
             soliddraft_kernel_api::BodyAccuracy::Exact => None,
             soliddraft_kernel_api::BodyAccuracy::Approximate { tolerance_mm } => Some(approximate_words(&tolerance_mm)),
-            soliddraft_kernel_api::BodyAccuracy::Tolerant => Some(TOLERANT_WORDS.into()),
+            soliddraft_kernel_api::BodyAccuracy::Tolerant => Some(CLOSE_WORDS.into()),
         }
     }
 

@@ -115,7 +115,6 @@ impl Document {
             sha256: &import.sha256,
             was_exact: None,
             prove: false,
-            numbering: None,
             pose: None,
         };
         let Ok(result) = self.kernel().import_source(import.format, &OpTag::new("step-update.body"), &request) else {

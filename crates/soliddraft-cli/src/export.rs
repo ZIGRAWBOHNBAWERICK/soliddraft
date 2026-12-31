@@ -208,8 +208,8 @@ fn publish(a: &Args, exports: &[Export], work: RequestWork) -> Result<(), String
         {
             if report.tolerant {
                 return Err(format!(
-                    "{}: STEP export refused: the part is a tolerant import, and the file's distance from it \
-                     is not certified, so the requested tolerance cannot be confirmed",
+                    "{}: STEP export refused: the file's distance from the part is not known, so the requested \
+                     tolerance cannot be confirmed",
                     path.display()
                 ));
             }

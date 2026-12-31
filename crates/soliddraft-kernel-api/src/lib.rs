@@ -87,9 +87,8 @@ pub use history::{EntityChanges, FaceOrigin, FaceRole, HistoryRecord, HolePart, 
 pub use ids::{BodyId, EdgeId, FaceId, OpTag, VertexId};
 pub use iges::{IgesExport, IgesOptions, IgesReport};
 pub use import::{
-    EarlierFace, EarlierNumbering, FaceTolerance, FileReplacement, FileReplacementRequest, ImportFormat, ImportPose,
-    ImportStepRequest, ImportStepResult, ImportedBody, RepairDerivative, RepairRecord, RepairSource, ReplacedImport,
-    SharedJson,
+    FaceTolerance, FileReplacement, FileReplacementRequest, ImportFormat, ImportPose, ImportStepRequest,
+    ImportStepResult, ImportedBody, RepairDerivative, RepairRecord, RepairSource, ReplacedImport, SharedJson,
 };
 pub use interrupt::{Interrupt, Registration, Stopper};
 pub use lookup::Lookup;
@@ -1658,10 +1657,11 @@ pub struct OpResult {
     pub record: HistoryRecord,
 }
 
-/// Why a feature that reads an approximate body is refused, where the backend has no way on
-/// for it from such a body. The interface shows these words as they are.
-pub const AFTER_APPROXIMATE_BODY: &str = "This feature cannot follow the one that made this body approximate, so add it \
-     before that one in the history.";
+/// Why a feature that reads a body whose shape is known only within a tolerance is refused,
+/// where the backend has no way on for it from such a body. The interface shows these words as
+/// they are.
+pub const AFTER_APPROXIMATE_BODY: &str = "This feature cannot follow the one that leaves this shape known only within \
+     a tolerance, so add it before that one in the history.";
 
 /// The reason a backend gives, as [`KernelError::Unsupported`], when an operation would leave
 /// no material at all.

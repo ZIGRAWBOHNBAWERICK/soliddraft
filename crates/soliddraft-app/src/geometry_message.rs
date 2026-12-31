@@ -416,8 +416,23 @@ fn known(message: &str) -> Option<String> {
             "A shape with curved faces, or an import with features added, cannot be filled this way",
             "use a shape with flat faces only",
         ));
+    } else if says(&["This operation needs a shape known exactly"]) {
+        "This operation needs a shape known exactly, and this one is known only within a tolerance, so use another shape."
     } else if says(&[soliddraft_kernel_api::AFTER_APPROXIMATE_BODY]) {
         soliddraft_kernel_api::AFTER_APPROXIMATE_BODY
+    } else if says(&["import.not-solid"]) && (says(&["lattice failed"]) || says(&["gyroid failed"])) {
+        return Some(cannot(
+            "A lattice or gyroid cannot fill this imported shape because an edge does not meet its curve exactly",
+            "try a body built in SolidDraft or change the import",
+        ));
+    } else if says(&[
+        "field.import-domain",
+        "field.import-unsupported",
+        "field.import-source",
+        "field.import-spline",
+        "field.import-missing-source",
+    ]) {
+        "A lattice or gyroid needs a solid body it can rebuild, and this imported shape cannot be used, so try a body built in SolidDraft or change the import."
     } else if says(&[soliddraft_model::AT_LIMIT_FACE, soliddraft_model::AT_START_FACE]) {
         // The sweep reached the face; only joining it to the body there, or cutting it away,
         // failed.

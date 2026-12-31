@@ -18,8 +18,8 @@ fn face_in_pieces() -> KernelError {
 /// What a surface that is not one whole freeform patch says to an offset or an extension.
 fn not_a_patch() -> KernelError {
     KernelError::cannot(
-        "Only an untrimmed freeform surface with four sides can be offset or extended",
-        "pick one of those",
+        "Only an untrimmed freeform surface with four sides can be offset or extended; a solid body has no surface to extend",
+        "pick such a surface",
     )
 }
 

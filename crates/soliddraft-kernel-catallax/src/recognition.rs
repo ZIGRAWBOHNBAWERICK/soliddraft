@@ -161,7 +161,6 @@ mod tests {
                     sha256: &catallax_import::sha256_hex(source),
                     was_exact: None,
                     prove: false,
-                    numbering: None,
                     pose: None,
                 },
             )

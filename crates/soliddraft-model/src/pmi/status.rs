@@ -28,7 +28,7 @@ impl Indeterminate {
             Self::MissingMeasurement => "No CAD measurement is available.",
             Self::InvalidNominal => "The design nominal is not a valid number for this check.",
             Self::InvalidMeasurement => "The CAD measurement is not a valid number for this check.",
-            Self::InvalidLimits => "A valid numerical tolerance interval could not be established.",
+            Self::InvalidLimits => "A valid tolerance interval could not be established.",
             Self::DatumFrameMismatch => "The design target and measured axis must use the specified datum order.",
             Self::Unsupported(reason) => reason,
         }
@@ -270,8 +270,8 @@ fn compare_dimension(
         return Err(Indeterminate::InvalidLimits);
     }
     let (upper, lower) = tolerance.deviations().ok_or(Indeterminate::Unsupported(match tolerance {
-        Tolerance::Fit { .. } => "The fit class has no known numerical limits.",
-        _ => "No numerical tolerance limits are specified for this dimension.",
+        Tolerance::Fit { .. } => "The fit class has no known tolerance limits.",
+        _ => "No tolerance limits are specified for this dimension.",
     }))?;
     let measured = measure()?;
     let nominal = nominal.or(measured.nominal_mm).ok_or(Indeterminate::MissingNominal)?;

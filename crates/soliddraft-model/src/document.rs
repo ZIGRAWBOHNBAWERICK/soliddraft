@@ -163,9 +163,6 @@ pub struct Document {
     pub(crate) pmi: crate::pmi::PartPmi,
     /// The part this one is the opposite hand of, if it was made as one.
     pub(crate) opposite_of: Option<crate::OppositeHand>,
-    /// The revision this version gave the part on opening and the one its file states,
-    /// when an earlier version counted something else in it.
-    pub(crate) stated_revision: Option<(soliddraft_document::ContentHash, soliddraft_document::ContentHash)>,
     /// What the file the part came from says it was saved as, so that whoever writes that
     /// file again says it too: see [`soliddraft_document::StatedName`]. Outside the truth.
     pub(crate) called: Option<soliddraft_document::StatedName>,
@@ -234,7 +231,6 @@ impl Document {
             materials: PartMaterials::default(),
             pmi: crate::pmi::PartPmi::default(),
             opposite_of: None,
-            stated_revision: None,
             called: None,
             readings: Default::default(),
             settings: Settings::default(),
@@ -554,7 +550,7 @@ impl Document {
                             {
                                 (
                                     AnswerKind::Approximate,
-                                    Some("Tolerant import, fitted within local tolerances".into()),
+                                    Some("Close, not exact; fitted within local tolerances".into()),
                                 )
                             }
                             Some(FeatureStatus::Ok)
@@ -604,7 +600,7 @@ impl Document {
             return Err("the current part has not been rebuilt; wait for its rebuild before exporting".into());
         }
         if self.active_field().is_none() {
-            return Err(format!("{what} needs an active lattice or gyroid; a CAD part exports its exact body"));
+            return Err(format!("{what} needs an active lattice or gyroid; a CAD part exports its solid body"));
         }
         self.built_body()
     }

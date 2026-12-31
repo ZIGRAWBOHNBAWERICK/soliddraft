@@ -119,7 +119,6 @@ impl Kernel for Importer {
                 result: solid?,
                 tolerance_mm: None,
                 proof_left: false,
-                earlier_faces: Vec::new(),
             });
         }
         Ok(ImportStepResult {

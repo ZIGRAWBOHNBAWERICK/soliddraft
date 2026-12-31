@@ -2869,10 +2869,10 @@ impl AssemblyDocument {
     pub fn exact_file(&self, def: DefinitionIndex) -> Result<ExactInput, String> {
         let d = self.store.get(def);
         if d.kind == DocKind::Mesh {
-            return Err(format!("{} is a mesh reference body; it has no exact solid", d.label));
+            return Err(format!("{} is a mesh reference body; it has no solid of its own", d.label));
         }
         if d.kind != DocKind::Part {
-            return Err("only parts have an exact body".into());
+            return Err("only parts have a solid body".into());
         }
         let r = self.refs.get(&def).ok_or("the definition has no reference")?;
         let cuts = self.cut_shapes.get(&def).map(|s| s.features.clone()).unwrap_or_default();

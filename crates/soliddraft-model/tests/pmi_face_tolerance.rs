@@ -160,7 +160,7 @@ fn a_size_needs_a_stated_design_size_and_follows_an_edit() {
     put(&mut doc, "Bore diameter", diameter(&wall, Tolerance::parse("H7").unwrap(), Some(8.0)));
     let status = doc.face_tolerance(face(&doc, None));
     assert_eq!(status.outcome, Some(Outcome::NotDetermined));
-    assert_eq!(status.controls[0].reason.as_deref(), Some("The fit class has no known numerical limits."));
+    assert_eq!(status.controls[0].reason.as_deref(), Some("The fit class has no known tolerance limits."));
 }
 
 #[test]

@@ -34,7 +34,6 @@ fn imported(k: &CatallaxKernel, source: &[u8]) -> BodyId {
         sha256: &feature.sha256,
         was_exact: None,
         prove: false,
-        numbering: None,
         pose: None,
     };
     k.import_step(&OpTag::new("part"), &request).unwrap().bodies[0].result.body

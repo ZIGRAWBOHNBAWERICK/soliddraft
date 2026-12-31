@@ -160,7 +160,7 @@ impl AssemblyDocument {
                     measured,
                 };
                 if occurrence.kind != DocKind::Part {
-                    return out(Err("a mesh reference with no exact solid".into()), Amount::default(), false);
+                    return out(Err("a mesh reference with no solid of its own".into()), Amount::default(), false);
                 }
                 let part = measured.entry(occurrence.definition).or_insert_with(|| {
                     let part = self.exact(occurrence.definition, source)?;

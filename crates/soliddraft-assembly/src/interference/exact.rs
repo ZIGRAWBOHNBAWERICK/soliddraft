@@ -14,12 +14,12 @@ use super::{
 fn unavailable(error: KernelError) -> BodyQueryRefusal {
     let budget = error.to_string().contains("budget") || error.to_string().contains("work-limit");
     BodyQueryRefusal {
-        query: "Exact body comparison".into(),
+        query: "Solid comparison".into(),
         code: if budget { "numbers.operation-budget" } else { "body-relation.unavailable" }.into(),
         message: if budget {
-            "The exact body comparison reached its calculation limit."
+            "The solid comparison reached its calculation limit."
         } else {
-            "The exact body comparison is unavailable for these parts. Their saved solids could not be compared."
+            "The solid comparison is unavailable for these parts. Their saved solids could not be compared."
         }
         .into(),
     }

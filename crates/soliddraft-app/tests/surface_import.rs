@@ -46,7 +46,7 @@ fn a_surface_beside_a_solid_within_a_tolerance_opens_draws_and_is_kept() {
     commit_in(&mut state, &preview).map_err(String::from).unwrap();
     assert!(state.import_refusals.is_empty(), "{}", state.import_refusals[0].reason);
     let tiers: Vec<_> = rows(&state.doc, &[]).into_iter().map(|row| row.tier).collect();
-    assert_eq!(tiers, [Tier::Tolerant, Tier::Surface]);
+    assert_eq!(tiers, [Tier::Close, Tier::Surface]);
 
     let bytes = state.doc.model().to_bytes().unwrap();
     let again =

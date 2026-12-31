@@ -720,7 +720,7 @@ impl Document {
         match self.faces_away_from_axis(body, face) {
             Some(true) => {}
             Some(false) => return Err("This edge is a hole's. Give the hole a thread instead.".into()),
-            None => return Err("A thread mark needs an exact round face. This one is not exact.".into()),
+            None => return Err("A thread mark needs a round face whose outside can be told; this one cannot.".into()),
         }
         let entry = axis.point + axis.direction * (edge.midpoint - axis.point).dot(axis.direction);
         let (low, high) = reach(topology, face, entry, axis.direction).ok_or(PICK)?;

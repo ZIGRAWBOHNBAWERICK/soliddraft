@@ -99,7 +99,7 @@ fn the_bore_reads_its_standing_through_the_tools_the_panel_and_an_edit() {
             ("Bore position".to_owned(), "Position".to_owned(), None, "not_determined".to_owned()),
         ]
     );
-    assert_eq!(found["controls"][0]["reason"], "The fit class has no known numerical limits.");
+    assert_eq!(found["controls"][0]["reason"], "The fit class has no known tolerance limits.");
     assert!(found["controls"][1]["reason"].as_str().unwrap().starts_with("No design position is stated."));
 
     // A hole of the pattern reads its own member of each control.

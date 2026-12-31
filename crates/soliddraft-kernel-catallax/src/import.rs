@@ -160,8 +160,8 @@ pub(super) fn source_solid_names(
 /// An imported solid whose faces cannot be edited one by one.
 pub(super) fn fixed_faces() -> KernelError {
     KernelError::cannot(
-        "The faces of this imported body cannot be edited",
-        "change them in the program that made it and import it again",
+        "These faces cannot be edited one by one",
+        "change them in the program that made them and import the file again",
     )
 }
 
@@ -375,7 +375,10 @@ impl CatallaxKernel {
                     .collect();
                 (Arc::new(direct), previous)
             } else {
-                return Err(KernelError::InvalidInput("Pick a face on an imported STEP body".into()));
+                return Err(KernelError::InvalidInput(
+                    "This shape was built here, so its faces cannot be edited directly; edit its features instead"
+                        .into(),
+                ));
             };
 
             let face_key = |id| {
@@ -668,7 +671,6 @@ impl CatallaxKernel {
                 result: OpResult { body, record: history },
                 tolerance_mm: record.largest_movement_mm(),
                 proof_left: false,
-                earlier_faces: Vec::new(),
             }],
             record,
         })

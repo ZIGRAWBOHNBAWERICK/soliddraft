@@ -296,7 +296,7 @@ pub(super) fn written_surfaces(body: &NumericalBody, dec: &mut Decider) -> Resul
 /// keeps the body's face order, and gives each further piece of a face a copy of its surface. So
 /// the faces that follow each other on one surface are a group in the model and in the file.
 /// Where the groups differ there is no telling whose each piece is, and there are no surfaces.
-fn model_surfaces(
+pub(super) fn model_surfaces(
     model: &catallax_topology::Model,
     body: catallax_topology::BodyId,
     key: impl Fn(catallax_topology::FaceId) -> String,
@@ -785,7 +785,7 @@ fn checked_topology(
     })
 }
 
-pub(super) fn export_step(opened: &Opened, _options: &StepOptions) -> KernelResult<StepExport> {
+pub(super) fn export_step(opened: &Opened, options: &StepOptions) -> KernelResult<StepExport> {
     let bytes = super::on_request_allowance(crate::RequestPolicy::Export, "export_step", |dec| {
         // What a step made is held as the file it wrote.
         if let Some(written) = &opened.written {
@@ -816,6 +816,7 @@ pub(super) fn export_step(opened: &Opened, _options: &StepOptions) -> KernelResu
     .map_err(|error| crate::query_error("export_step", error))?;
     let text = String::from_utf8(bytes)
         .map_err(|_| KernelError::InvalidInput("The imported solid could not be written as STEP.".into()))?;
+    let text = named_text(text, &options.product_name);
     let counts = step_counts(&text);
     Ok(StepExport {
         text,
@@ -839,6 +840,18 @@ pub(super) fn export_step(opened: &Opened, _options: &StepOptions) -> KernelResu
         },
         views: Vec::new(),
     })
+}
+
+/// Puts `name` in the STEP body's product and representation names, leaving the header alone.
+pub(super) fn named_text(text: String, name: &str) -> String {
+    let Some((header, data)) = text.split_once("DATA;") else { return text };
+    let quoted = format!("'{}'", name.replace('\'', "''"));
+    let data = data
+        .replace("PRODUCT('part','part'", &format!("PRODUCT({quoted},{quoted}"))
+        .replace("PRODUCT('catallax','catallax'", &format!("PRODUCT({quoted},{quoted}"))
+        .replace("ADVANCED_BREP_SHAPE_REPRESENTATION(''", &format!("ADVANCED_BREP_SHAPE_REPRESENTATION({quoted}"))
+        .replace("SHAPE_REPRESENTATION('catallax'", &format!("SHAPE_REPRESENTATION({quoted}"));
+    format!("{header}DATA;{data}")
 }
 
 /// Counts the faces, edges and vertices written in STEP text.

@@ -761,6 +761,16 @@ impl Approximate {
     fn surfaces(&self, dec: &mut Decider) -> Result<mesh::Surfaces<'_>, Refusal> {
         match &self.geometry {
             Geometry::Opened(opened) => imported::surfaces(opened, dec),
+            Geometry::Numerical(outcome) => {
+                let numerical = outcome.body();
+                let (model, body) = numerical.solid();
+                let keys: BTreeMap<_, _> = model
+                    .faces_of_body(body)
+                    .into_iter()
+                    .zip(numerical.definition().faces.iter().map(|face| face.key.clone()))
+                    .collect();
+                imported::model_surfaces(model, body, |face| keys[&face].clone(), dec)
+            }
             _ => imported::written_surfaces(
                 self.body().map_err(|_| Refusal::new("approximate.surfaces", "the body has no surfaces"))?,
                 dec,
@@ -830,6 +840,7 @@ impl Approximate {
             code: 0,
             message: e.to_string(),
         })?;
+        let text = imported::named_text(text, &options.product_name);
         let [faces, edges, vertices] = imported::step_counts(&text);
         Ok(StepExport {
             text,

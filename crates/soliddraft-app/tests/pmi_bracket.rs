@@ -131,7 +131,8 @@ fn tmp_imported_bracket_package_timing() {
     if let Some(body) = s.doc.model().body() {
         eprintln!("accuracy: {:?}", s.doc.kernel().body_accuracy(body));
         for (face, label) in s.doc.model().face_labels(body) {
-            eprintln!("face {:?} {:?}", face, label.map(|l| l.text));
+            let at = s.doc.named_face(face).map(|f| f.centroid);
+            eprintln!("face {:?} {:?} {:?}", face, label.map(|l| l.text), at);
         }
     }
     let dir = std::env::temp_dir().join(format!("sd-pkg-timing-{}", std::process::id()));

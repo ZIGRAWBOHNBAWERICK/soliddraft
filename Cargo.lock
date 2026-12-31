@@ -919,7 +919,6 @@ dependencies = [
  "catallax-numbers",
  "catallax-shapes",
  "catallax-trace",
- "libm",
 ]
 
 [[package]]
@@ -1006,6 +1005,7 @@ dependencies = [
  "catallax-recipe",
  "catallax-shapes",
  "catallax-topology",
+ "libm",
 ]
 
 [[package]]

@@ -1002,6 +1002,188 @@ fn model_items_on_a_broken_view_add_every_dimension_they_report() {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// A callout or leader note must keep the normal text gap from every dimension line,
+/// extension line, arrow and dimension text, not only from other text and view outlines.
+#[test]
+fn model_item_callout_text_clears_dimension_lines() {
+    use soliddraft_app::document::HoleParams;
+    use soliddraft_app::sketch::{ConstraintKind, DistanceKind, EntityKind, P2, PointRef, Sketch, solve};
+    use soliddraft_drawing::display::{Item, Owner, VAlign};
+    use soliddraft_drawing::library::Align;
+    use soliddraft_kernel_api::SurfaceKind;
+    use std::collections::HashSet;
+
+    let mut doc = Document::new("Plate", std::sync::Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new()));
+    let mut s = Sketch::new();
+    s.rectangle(P2::new(30.0, 20.0), 60.0, 40.0).unwrap();
+    let sk = doc
+        .apply(Command::AddSketch { plane: SketchPlane::Reference { plane: PlaneKind::Top, offset: 0.0 } })
+        .unwrap()
+        .unwrap();
+    doc.apply(Command::EditSketch { id: sk, sketch: s }).unwrap();
+    let params = ExtrudeParams { sketch: Some(sk), depth: 10.0, ..Default::default() };
+    doc.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
+    let face = doc
+        .faces
+        .iter()
+        .find(|f| f.surface == SurfaceKind::Plane && doc.face_plane(f.id).is_some_and(|p| p.normal.z > 0.999))
+        .expect("top face");
+    let face = doc.face_ref(face.id).unwrap();
+    let mut positions = Sketch::new();
+    for (u, v) in [(20.0, 20.0), (32.0, 20.0)] {
+        let id = positions.add(EntityKind::Point { p: P2::new(u, v) }, false);
+        positions.constrain(ConstraintKind::Distance {
+            a: PointRef::ORIGIN,
+            b: PointRef::new(id, 0),
+            kind: DistanceKind::Horizontal,
+            value: u,
+            label: P2::new(u / 2.0, v - 8.0),
+        });
+        positions.constrain(ConstraintKind::Distance {
+            a: PointRef::ORIGIN,
+            b: PointRef::new(id, 0),
+            kind: DistanceKind::Vertical,
+            value: v,
+            label: P2::new(u + 8.0, v / 2.0),
+        });
+    }
+    solve::solve(&mut positions, None, true);
+    let mut hole = HoleParams {
+        face: Some(face),
+        diameter: 10.0,
+        depth: soliddraft_kernel_api::HoleDepth::Through,
+        ..Default::default()
+    };
+    hole.position_sketch = Some(positions.clone());
+    hole.ensure_wizard();
+    let hole = hole.to_model().unwrap();
+    doc.apply(Command::AddHoleWithSketch { sketch: positions, hole }).unwrap();
+    doc.selection = None;
+    doc.dirty = false;
+
+    let root = std::env::temp_dir().join(format!("soliddraft-model-item-layout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("config")).unwrap();
+    soliddraft_app::file::set_config_dir(Some(root.join("config")));
+    let mut app = new_drawing(doc);
+    drawing(&mut app, DrawingAction::ModelItems);
+    settle(&mut app);
+    let drawing = &session(&app).doc.drawing;
+    let sheet = &drawing.sheets[0];
+    let style = soliddraft_drawing::library::template(sheet.template.as_str()).style_file();
+    let gap = style.text.gap;
+
+    let callouts: HashSet<_> = sheet
+        .annotations
+        .iter()
+        .filter(|a| matches!(a.body, AnnotationKind::HoleCallout { .. } | AnnotationKind::Note { .. }))
+        .map(|a| a.id)
+        .collect();
+    let dims: HashSet<_> =
+        sheet.annotations.iter().filter(|a| matches!(a.body, AnnotationKind::Dimension(_))).map(|a| a.id).collect();
+    let list = soliddraft_drawing::display::layout_sheet(drawing, 0);
+
+    #[derive(Clone, Copy, Debug)]
+    struct Rect {
+        x0: f64,
+        y0: f64,
+        x1: f64,
+        y1: f64,
+    }
+    let text_rect = |t: &soliddraft_drawing::display::TextItem, pad: f64| {
+        let w = soliddraft_drawing::display::text_width(&t.text, t.height);
+        let left = match t.halign {
+            Align::Left => 0.0,
+            Align::Centre => -w / 2.0,
+            Align::Right => -w,
+        };
+        let bottom = match t.valign {
+            VAlign::Bottom => 0.0,
+            VAlign::Centre => -t.height / 2.0,
+            VAlign::Top => -t.height,
+        };
+        let (s, c) = t.angle.to_radians().sin_cos();
+        let corners = [(left, bottom), (left + w, bottom), (left + w, bottom + t.height), (left, bottom + t.height)];
+        let mut r = Rect { x0: f64::INFINITY, y0: f64::INFINITY, x1: f64::NEG_INFINITY, y1: f64::NEG_INFINITY };
+        for (x, y) in corners {
+            let u = t.pos.u + x * c - y * s;
+            let v = t.pos.v + x * s + y * c;
+            r.x0 = r.x0.min(u - pad);
+            r.x1 = r.x1.max(u + pad);
+            r.y0 = r.y0.min(v - pad);
+            r.y1 = r.y1.max(v + pad);
+        }
+        r
+    };
+    let hits = |a: kurbo::Point, b: kurbo::Point, r: &Rect| {
+        let (dx, dy) = (b.x - a.x, b.y - a.y);
+        let (mut t0, mut t1): (f64, f64) = (0.0, 1.0);
+        for (p, q) in [(-dx, a.x - r.x0), (dx, r.x1 - a.x), (-dy, a.y - r.y0), (dy, r.y1 - a.y)] {
+            if p.abs() < 1e-12 {
+                if q < 0.0 {
+                    return false;
+                }
+            } else {
+                let u = q / p;
+                if p < 0.0 {
+                    if u > t1 {
+                        return false;
+                    }
+                    t0 = t0.max(u);
+                } else {
+                    if u < t0 {
+                        return false;
+                    }
+                    t1 = t1.min(u);
+                }
+            }
+        }
+        t0 <= t1
+    };
+
+    let mut boxes = Vec::new();
+    for item in &list.items {
+        if let Item::Text(t) = item
+            && let Owner::Annotation(id) = t.owner
+            && callouts.contains(&id)
+        {
+            assert!(t.angle.abs() < 1e-9, "callout/note text is horizontal: {}", t.text);
+            boxes.push((t.text.clone(), text_rect(t, gap * 0.99)));
+        }
+    }
+    assert!(!boxes.is_empty(), "the plate import gives a callout and a note");
+    let mut dim_lines = Vec::new();
+    let mut dim_boxes = Vec::new();
+    for item in &list.items {
+        if let Owner::Annotation(id) = item.owner()
+            && dims.contains(&id)
+        {
+            match item {
+                Item::Path(p) => {
+                    for poly in soliddraft_drawing::display::flatten(&p.path, 0.05) {
+                        for pair in poly.windows(2) {
+                            dim_lines.push((pair[0], pair[1]));
+                        }
+                    }
+                }
+                Item::Text(t) => dim_boxes.push((t.text.clone(), text_rect(t, gap * 0.99))),
+            }
+        }
+    }
+    assert!(!dim_lines.is_empty(), "the plate has dimension lines");
+    for (text, b) in &boxes {
+        for (a, c) in &dim_lines {
+            assert!(!hits(*a, *c, b), "callout text {text:?} touches a dimension line in {b:?}");
+        }
+        for (dim_text, d) in &dim_boxes {
+            let overlap = b.x0 < d.x1 && b.x1 > d.x0 && b.y0 < d.y1 && b.y1 > d.y0;
+            assert!(!overlap, "callout text {text:?} touches dimension text {dim_text:?}");
+        }
+    }
+    drop(app);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 /// A part edit leaves the front view's break above the flange: the view keeps its last
 /// line work. The break can still be removed, and the break tool still sets a new one
 /// from clicks on the view as drawn.

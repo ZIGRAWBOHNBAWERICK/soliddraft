@@ -1002,6 +1002,96 @@ impl Box2 {
     }
 }
 
+/// Whether a straight segment crosses or touches a box (Liang-Barsky, boundaries included).
+fn segment_hits_box(a: Point2, b: Point2, bx: &Box2) -> bool {
+    let (dx, dy) = (b.u - a.u, b.v - a.v);
+    let mut t0 = 0.0;
+    let mut t1 = 1.0;
+    for (p, q) in [(-dx, a.u - bx.x0), (dx, bx.x1 - a.u), (-dy, a.v - bx.y0), (dy, bx.y1 - a.v)] {
+        if p.abs() < 1e-12 {
+            if q < 0.0 {
+                return false;
+            }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 {
+                    return false;
+                }
+                if r > t0 {
+                    t0 = r;
+                }
+            } else {
+                if r < t0 {
+                    return false;
+                }
+                if r < t1 {
+                    t1 = r;
+                }
+            }
+        }
+    }
+    t0 <= t1
+}
+
+/// Whether a text box keeps the normal gap clear of every outline/text box and every
+/// dimension or leader line.
+fn clear_at(b: &Box2, occupied: &[Box2], segments: &[(Point2, Point2)], gap: f64) -> bool {
+    let padded = Box2 { x0: b.x0 - gap, y0: b.y0 - gap, x1: b.x1 + gap, y1: b.y1 + gap };
+    !occupied.iter().any(|o| o.overlaps(&padded)) && !segments.iter().any(|(a, c)| segment_hits_box(*a, *c, &padded))
+}
+
+/// The dimension line, its extension lines and any outside arrow tails of a placed linear
+/// dimension, in sheet coordinates.
+#[allow(clippy::too_many_arguments)]
+fn add_linear_lines(
+    out: &mut Vec<(Point2, Point2)>,
+    a: Point2,
+    b: Point2,
+    place: Point2,
+    orientation: LinearOrientation,
+    style: &StyleFile,
+    pos: Point2,
+) {
+    let sheet = |x: f64, y: f64| Point2::new(x + pos.u, y + pos.v);
+    let (du, dv, nu, nv, t) = match orientation {
+        LinearOrientation::Horizontal => (1.0, 0.0, 0.0, 1.0, place.v - a.v),
+        LinearOrientation::Vertical => (0.0, 1.0, -1.0, 0.0, -(place.u - a.u)),
+        LinearOrientation::Aligned => {
+            let (dx, dy) = (b.u - a.u, b.v - a.v);
+            let len = dx.hypot(dy).max(1e-9);
+            let (dux, duy) = (dx / len, dy / len);
+            let (nux, nuy) = (-duy, dux);
+            let t = (place.u - a.u) * nux + (place.v - a.v) * nuy;
+            (dux, duy, nux, nuy, t)
+        }
+    };
+    let (lu, lv) = (a.u + nu * t, a.v + nv * t);
+    let s2 = (b.u - a.u) * du + (b.v - a.v) * dv;
+    let (sa, sb) = if s2 >= 0.0 { (0.0, s2) } else { (s2, 0.0) };
+    let ea = (lu + du * sa, lv + dv * sa);
+    let eb = (lu + du * sb, lv + dv * sb);
+    out.push((sheet(ea.0, ea.1), sheet(eb.0, eb.1)));
+    for q in [a, b] {
+        let off = (q.u - a.u) * nu + (q.v - a.v) * nv;
+        let diff = t - off;
+        let sgn = if diff >= 0.0 { 1.0 } else { -1.0 };
+        if diff.abs() > style.lines.extension_gap {
+            let st = (q.u + nu * style.lines.extension_gap * sgn, q.v + nv * style.lines.extension_gap * sgn);
+            let en = (
+                q.u + nu * (diff + style.lines.extension_overshoot * sgn),
+                q.v + nv * (diff + style.lines.extension_overshoot * sgn),
+            );
+            out.push((sheet(st.0, st.1), sheet(en.0, en.1)));
+        }
+    }
+    let arrow = style.arrows.length;
+    if sb - sa < arrow * style.lines.inside_min {
+        out.push((sheet(ea.0 - du * 2.0 * arrow, ea.1 - dv * 2.0 * arrow), sheet(ea.0, ea.1)));
+        out.push((sheet(eb.0, eb.1), sheet(eb.0 + du * 2.0 * arrow, eb.1 + dv * 2.0 * arrow)));
+    }
+}
+
 /// Places the planned annotations: linear dimensions stacked outside their view, shorter
 /// spans nearer the outline, at the style's own offset and spacing, and callouts and
 /// leaders outside the view where their text crosses neither another text nor an outline.
@@ -1013,6 +1103,7 @@ fn place(drawing: &mut Drawing, sheet: usize, index: &PartIndex, plans: Vec<Plan
     // Every view outline on the sheet, in sheet coordinates, as something text must
     // stay clear of.
     let mut occupied: Vec<Box2> = Vec::new();
+    let mut segments: Vec<(Point2, Point2)> = Vec::new();
     if let Some(sh) = drawing.sheets.get(sheet) {
         for v in &sh.views {
             let [x0, y0, x1, y1] = v.geometry.bbox;
@@ -1130,6 +1221,14 @@ fn place(drawing: &mut Drawing, sheet: usize, index: &PartIndex, plans: Vec<Plan
             occupied.push(box2);
         }
     }
+    for (i, p) in plans.iter().enumerate() {
+        if let PlanBody::Dimension(DimensionKind::Linear { orientation }) = p.body
+            && p.anchors.len() >= 2
+        {
+            let (a, b) = (p.anchors[0].3, p.anchors[1].3);
+            add_linear_lines(&mut segments, a, b, placement[i], orientation, style, view_pos(p.view));
+        }
+    }
 
     // 2. Diameters, radii, hole callouts, chamfer dimensions and leader notes.
     let mut free: Vec<usize> = plans
@@ -1162,8 +1261,53 @@ fn place(drawing: &mut Drawing, sheet: usize, index: &PartIndex, plans: Vec<Plan
         let mid_u = (bbox[0] + bbox[2]) / 2.0;
         let preferred: f64 = if note || anchor.u >= mid_u { 1.0 } else { -1.0 };
         let sides = [preferred, -preferred];
-        let step = h + 1.5;
-        let mut chosen: Option<(Point2, Box2)> = None;
+        let step = h + 2.0 * th + 2.0;
+        let candidate = |pt: Point2| -> (Box2, Vec<(Point2, Point2)>) {
+            let right = pt.u >= anchor.u;
+            let sx = if right { 1.0 } else { -1.0 };
+            let local = if note {
+                Box2 { x0: pt.u, y0: pt.v - h, x1: pt.u + tw, y1: pt.v + 2.0 }
+            } else {
+                let text_u = pt.u + sx * (shoulder + 1.0);
+                let (y0, y1) = (pt.v - h / 2.0, pt.v + h / 2.0);
+                if right {
+                    Box2 { x0: text_u, y0, x1: text_u + tw, y1 }
+                } else {
+                    Box2 { x0: text_u - tw, y0, x1: text_u, y1 }
+                }
+            };
+            let shift = |q: Point2| Point2::new(q.u + pos.u, q.v + pos.v);
+            let mut leaders = Vec::new();
+            match &p.body {
+                PlanBody::Note { .. } => {
+                    if let Some(a) = p.anchors.first() {
+                        let attach =
+                            Point2::new(pt.u - if right { 1.0 } else { -1.0 }, pt.v - style.text.note_height / 2.0);
+                        leaders.push((shift(a.3), shift(attach)));
+                    }
+                }
+                PlanBody::Dimension(DimensionKind::Chamfer) if p.anchors.len() >= 2 => {
+                    let end = Point2::new(pt.u + sx * shoulder, pt.v);
+                    leaders.push((shift(anchor), shift(pt)));
+                    leaders.push((shift(pt), shift(end)));
+                }
+                PlanBody::Dimension(DimensionKind::Angular) => {
+                    if let Some(a) = p.anchors.first() {
+                        leaders.push((shift(a.3), shift(pt)));
+                    }
+                }
+                PlanBody::Dimension(DimensionKind::Diameter | DimensionKind::Radius) | PlanBody::HoleCallout => {
+                    if let Some(a) = p.anchors.first() {
+                        let end = Point2::new(pt.u + sx * shoulder, pt.v);
+                        leaders.push((shift(a.3), shift(pt)));
+                        leaders.push((shift(pt), shift(end)));
+                    }
+                }
+                _ => {}
+            }
+            (local.shifted(pos), leaders)
+        };
+        let mut chosen: Option<(Point2, Box2, Vec<(Point2, Point2)>)> = None;
         'outer: for extra in 0..12 {
             let outset = LEADER_OUTSET + f64::from(extra) * 6.0;
             for side in sides {
@@ -1179,36 +1323,52 @@ fn place(drawing: &mut Drawing, sheet: usize, index: &PartIndex, plans: Vec<Plan
                     };
                     let y = anchor.v + dy;
                     let pt = Point2::new(crate::part::round(x), crate::part::round(y));
-                    let elbow = pt;
-                    let box2 = if note {
-                        Box2 { x0: elbow.u, y0: elbow.v - h, x1: elbow.u + tw, y1: elbow.v + 2.0 }
-                    } else {
-                        let text_x = if side > 0.0 {
-                            Point2::new(elbow.u + shoulder + 1.0, elbow.v)
-                        } else {
-                            Point2::new(elbow.u - shoulder - 1.0, elbow.v)
-                        };
-                        if side > 0.0 {
-                            Box2 { x0: text_x.u, y0: text_x.v - h / 2.0, x1: text_x.u + tw, y1: text_x.v + h / 2.0 }
-                        } else {
-                            Box2 { x0: text_x.u - tw, y0: text_x.v - h / 2.0, x1: text_x.u, y1: text_x.v + h / 2.0 }
-                        }
-                    }
-                    .shifted(pos);
-                    if inside(&box2) && !occupied.iter().any(|o| o.overlaps(&box2)) {
-                        chosen = Some((pt, box2));
+                    let (box2, leaders) = candidate(pt);
+                    if inside(&box2) && clear_at(&box2, &occupied, &segments, gap) {
+                        chosen = Some((pt, box2, leaders));
                         break 'outer;
                     }
                 }
             }
         }
-        let (pt, box2) = chosen.unwrap_or_else(|| {
+        if chosen.is_none() {
+            let vmid = (bbox[1] + bbox[3]) / 2.0;
+            let vpreferred = if anchor.v >= vmid { 1.0 } else { -1.0 };
+            let step_x = tw * 0.5 + gap;
+            'vertical: for extra in 0..12 {
+                let outset = LEADER_OUTSET + f64::from(extra) * 6.0;
+                for side in [vpreferred, -vpreferred] {
+                    let edge = if side > 0.0 { bbox[3] } else { bbox[1] };
+                    let y = edge + side * outset;
+                    for k in 0..24i32 {
+                        let dx = if k == 0 {
+                            0.0
+                        } else if k % 2 == 1 {
+                            step_x * f64::from((k + 1) / 2)
+                        } else {
+                            -step_x * f64::from(k / 2)
+                        };
+                        let x = anchor.u + dx;
+                        let pt = Point2::new(crate::part::round(x), crate::part::round(y));
+                        let (box2, leaders) = candidate(pt);
+                        if inside(&box2) && clear_at(&box2, &occupied, &segments, gap) {
+                            chosen = Some((pt, box2, leaders));
+                            break 'vertical;
+                        }
+                    }
+                }
+            }
+        }
+        let (pt, box2, leaders) = chosen.unwrap_or_else(|| {
             let side = preferred;
             let edge = if side > 0.0 { bbox[2] } else { bbox[0] };
-            (Point2::new(edge + side * LEADER_OUTSET, anchor.v), Box2::from_center(anchor, 0.0, 0.0))
+            let pt = Point2::new(edge + side * LEADER_OUTSET, anchor.v);
+            let (box2, leaders) = candidate(pt);
+            (pt, box2, leaders)
         });
         placement[i] = pt;
         occupied.push(box2);
+        segments.extend(leaders);
     }
 
     let mut next = drawing.next_annotation_id();

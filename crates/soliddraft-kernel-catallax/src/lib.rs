@@ -849,6 +849,32 @@ impl CatallaxKernel {
                 );
                 return Ok(OpResult { body, record });
             }
+            Outcome::Model(model) => {
+                let parent_ids = parents.iter().map(|p| &p.ids).collect::<Vec<_>>();
+                let before = approximate_parent.as_deref();
+                let approximate = approximate::Approximate::fitted_model(
+                    &model,
+                    &parent_ids,
+                    before,
+                    &tags,
+                    selected_edges,
+                    &mut state.next,
+                )?;
+                let record = approximate.record(seq, tag, op, &parent_ids, before);
+                history.insert(seq, record.clone());
+                let body = BodyId::from_raw(state.id());
+                state.bodies.insert(
+                    body,
+                    Stored {
+                        steps,
+                        result,
+                        history: history.into_values().collect(),
+                        solid: None,
+                        approximate: Some(Arc::new(approximate)),
+                    },
+                );
+                return Ok(OpResult { body, record });
+            }
             Outcome::Tolerant(made) => {
                 let exact = parents.iter().map(|p| &p.ids).collect::<Vec<_>>();
                 let step = approximate::Step {
@@ -1746,6 +1772,8 @@ enum Outcome {
     Approximate(Arc<NumericalApplicationBody>),
     /// What a step made on a body as it stood, within a stated tolerance.
     Tolerant(Arc<catallax_features::TolerantEvaluation>),
+    /// A fitted body held as one body of the model.
+    Model(Arc<catallax_features::model_body::ModelBody>),
 }
 
 impl From<EvaluatedApplicationOutcome> for Outcome {
@@ -1754,6 +1782,7 @@ impl From<EvaluatedApplicationOutcome> for Outcome {
             EvaluatedApplicationOutcome::Exact(app) => Outcome::Exact(app.into()),
             EvaluatedApplicationOutcome::Numerical(body) => Outcome::Approximate(body),
             EvaluatedApplicationOutcome::Tolerant(body) => Outcome::Tolerant(body),
+            EvaluatedApplicationOutcome::Model(body) => Outcome::Model(body),
         }
     }
 }
@@ -3078,6 +3107,7 @@ impl Kernel for CatallaxKernel {
             let empty = match &evaluated.app {
                 Outcome::Exact(app) => is_empty(app),
                 Outcome::Approximate(outcome) => outcome.body().definition().faces.is_empty(),
+                Outcome::Model(model) => model.counts().faces == 0,
                 Outcome::Tolerant(_) => false,
             };
             if empty {

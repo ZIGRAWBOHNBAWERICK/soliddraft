@@ -83,7 +83,7 @@ pub(crate) fn feature_after() -> KernelError {
     KernelError::Unsupported(AFTER_APPROXIMATE_BODY.into())
 }
 
-fn entity_ids<'a, I: Copy>(
+pub(super) fn entity_ids<'a, I: Copy>(
     keys: impl Iterator<Item = &'a String>,
     before: Option<&BTreeMap<String, I>>,
     mut fresh: impl FnMut() -> I,
@@ -1076,7 +1076,7 @@ fn within(body: &NumericalBody) -> BodyAccuracy {
 }
 
 /// A decimal for `value`, exact when it terminates, else to 20 significant places.
-fn decimal(value: &Rational) -> String {
+pub(super) fn decimal(value: &Rational) -> String {
     let (lo, hi) = value.to_decimal_bounds(20);
     if lo == hi { lo } else { hi }
 }

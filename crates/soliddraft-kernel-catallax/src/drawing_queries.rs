@@ -307,13 +307,6 @@ pub(super) fn section_curves(k: &CatallaxKernel, body: BodyId, plane: &Plane) ->
     })
 }
 
-/// Whether a section's cutting plane stands at an angle to all three axes' planes: its
-/// normal is along no coordinate axis.
-pub(super) fn inclined(spec: &ViewSpec) -> bool {
-    let d = spec.direction;
-    [d.x, d.y, d.z].into_iter().filter(|c| c.abs() > 1e-9).count() > 1
-}
-
 /// The normal, towards the eye, of the plane through `spec.origin` and `along` that
 /// contains the view's up vector, in exact arithmetic: both points are on that plane to
 /// the last digit. The rounded direction of view only picks the side.
@@ -708,14 +701,6 @@ pub(super) fn direction(v: Vec3) -> KernelResult<RVector3> {
     let largest = [&v.x, &v.y, &v.z].into_iter().map(Rational::abs).max().expect("three components");
     let unit = |c: &Rational| c.checked_div(&largest).expect("the largest component is not zero");
     Ok(RVector3::new(unit(&v.x), unit(&v.y), unit(&v.z)))
-}
-
-pub(super) fn edge_id(solid: &Solid, edge: catallax_topology::EdgeId) -> KernelResult<EdgeId> {
-    solid.ids.edges.get(&edge).copied().ok_or_else(|| missing("edge"))
-}
-
-pub(super) fn face_id(solid: &Solid, face: catallax_topology::FaceId) -> KernelResult<FaceId> {
-    solid.ids.faces.get(&face).copied().ok_or_else(|| missing("face"))
 }
 
 /// The face on both sides of a seam.

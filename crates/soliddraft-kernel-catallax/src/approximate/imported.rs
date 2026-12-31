@@ -2,7 +2,7 @@
 
 use catallax_import::geometry_source::{AngleUnit, EntityId, ParsedStep, Topology as Source};
 use catallax_import::tolerant::admission::TolerantImport;
-use catallax_import::tolerant::edit::EditSolid;
+use catallax_import::tolerant::edit::{EditSolid, write_fitted};
 use catallax_import::tolerant::healing::HealingChange;
 use catallax_import::tolerant::native::NativeSurface;
 use catallax_import::tolerant::opened::{BodyView, OpenedStep};
@@ -103,13 +103,8 @@ fn sample_of(
     match opened.body(index) {
         Some(BodyView::Certified { model, body }) => {
             // The checked model is the actual healed geometry, not a certificate against the source.
-            let preview = catallax_mesh::preview_mesh_body(model, body, options, dec)?;
+            let preview = catallax_mesh::preview_body(model, body, options, dec)?;
             let keys = face_keys(model, body);
-            let shown: BTreeSet<_> =
-                preview.faces.iter().filter(|face| !face.triangles.is_empty()).map(|face| face.face).collect();
-            if model.faces_of_body(body).into_iter().any(|face| !shown.contains(&face)) {
-                return Err(Refusal::new(INCOMPLETE, "the healed model has an undisplayed face"));
-            }
             Ok(catallax_mesh::PreviewMesh {
                 positions: preview.positions,
                 triangles: preview
@@ -136,10 +131,25 @@ fn sample_of(
                         vertices: edge.vertices,
                     })
                     .collect(),
-                omitted: Vec::new(),
+                omitted: preview
+                    .omitted
+                    .into_iter()
+                    .map(|omission| match omission {
+                        catallax_mesh::PreviewOmission::Face { face, reason } => {
+                            catallax_mesh::PreviewOmission::Face { face: keys[&face].clone(), reason }
+                        }
+                        catallax_mesh::PreviewOmission::Edge { edge, reason } => {
+                            catallax_mesh::PreviewOmission::Edge { edge: entity_key(edge.index()), reason }
+                        }
+                    })
+                    .collect(),
             })
         }
-        Some(BodyView::Tolerant { import, body }) => catallax_mesh::preview_tolerant_body(import, body, options, dec),
+        Some(BodyView::Tolerant { import, body }) => {
+            let filled = import.filled_to_draw(body, dec)?;
+            let preview = catallax_mesh::preview_body(&filled.model, filled.body, options, dec)?;
+            Ok(preview.named(&filled))
+        }
         Some(BodyView::Numerical(body)) => catallax_mesh::preview_numerical_body(body, options, dec),
         _ => Err(Refusal::new(INCOMPLETE, "the selected source body has no admitted display geometry")),
     }
@@ -193,13 +203,13 @@ pub(super) fn surfaces_of<'a>(
 /// Every face's surface as its STEP file holds it, which is where it can be sampled.
 pub(super) fn written_surfaces(body: &NumericalBody, dec: &mut Decider) -> Result<mesh::Surfaces<'static>, Refusal> {
     let mut surfaces = mesh::Surfaces::new();
-    let step = catallax_step::numerical::build(body, &Default::default(), dec)?;
-    let source = ParsedStep::read(step.bytes(), dec)
+    let written = write_fitted(body, None, dec)?;
+    let source = ParsedStep::read(&written.bytes, dec)
         .map_err(|_| Refusal::new("approximate.surfaces", "the written body could not be read back"))?;
     let keys: BTreeMap<String, &str> =
         body.definition().faces.iter().map(|face| (step_string(&face.key), face.key.as_str())).collect();
     let millimetre = Rational::from_ratio(1, 1).expect("one");
-    for (entity, label) in entity_labels(step.bytes(), &["ADVANCED_FACE"]) {
+    for (entity, label) in entity_labels(&written.bytes, &["ADVANCED_FACE"]) {
         let Some(key) = keys.get(&label) else { continue };
         let Some(entity) = entity.strip_prefix('#').and_then(|name| name.parse().ok()) else { continue };
         if let Ok(Source::Face { surface: Some(surface), .. }) = source.topology(entity, dec) {
@@ -704,7 +714,7 @@ fn checked_topology(
     })
 }
 
-pub(super) fn export_step(opened: &Opened, options: &StepOptions) -> KernelResult<StepExport> {
+pub(super) fn export_step(opened: &Opened, _options: &StepOptions) -> KernelResult<StepExport> {
     let bytes = super::on_request_allowance(crate::RequestPolicy::Export, "export_step", |dec| {
         // What a step made is held as the file it wrote.
         if let Some(written) = &opened.written {
@@ -727,16 +737,7 @@ pub(super) fn export_step(opened: &Opened, options: &StepOptions) -> KernelResul
                 }
             }
             Some(BodyView::Tolerant { import, body }) => import.export_body(body, dec).map_err(error)?.into_bytes(),
-            Some(BodyView::Numerical(body)) => catallax_step::numerical::build(
-                body,
-                &catallax_step::numerical::NumericalStepOptions {
-                    product_name: options.product_name.clone(),
-                    ..Default::default()
-                },
-                dec,
-            )?
-            .bytes()
-            .to_vec(),
+            Some(BodyView::Numerical(body)) => write_fitted(body, None, dec)?.bytes,
             _ => return Err(Refusal::new("import.not-solid", "the selected body has no admitted solid geometry")),
         };
         Ok(bytes)
@@ -744,15 +745,7 @@ pub(super) fn export_step(opened: &Opened, options: &StepOptions) -> KernelResul
     .map_err(|error| crate::query_error("export_step", error))?;
     let text = String::from_utf8(bytes)
         .map_err(|_| KernelError::InvalidInput("The imported solid could not be written as STEP.".into()))?;
-    let mut counts = [0; 3];
-    for statement in super::statements(&text) {
-        let Some((_, definition)) = statement.split_once('=') else { continue };
-        for (index, kind) in ["ADVANCED_FACE(", "EDGE_CURVE(", "VERTEX_POINT("].iter().enumerate() {
-            if definition.trim_start().starts_with(kind) {
-                counts[index] += 1;
-            }
-        }
-    }
+    let counts = step_counts(&text);
     Ok(StepExport {
         text,
         report: StepReport {
@@ -777,7 +770,21 @@ pub(super) fn export_step(opened: &Opened, options: &StepOptions) -> KernelResul
     })
 }
 
-pub(super) fn error(error: catallax_import::tolerant::Error) -> Refusal {
+/// Counts the faces, edges and vertices written in STEP text.
+pub(super) fn step_counts(text: &str) -> [usize; 3] {
+    let mut counts = [0; 3];
+    for statement in super::statements(text) {
+        let Some((_, definition)) = statement.split_once('=') else { continue };
+        for (index, kind) in ["ADVANCED_FACE(", "EDGE_CURVE(", "VERTEX_POINT("].iter().enumerate() {
+            if definition.trim_start().starts_with(kind) {
+                counts[index] += 1;
+            }
+        }
+    }
+    counts
+}
+
+pub(crate) fn error(error: catallax_import::tolerant::Error) -> Refusal {
     match error {
         catallax_import::tolerant::Error::Numerical(error) => error,
         catallax_import::tolerant::Error::Source(_) => {

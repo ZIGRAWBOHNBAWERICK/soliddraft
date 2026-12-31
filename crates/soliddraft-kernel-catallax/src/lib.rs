@@ -56,7 +56,7 @@ mod evaluated;
 mod handover;
 #[cfg(feature = "numerical-stand-in")]
 mod stand_in;
-use catallax_mesh::{MeshOptions, PreviewMesh, PreviewOptions, preview_mesh_body};
+use catallax_mesh::{MeshOptions, PreviewMesh, PreviewOptions};
 use catallax_numbers::{Decider, Rational};
 use catallax_recipe::StepId;
 pub(crate) use evaluated::{AppBody, Exact};
@@ -553,7 +553,8 @@ impl Solid {
             let built = self.app.checkpoint.built();
             let mut decider = Decider::default();
             let span = catallax_numbers::OperationSpan::begin("brep", &query, query, &decider);
-            let result = preview_mesh_body(&built.model, built.result, &PreviewOptions::from(options), &mut decider);
+            let result =
+                catallax_mesh::preview_body(&built.model, built.result, &PreviewOptions::from(options), &mut decider);
             span.finish(&decider, result.as_ref().err(), None);
             Ok(result.ok())
         })

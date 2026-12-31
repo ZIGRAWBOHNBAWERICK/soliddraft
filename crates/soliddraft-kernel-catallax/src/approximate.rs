@@ -19,7 +19,7 @@ use soliddraft_kernel_api::*;
 use crate::{RequestPolicy, convert, sheet::Sheet, weight};
 
 mod gaps;
-mod imported;
+pub(crate) mod imported;
 mod mesh;
 mod reading;
 mod shapes;
@@ -821,25 +821,18 @@ impl Approximate {
             .filter(|limit| limit.sign() == catallax_numbers::Sign::Positive)
             .ok_or_else(|| KernelError::InvalidInput("the STEP tolerance must be a positive number".into()))?;
         let body = self.body()?;
-        let product = if options.product_name.trim().is_empty() { "part" } else { options.product_name.as_str() };
-        let step_options = catallax_step::numerical::NumericalStepOptions {
-            product_name: product.to_owned(),
-            max_scalar_rounding_error_mm: limit.clone(),
-            ..Default::default()
-        };
-        let step = on_request_allowance(RequestPolicy::Export, "export_step", |dec| {
-            catallax_step::numerical::build(body, &step_options, dec)
+        let written = on_request_allowance(RequestPolicy::Export, "export_step", |dec| {
+            catallax_import::tolerant::edit::write_fitted(body, Some(&limit), dec)
         })
         .map_err(|error| crate::query_error("export_step", error))?;
-        let report = step.report();
-        let rounding = &report.max_scalar_rounding_error_mm;
-        let [faces, edges, vertices] = report.counts;
+        let text = String::from_utf8(written.bytes).map_err(|e| KernelError::QueryFailed {
+            query: "export_step".into(),
+            code: 0,
+            message: e.to_string(),
+        })?;
+        let [faces, edges, vertices] = imported::step_counts(&text);
         Ok(StepExport {
-            text: String::from_utf8(step.bytes().to_vec()).map_err(|e| KernelError::QueryFailed {
-                query: "export_step".into(),
-                code: 0,
-                message: e.to_string(),
-            })?,
+            text,
             report: StepReport {
                 max_deviation: NOT_ESTABLISHED.into(),
                 max_deviation_mm: 0.0,
@@ -860,7 +853,7 @@ impl Approximate {
                 tolerant: self.opened_solid(),
                 approximate: Some(ApproximateStep {
                     tolerance_mm: body.options().tolerance_mm.to_f64_nearest(),
-                    max_length_rounding_mm: crate::step::f64_up(rounding),
+                    max_length_rounding_mm: crate::step::f64_up(&written.rounding_mm),
                 }),
             },
             views: Vec::new(),

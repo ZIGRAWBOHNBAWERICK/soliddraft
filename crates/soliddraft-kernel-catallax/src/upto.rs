@@ -36,14 +36,11 @@ pub(crate) fn extrude(
         let state = kernel.state()?;
         let (target_step, profile_step) = (state.step(target)?, state.step(profile)?);
         let native = match face {
-            None => {
-                state.feature_solid(target)?;
-                catallax_recipe::Operation::ExtrudeNext {
-                    target: target_step,
-                    profile: profile_step,
-                    direction: exact.clone(),
-                }
-            }
+            None => catallax_recipe::Operation::ExtrudeNext {
+                target: target_step,
+                profile: profile_step,
+                direction: exact.clone(),
+            },
             Some(limit) => catallax_recipe::Operation::ExtrudeTo {
                 target: target_step,
                 profile: profile_step,

@@ -6,14 +6,14 @@ use catallax_shapes::spline_tools::{RationalPoint, RationalSplineCurve, Rational
 use catallax_shapes::{Curve, RationalPatch, Surface};
 use catallax_topology::Sense;
 use catallax_topology::numerical::{
-    CopyTag, NumericalBody, NumericalDefinition, NumericalEdge, NumericalFace, NumericalOptions, NumericalTrim,
+    Admission, CopyTag, NumericalDefinition, NumericalEdge, NumericalFace, NumericalOptions, NumericalTrim,
     NumericalVertex, build_surface,
 };
 use catallax_trace::{spline, surface_extend, vector::Vector2};
 
 pub(crate) struct Sheet {
     source: RationalSplineSurface,
-    body: NumericalBody,
+    body: Admission,
 }
 
 fn failure(detail: impl Into<String>) -> Refusal {
@@ -93,7 +93,7 @@ impl Sheet {
         &self.source
     }
 
-    pub(crate) fn body(&self) -> &NumericalBody {
+    pub(crate) fn body(&self) -> &Admission {
         &self.body
     }
 

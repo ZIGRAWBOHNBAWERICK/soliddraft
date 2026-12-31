@@ -210,7 +210,7 @@ impl Approximate {
     /// of a use is how far the edge's curve is from its trace on the face at the same parameter.
     /// Where the two run at different speeds both can be on the face and yet far apart, so it says
     /// how wide the gap is at most.
-    fn of_numerical(&self, body: &NumericalBody) -> Option<Vec<Reading>> {
+    fn of_numerical(&self, body: &Admission) -> Option<Vec<Reading>> {
         let definition = body.definition();
         let on_curve = |edge: usize, parameters: &[Rational]| -> Option<Vec3> {
             let curve: &catallax_shapes::Curve = &definition.edges[edge].curve;
@@ -256,7 +256,7 @@ impl Approximate {
                 NumericalCheck::ProvedRange { range, upper_mm, .. } => {
                     let (face, edge) = uses.next()?;
                     let upper = upper_mm.to_f64_nearest();
-                    found[edge].face(*face?, upper, || on_curve(edge, range));
+                    found[edge].face(*face?, upper, || on_curve(edge, &range[..]));
                 }
                 _ => {}
             }

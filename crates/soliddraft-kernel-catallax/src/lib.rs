@@ -50,7 +50,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
-use catallax_app::{Error, EvaluatedApplicationOutcome, NumericalApplicationBody};
+use catallax_app::{Error, EvaluatedApplicationOutcome};
 
 mod evaluated;
 mod handover;
@@ -179,6 +179,12 @@ impl Stored {
     fn came_from_file(&self) -> bool {
         let read = [OpKind::ImportStep.name(), OpKind::ImportIges.name()];
         self.steps.values().any(|step| step["op"].as_str().is_some_and(|op| read.contains(&op)))
+    }
+
+    /// Whether the body is as its file left it, with no feature after the import.
+    fn directly_from_file(&self) -> bool {
+        let read = [OpKind::ImportStep.name(), OpKind::ImportIges.name()];
+        self.steps.values().next_back().is_some_and(|step| step["op"].as_str().is_some_and(|op| read.contains(&op)))
     }
 
     /// Whether this body is a closed triangle mesh as it was read or combined: an imported
@@ -826,29 +832,6 @@ impl CatallaxKernel {
         }
         let app = match app {
             Outcome::Exact(app) => app,
-            Outcome::Approximate(outcome) => {
-                let parent_ids = parents.iter().map(|p| &p.ids).collect::<Vec<_>>();
-                if outcome.body().definition().faces.is_empty() {
-                    return Err(KernelError::Unsupported(NOTHING_LEFT.into()));
-                }
-                let before = approximate_parent.as_deref();
-                let approximate =
-                    approximate::Approximate::new(outcome, &parent_ids, before, &tags, selected_edges, &mut state.next);
-                let record = approximate.record(seq, tag, op, &parent_ids, before);
-                history.insert(seq, record.clone());
-                let body = BodyId::from_raw(state.id());
-                state.bodies.insert(
-                    body,
-                    Stored {
-                        steps,
-                        result,
-                        history: history.into_values().collect(),
-                        solid: None,
-                        approximate: Some(Arc::new(approximate)),
-                    },
-                );
-                return Ok(OpResult { body, record });
-            }
             Outcome::Model(model) => {
                 let parent_ids = parents.iter().map(|p| &p.ids).collect::<Vec<_>>();
                 let before = approximate_parent.as_deref();
@@ -1034,40 +1017,30 @@ impl CatallaxKernel {
         let approximate_of = |body: &BodyId| state.bodies.get(body).and_then(|s| s.approximate.as_ref());
         let approximates = || inputs.iter().chain(context).filter_map(approximate_of);
         let by_recipe = way == Way::Recipe && approximates().all(|a| a.numerical());
-        let goes_on = if by_recipe {
-            matches!(
-                op,
-                OpKind::Hole
-                    | OpKind::Union
-                    | OpKind::Subtract
-                    | OpKind::Fillet
-                    | OpKind::Chamfer
-                    | OpKind::Pattern
-                    | OpKind::Mirror
-                    | OpKind::Bend
-                    | OpKind::Twist
-            )
-        } else {
-            matches!(
-                op,
-                OpKind::Hole
-                    | OpKind::Union
-                    | OpKind::Subtract
-                    | OpKind::Intersect
-                    | OpKind::Fillet
-                    | OpKind::Chamfer
-                    | OpKind::Pattern
-                    | OpKind::Mirror
-                    | OpKind::Shell
-                    | OpKind::Offset
-                    | OpKind::Split
-                    | OpKind::ExtrudeTo
-            )
-        };
+        // Every body known only within a tolerance goes on through the engine's own
+        // construction for these steps, whether opened, fitted or a model body.
+        let goes_on = matches!(
+            op,
+            OpKind::Hole
+                | OpKind::Union
+                | OpKind::Subtract
+                | OpKind::Intersect
+                | OpKind::Fillet
+                | OpKind::Chamfer
+                | OpKind::Pattern
+                | OpKind::Mirror
+                | OpKind::Shell
+                | OpKind::Offset
+                | OpKind::Draft
+                | OpKind::Split
+                | OpKind::ExtrudeTo
+                | OpKind::Bend
+                | OpKind::Twist
+        );
         if !goes_on && let Some(body) = approximates().max_by_key(|a| a.opened_solid()) {
             return Err(if body.opened_solid() { body.needs_exact() } else { approximate::feature_after() });
         }
-        let approximate_parent = inputs.iter().find_map(|body| approximate_of(body).cloned());
+        let approximate_parent = inputs.iter().chain(context).find_map(|body| approximate_of(body).cloned());
         let mut steps = BTreeMap::new();
         // The exact ones among them. For the build, a body that goes on as it stands is one step.
         let mut read = BTreeMap::new();
@@ -1149,6 +1122,8 @@ impl CatallaxKernel {
         let offered = state.offered.clone();
         let keeping = state.kept.is_some();
         let stand_in = state.stand_in.clone();
+        let approximate_from_file =
+            inputs.iter().chain(context).any(|body| state.bodies.get(body).is_some_and(Stored::directly_from_file));
         drop(state);
         let mut before = Vec::with_capacity(standing.len());
         let mut opened = catallax_features::OpenedFiles::new();
@@ -1179,7 +1154,8 @@ impl CatallaxKernel {
             capture.then_some(&mut questions),
             &offered,
             &stand_in,
-        );
+        )
+        .map_err(|error| tolerance_refusal(op, approximate_parent.as_deref(), approximate_from_file, error));
         // An approximate input never yields a body passed off as exact, and a recipe that gave
         // up its own construction leaves the step to the body as it stands.
         let built = built.and_then(|built| match built.0 {
@@ -1201,7 +1177,7 @@ impl CatallaxKernel {
             list.push((key, bytes, None));
         }
         if matches!(&built, Ok((Outcome::Exact(app), _, _, _, _)) if matches!(app.checkpoint, Exact::Checkpoint(_)))
-            || matches!(&built, Ok((Outcome::Approximate(_) | Outcome::Tolerant(_), _, _, _, _)))
+            || matches!(&built, Ok((Outcome::Model(_) | Outcome::Tolerant(_), _, _, _, _)))
         {
             state.fresh += 1;
         }
@@ -1305,8 +1281,13 @@ impl CatallaxKernel {
         let (within, opened, from_file) = {
             let state = self.state()?;
             let from_file = bodies.iter().any(|body| state.bodies.get(body).is_some_and(Stored::came_from_file));
-            let within: Vec<bool> =
-                bodies.iter().filter_map(|body| Some(state.within_tolerance(*body)?.opened_solid())).collect();
+            let within: Vec<bool> = bodies
+                .iter()
+                .filter_map(|body| {
+                    let approximate = state.within_tolerance(*body)?;
+                    Some(approximate.opened_solid() && !approximate.numerical())
+                })
+                .collect();
             (!within.is_empty(), within.contains(&true), from_file)
         };
         if opened || (within && !own) {
@@ -1511,7 +1492,38 @@ fn stopped_short(built: &catallax_features::Built, step: &str) -> Option<KernelE
 
 /// An extrusion that cannot start or end on the picked face: what, and what to do instead.
 const LIMIT_FACE: (&str, &str) =
-    ("The extrusion cannot start or end on that face", "pick a flat face or give it a depth");
+    ("The extrusion cannot start or end on that face", "give it a depth or use up to a face instead");
+
+/// A refusal that is really the tolerance the input body is known within, worded for what
+/// the user can do: an imported body asks for another shape, a fitted feature asks to be
+/// added before the feature that made it.
+fn tolerance_refusal(
+    op: OpKind,
+    approximate: Option<&approximate::Approximate>,
+    from_file: bool,
+    error: KernelError,
+) -> KernelError {
+    let Some(_approximate) = approximate else { return error };
+    let no_way = error == approximate::feature_after();
+    let unsupported_limit = error == KernelError::cannot(LIMIT_FACE.0, LIMIT_FACE.1);
+    let tolerant_draft = matches!(
+        &error,
+        KernelError::Failed { op: OpKind::Draft, message, .. }
+            if message.starts_with("tolerant.") || message.starts_with("recipe.wrong-role")
+    );
+    let tolerance = no_way || (!from_file && (tolerant_draft || (op == OpKind::ExtrudeTo && unsupported_limit)));
+    if !tolerance {
+        return error;
+    }
+    if from_file {
+        KernelError::cannot(
+            "This operation needs a shape known exactly, and this one is known only within a tolerance",
+            "use another shape",
+        )
+    } else {
+        approximate::feature_after()
+    }
+}
 
 fn is_empty(app: &AppBody) -> bool {
     app.is_empty()
@@ -1769,7 +1781,6 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
 /// What a build made: exact geometry, or geometry built within a stated tolerance.
 enum Outcome {
     Exact(AppBody),
-    Approximate(Arc<NumericalApplicationBody>),
     /// What a step made on a body as it stood, within a stated tolerance.
     Tolerant(Arc<catallax_features::TolerantEvaluation>),
     /// A fitted body held as one body of the model.
@@ -1780,7 +1791,6 @@ impl From<EvaluatedApplicationOutcome> for Outcome {
     fn from(outcome: EvaluatedApplicationOutcome) -> Self {
         match outcome {
             EvaluatedApplicationOutcome::Exact(app) => Outcome::Exact(app.into()),
-            EvaluatedApplicationOutcome::Numerical(body) => Outcome::Approximate(body),
             EvaluatedApplicationOutcome::Tolerant(body) => Outcome::Tolerant(body),
             EvaluatedApplicationOutcome::Model(body) => Outcome::Model(body),
         }
@@ -3098,7 +3108,6 @@ impl Kernel for CatallaxKernel {
     fn shell_all_faces(&self, body: BodyId, thickness: f64) -> KernelResult<()> {
         self.observe("shell", || {
             let state = self.state()?;
-            state.feature_solid(body)?;
             let base = state.get(body)?.result.clone();
             let native = shell::all_faces(state.step(body)?, thickness)?;
             let step = json!({"op":"native","base":base,"native":native});
@@ -3106,7 +3115,6 @@ impl Kernel for CatallaxKernel {
             drop(state);
             let empty = match &evaluated.app {
                 Outcome::Exact(app) => is_empty(app),
-                Outcome::Approximate(outcome) => outcome.body().definition().faces.is_empty(),
                 Outcome::Model(model) => model.counts().faces == 0,
                 Outcome::Tolerant(_) => false,
             };
@@ -3364,14 +3372,14 @@ impl Kernel for CatallaxKernel {
 
     fn draft(&self, tag: &OpTag, body: BodyId, faces: &[FaceId], params: &Draft) -> KernelResult<OpResult> {
         self.observe("draft", || {
-            let state = self.state()?;
-            let solid = state.feature_solid(body)?;
             if faces.is_empty() {
                 return Err(KernelError::InvalidInput("a draft needs at least one face".into()));
             }
+            let refs = self.face_edit_refs(body, faces, Way::Recipe)?;
+            let state = self.state()?;
             let native = catallax_recipe::Operation::Draft {
                 body: state.step(body)?,
-                faces: faces.iter().map(|f| solid.face_ref(*f, body)).collect::<KernelResult<Vec<_>>>()?,
+                faces: refs,
                 pull: native::vector(params.pull, "pull direction")?,
                 neutral: native::plane(params.neutral_origin, params.neutral_normal, "neutral plane")?,
                 angle: native::degrees(params.angle_deg, "draft angle")?,

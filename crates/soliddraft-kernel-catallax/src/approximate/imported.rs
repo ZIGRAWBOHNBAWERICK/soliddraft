@@ -53,6 +53,9 @@ impl Approximate {
         let left_out = left_out.collect();
         Ok(Self {
             geometry: Geometry::Opened(Opened { file: opened, bodies: vec![index], written: None, left_out }),
+            recipe_built: false,
+            rounding_mm: None,
+            recipe_origins: BTreeMap::new(),
             stated: Some(BodyAccuracy::Tolerant),
             faces,
             edges,
@@ -101,17 +104,29 @@ impl Approximate {
         let vertices = entity_ids(outline.vertices.iter().map(|vertex| &vertex.0), before.map(|b| &b.vertices), || {
             VertexId::from_raw(id())
         });
+        let recipe_origins: BTreeMap<FaceId, Vec<catallax_recipe::Origin>> =
+            faces.iter().filter_map(|(key, face)| Some((*face, published.origins.get(key)?.clone()))).collect();
+        let before_origins: BTreeMap<catallax_recipe::Origin, Vec<Origin>> = before
+            .into_iter()
+            .flat_map(|before| {
+                before.recipe_origins.iter().flat_map(|(face, origins)| {
+                    let named = before.face_origins.get(face).cloned().unwrap_or_default();
+                    origins.iter().map(move |origin| (origin.clone(), named.clone()))
+                })
+            })
+            .collect();
         let face_origins = faces
             .iter()
             .map(|(key, face)| {
-                let mut named: Vec<Origin> = published
-                    .origins
-                    .get(key)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|origin| convert::named_origin_for_edges(origin, parents, tags, selected_edges))
-                    .chain(before.and_then(|b| b.face_origins.get(face)).into_iter().flatten().cloned())
-                    .collect();
+                let mut named = Vec::new();
+                for origin in published.origins.get(key).into_iter().flatten() {
+                    if let Some(origin) = convert::named_origin_for_edges(origin, parents, tags, selected_edges) {
+                        named.push(origin);
+                    } else if let Some(carried) = before_origins.get(origin) {
+                        named.extend(carried.iter().cloned());
+                    }
+                }
+                named.extend(before.and_then(|b| b.face_origins.get(face)).into_iter().flatten().cloned());
                 named.sort();
                 named.dedup();
                 (*face, named)
@@ -124,6 +139,9 @@ impl Approximate {
                 written: Some(Arc::new(published.bytes)),
                 left_out: Vec::new(),
             }),
+            recipe_built: true,
+            rounding_mm: Some(published.rounding_mm),
+            recipe_origins,
             stated: Some(BodyAccuracy::Approximate { tolerance_mm: super::decimal(body.tolerance_mm()) }),
             faces,
             edges,
@@ -221,9 +239,60 @@ fn sample_of(
             let preview = catallax_mesh::preview_body(&filled.model, filled.body, options, dec)?;
             Ok(preview.named(&filled))
         }
-        Some(BodyView::Numerical(body)) => catallax_mesh::preview_numerical_body(body, options, dec),
+        Some(BodyView::Numerical(body)) => sample_numerical(body, options, dec),
         _ => Err(Refusal::new(INCOMPLETE, "the selected source body has no admitted display geometry")),
     }
+}
+
+/// The display of a numerical body through the one model drawing, by its definition keys.
+pub(super) fn sample_numerical(
+    body: &Admission,
+    options: &PreviewOptions,
+    dec: &mut Decider,
+) -> Result<Sample, Refusal> {
+    let (model, id) = body.solid();
+    let face_keys: BTreeMap<_, _> =
+        model.faces_of_body(id).into_iter().zip(body.definition().faces.iter().map(|face| face.key.clone())).collect();
+    let edge_keys: BTreeMap<_, _> =
+        model.edges_of_body(id).into_iter().zip(body.definition().edges.iter().map(|edge| edge.key.clone())).collect();
+    let preview = catallax_mesh::preview_body(model, id, options, dec)?;
+    Ok(catallax_mesh::PreviewMesh {
+        positions: preview.positions,
+        triangles: preview
+            .triangles
+            .into_iter()
+            .map(|triangle| catallax_mesh::Triangle {
+                vertices: triangle.vertices,
+                face: face_keys[&triangle.face].clone(),
+            })
+            .collect(),
+        faces: preview
+            .faces
+            .into_iter()
+            .map(|face| catallax_mesh::PreviewFace { face: face_keys[&face.face].clone(), triangles: face.triangles })
+            .collect(),
+        edges: preview
+            .edges
+            .into_iter()
+            .map(|edge| catallax_mesh::PreviewEdge {
+                edge: edge_keys.get(&edge.edge).cloned().unwrap_or_else(|| entity_key(edge.edge.index())),
+                vertices: edge.vertices,
+            })
+            .collect(),
+        omitted: preview
+            .omitted
+            .into_iter()
+            .map(|omission| match omission {
+                catallax_mesh::PreviewOmission::Face { face, reason } => {
+                    catallax_mesh::PreviewOmission::Face { face: face_keys[&face].clone(), reason }
+                }
+                catallax_mesh::PreviewOmission::Edge { edge, reason } => catallax_mesh::PreviewOmission::Edge {
+                    edge: edge_keys.get(&edge).cloned().unwrap_or_else(|| entity_key(edge.index())),
+                    reason,
+                },
+            })
+            .collect(),
+    })
 }
 
 /// The file's number for the surface under the face it numbers `face`.
@@ -261,7 +330,15 @@ pub(super) fn surfaces_of<'a>(
                 }
             }
         }
-        Some(BodyView::Numerical(body)) => return written_surfaces(body, dec),
+        Some(BodyView::Numerical(body)) => {
+            let (model, id) = body.solid();
+            let keys: BTreeMap<_, _> = model
+                .faces_of_body(id)
+                .into_iter()
+                .zip(body.definition().faces.iter().map(|face| face.key.clone()))
+                .collect();
+            return model_surfaces(model, id, |face| keys[&face].clone(), dec);
+        }
         Some(BodyView::Certified { model, body }) => {
             let keys = face_keys(model, body);
             return model_surfaces(model, body, |face| keys[&face].clone(), dec);
@@ -272,26 +349,6 @@ pub(super) fn surfaces_of<'a>(
 }
 
 /// Every face's surface as its STEP file holds it, which is where it can be sampled.
-pub(super) fn written_surfaces(body: &NumericalBody, dec: &mut Decider) -> Result<mesh::Surfaces<'static>, Refusal> {
-    let mut surfaces = mesh::Surfaces::new();
-    let written = write_fitted(body, None, dec)?;
-    let source = ParsedStep::read(&written.bytes, dec)
-        .map_err(|_| Refusal::new("approximate.surfaces", "the written body could not be read back"))?;
-    let keys: BTreeMap<String, &str> =
-        body.definition().faces.iter().map(|face| (step_string(&face.key), face.key.as_str())).collect();
-    let millimetre = Rational::from_ratio(1, 1).expect("one");
-    for (entity, label) in entity_labels(&written.bytes, &["ADVANCED_FACE"]) {
-        let Some(key) = keys.get(&label) else { continue };
-        let Some(entity) = entity.strip_prefix('#').and_then(|name| name.parse().ok()) else { continue };
-        if let Ok(Source::Face { surface: Some(surface), .. }) = source.topology(entity, dec) {
-            let surface =
-                NativeSurface::from_source(&source, surface, &millimetre, AngleUnit::Radians, dec).map_err(error)?;
-            surfaces.insert((*key).to_owned(), mesh::Surface::Read(Box::new(surface)));
-        }
-    }
-    Ok(surfaces)
-}
-
 /// Every face's surface of a checked model, as its STEP file holds it, by `key`. The writer
 /// keeps the body's face order, and gives each further piece of a face a copy of its surface. So
 /// the faces that follow each other on one surface are a group in the model and in the file.
@@ -390,7 +447,7 @@ fn spline_in_line(spline: &catallax_import::StepSplineCurve) -> bool {
 }
 
 /// Whether the edge of a numerical body is straight.
-pub(super) fn straight_edge(body: &NumericalBody, key: &str) -> bool {
+pub(super) fn straight_edge(body: &Admission, key: &str) -> bool {
     body.definition().edges.iter().find(|edge| edge.key == key).is_some_and(|edge| in_line(&edge.curve))
 }
 
@@ -846,12 +903,131 @@ pub(super) fn export_step(opened: &Opened, options: &StepOptions) -> KernelResul
 pub(super) fn named_text(text: String, name: &str) -> String {
     let Some((header, data)) = text.split_once("DATA;") else { return text };
     let quoted = format!("'{}'", name.replace('\'', "''"));
-    let data = data
-        .replace("PRODUCT('part','part'", &format!("PRODUCT({quoted},{quoted}"))
-        .replace("PRODUCT('catallax','catallax'", &format!("PRODUCT({quoted},{quoted}"))
-        .replace("ADVANCED_BREP_SHAPE_REPRESENTATION(''", &format!("ADVANCED_BREP_SHAPE_REPRESENTATION({quoted}"))
-        .replace("SHAPE_REPRESENTATION('catallax'", &format!("SHAPE_REPRESENTATION({quoted}"));
-    format!("{header}DATA;{data}")
+    let mut rewritten = String::with_capacity(data.len());
+    for statement in step_statements(data) {
+        rewritten.push_str(&renamed_statement(statement, &quoted));
+    }
+    format!("{header}DATA;{rewritten}")
+}
+
+/// Splits STEP data at each `;` outside a string literal and a comment.
+fn step_statements(data: &str) -> Vec<&str> {
+    let mut quoted = false;
+    let mut start = 0;
+    let mut at = 0;
+    let mut out = Vec::new();
+    while let Some(next) = data[at..].find(['\'', ';', '/']) {
+        let i = at + next;
+        at = i + 1;
+        match data.as_bytes()[i] {
+            b'\'' => quoted = !quoted,
+            b';' if !quoted => {
+                out.push(&data[start..=i]);
+                start = at;
+            }
+            b'/' if !quoted && data[at..].starts_with('*') => {
+                at = data[at..].find("*/").map_or(data.len(), |end| at + end + 2);
+            }
+            _ => {}
+        }
+    }
+    if start < data.len() {
+        out.push(&data[start..]);
+    }
+    out
+}
+
+fn renamed_statement(statement: &str, quoted: &str) -> String {
+    let trimmed = statement.trim_start();
+    let lead = &statement[..statement.len() - trimmed.len()];
+    let Some((id, definition)) = trimmed.split_once('=') else { return statement.to_owned() };
+    let (kind, rest) = if let Some(rest) = definition.strip_prefix("PRODUCT(") {
+        ("PRODUCT(", rest)
+    } else if let Some(rest) = definition.strip_prefix("ADVANCED_BREP_SHAPE_REPRESENTATION(") {
+        ("ADVANCED_BREP_SHAPE_REPRESENTATION(", rest)
+    } else if let Some(rest) = definition.strip_prefix("SHAPE_REPRESENTATION(") {
+        ("SHAPE_REPRESENTATION(", rest)
+    } else {
+        return statement.to_owned();
+    };
+    let Some(close) = closing_call(rest) else { return statement.to_owned() };
+    let (inside, after) = rest.split_at(close);
+    let mut args = split_args(inside);
+    let changed = if kind == "PRODUCT(" {
+        if args.len() >= 3 && args[2].trim() == "'tolerant body-local geometry'" {
+            args[0] = quoted.to_owned();
+            args[1] = quoted.to_owned();
+            args[2] = "''".to_owned();
+            true
+        } else if args.len() >= 2 && (matches!(args[0].trim(), "'part'" | "'catallax'") || entity_name(&args[0])) {
+            args[0] = quoted.to_owned();
+            args[1] = quoted.to_owned();
+            true
+        } else {
+            false
+        }
+    } else if args.first().is_some_and(|first| {
+        let first = first.trim();
+        matches!(first, "''" | "'part'" | "'catallax'") || entity_name(first)
+    }) {
+        args[0] = quoted.to_owned();
+        true
+    } else {
+        false
+    };
+    if !changed {
+        return statement.to_owned();
+    }
+    format!("{lead}{id}={kind}{}{after}", args.join(","))
+}
+
+fn closing_call(text: &str) -> Option<usize> {
+    let mut quoted = false;
+    let mut depth = 0usize;
+    for (i, c) in text.char_indices() {
+        if c == '\'' {
+            quoted = !quoted;
+        } else if !quoted {
+            match c {
+                '(' => depth += 1,
+                ')' if depth == 0 => return Some(i),
+                ')' => depth -= 1,
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+fn split_args(text: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut start = 0;
+    let mut quoted = false;
+    let mut depth = 0usize;
+    for (i, c) in text.char_indices() {
+        if c == '\'' {
+            quoted = !quoted;
+        } else if !quoted {
+            match c {
+                '(' => depth += 1,
+                ')' => depth = depth.saturating_sub(1),
+                ',' if depth == 0 => {
+                    args.push(text[start..i].to_owned());
+                    start = i + 1;
+                }
+                _ => {}
+            }
+        }
+    }
+    args.push(text[start..].to_owned());
+    args
+}
+
+fn entity_name(arg: &str) -> bool {
+    arg.trim()
+        .strip_prefix("'#")
+        .and_then(|rest| rest.strip_suffix('\''))
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// Counts the faces, edges and vertices written in STEP text.

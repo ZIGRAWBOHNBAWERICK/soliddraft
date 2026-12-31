@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 
-use catallax_app::{NumericalApplicationBody, NumericalBody};
+use catallax_app::Admission;
 use catallax_mesh::{PreviewMesh, PreviewOmission, PreviewOptions};
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_shapes::CurveKind as CatCurve;
@@ -34,7 +34,6 @@ pub(crate) use steps::{Before, Input, Step};
 
 enum Geometry {
     Sheet(Box<Sheet>),
-    Numerical(Arc<NumericalApplicationBody>),
     Opened(Opened),
     Direct(Arc<catallax_import::direct::DirectSolid>),
 }
@@ -45,6 +44,12 @@ pub(crate) type Sample = PreviewMesh<String, String>;
 /// A numerical body, its interface ids and what has been read from its sample.
 pub(crate) struct Approximate {
     geometry: Geometry,
+    /// A body built by a recipe here (a form, sweep, bend or fitted round), replayed by its recipe.
+    recipe_built: bool,
+    /// The rounding of the body's written file, where it has one.
+    rounding_mm: Option<Rational>,
+    /// The engine origins of each face, for naming an edge in a replayed recipe.
+    recipe_origins: BTreeMap<FaceId, Vec<catallax_recipe::Origin>>,
     /// What a body held as an opened file states of its accuracy. Steps go on from the body
     /// as it stands, not from its recipe.
     stated: Option<BodyAccuracy>,
@@ -134,66 +139,6 @@ impl Approximate {
         }
     }
 
-    /// Keeps the numerical parent's ids by definition key and names new faces through
-    /// the exact parents and tags. A blend names the picked edge among `selected_edges`
-    /// when two edges share its name.
-    pub(crate) fn new(
-        outcome: Arc<NumericalApplicationBody>,
-        parents: &[&convert::Ids],
-        before: Option<&Self>,
-        tags: &BTreeMap<String, OpTag>,
-        selected_edges: &[EdgeId],
-        next: &mut u64,
-    ) -> Self {
-        let mut id = || {
-            *next += 1;
-            *next
-        };
-        let definition = outcome.body().definition();
-        let faces = entity_ids(definition.faces.iter().map(|face| &face.key), before.map(|b| &b.faces), || {
-            FaceId::from_raw(id())
-        });
-        let edges = entity_ids(definition.edges.iter().map(|edge| &edge.key), before.map(|b| &b.edges), || {
-            EdgeId::from_raw(id())
-        });
-        let vertices =
-            entity_ids(definition.vertices.iter().map(|vertex| &vertex.key), before.map(|b| &b.vertices), || {
-                VertexId::from_raw(id())
-            });
-        let face_origins = faces
-            .iter()
-            .map(|(key, face)| {
-                let mut named: Vec<Origin> = outcome
-                    .face_origins()
-                    .get(key)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|origin| convert::named_origin_for_edges(origin, parents, tags, selected_edges))
-                    .chain(before.and_then(|b| b.face_origins.get(face)).into_iter().flatten().cloned())
-                    .collect();
-                named.sort();
-                named.dedup();
-                (*face, named)
-            })
-            .collect();
-        Approximate {
-            geometry: Geometry::Numerical(outcome),
-            stated: None,
-            faces,
-            edges,
-            vertices,
-            face_origins,
-            samples: crate::MeshCache::new(),
-            topology: OnceLock::new(),
-            reading: OnceLock::new(),
-            mass: OnceLock::new(),
-            input: OnceLock::new(),
-            file_mm: None,
-            readings: OnceLock::new(),
-            fit: OnceLock::new(),
-        }
-    }
-
     pub(crate) fn from_sheet(sheet: Sheet, next: &mut u64) -> Self {
         let definition = sheet.body().definition();
         let mut id = || {
@@ -205,6 +150,9 @@ impl Approximate {
             edges: entity_ids(definition.edges.iter().map(|e| &e.key), None, || EdgeId::from_raw(id())),
             vertices: entity_ids(definition.vertices.iter().map(|v| &v.key), None, || VertexId::from_raw(id())),
             geometry: Geometry::Sheet(Box::new(sheet)),
+            recipe_built: false,
+            rounding_mm: None,
+            recipe_origins: BTreeMap::new(),
             stated: None,
             face_origins: BTreeMap::new(),
             samples: crate::MeshCache::new(),
@@ -222,10 +170,9 @@ impl Approximate {
         if let Geometry::Sheet(sheet) = &self.geometry { Some(sheet) } else { None }
     }
 
-    pub(crate) fn body(&self) -> KernelResult<&NumericalBody> {
+    pub(crate) fn body(&self) -> KernelResult<&Admission> {
         match &self.geometry {
             Geometry::Sheet(sheet) => Ok(sheet.body()),
-            Geometry::Numerical(outcome) => Ok(outcome.body()),
             Geometry::Direct(solid) => match solid.body() {
                 catallax_import::tolerant::opened::BodyView::Numerical(body) => Ok(body),
                 _ => unreachable!("a completed direct edit is numerical"),
@@ -239,7 +186,6 @@ impl Approximate {
             return stated.clone();
         }
         match &self.geometry {
-            Geometry::Numerical(outcome) => within(outcome.body()),
             Geometry::Sheet(sheet) => within(sheet.body()),
             Geometry::Opened(_) | Geometry::Direct(_) => unreachable!("an opened body states its accuracy"),
         }
@@ -251,9 +197,23 @@ impl Approximate {
         &self,
         options: &catallax_mesh::float::DisplayOptions,
     ) -> KernelResult<Option<crate::gpu_preview::Description>> {
+        if matches!(self.geometry, Geometry::Opened(_)) {
+            return Ok(None);
+        }
         let Ok(body) = self.body() else { return Ok(None) };
-        let Ok(described) = catallax_mesh::float::describe_numerical_body(body, options) else { return Ok(None) };
-        crate::gpu_preview::rekey(described, |key| self.faces.get(key).copied(), |key| self.edges.get(key).copied())
+        let (model, id) = body.solid();
+        let face_keys: BTreeMap<_, _> = model
+            .faces_of_body(id)
+            .into_iter()
+            .zip(body.definition().faces.iter().map(|face| self.faces[&face.key]))
+            .collect();
+        let edge_keys: BTreeMap<_, _> = model
+            .edges_of_body(id)
+            .into_iter()
+            .zip(body.definition().edges.iter().map(|edge| self.edges[&edge.key]))
+            .collect();
+        let Ok(described) = catallax_mesh::float::describe_body(model, id, options) else { return Ok(None) };
+        crate::gpu_preview::rekey(described, |face| face_keys.get(face).copied(), |edge| edge_keys.get(edge).copied())
             .map(Some)
     }
 
@@ -274,7 +234,7 @@ impl Approximate {
                     .map(Arc::new)
                     .map_err(|_| crate::import::fixed_faces())
             }
-            Geometry::Sheet(_) | Geometry::Numerical(_) => Err(KernelError::InvalidInput(
+            Geometry::Sheet(_) => Err(KernelError::InvalidInput(
                 "This shape was built here, so its faces cannot be edited directly; edit its features instead".into(),
             )),
         }
@@ -322,6 +282,9 @@ impl Approximate {
         let stated = Some(within(body));
         Self {
             geometry: Geometry::Direct(Arc::new(solid)),
+            recipe_built: false,
+            rounding_mm: None,
+            recipe_origins: BTreeMap::new(),
             stated,
             faces,
             edges,
@@ -353,7 +316,7 @@ impl Approximate {
 
     /// Whether a feature built this body, so that its recipe builds it again.
     pub(crate) fn numerical(&self) -> bool {
-        matches!(self.geometry, Geometry::Numerical(_))
+        self.recipe_built
     }
 
     /// Whether the body is held as an opened file: an import, or what a step made on a body
@@ -374,7 +337,7 @@ impl Approximate {
         if matches!(self.geometry, Geometry::Sheet(_)) {
             return Ok(None);
         }
-        let Ok(definition) = self.body().map(NumericalBody::definition) else {
+        let Ok(definition) = self.body().map(Admission::definition) else {
             return self.stated_plane(face, key);
         };
         let Some(face) = definition.faces.iter().find(|f| &f.key == key) else { return Ok(None) };
@@ -391,20 +354,22 @@ impl Approximate {
     /// Resolves a picked edge against the numerical definition, not against a
     /// replay of its exact ancestors.
     pub(crate) fn edge_ref(&self, body: BodyId, edge: EdgeId) -> KernelResult<catallax_recipe::EdgeRef> {
-        let Geometry::Numerical(outcome) = &self.geometry else { return Err(self.needs_exact()) };
-        let definition = outcome.body().definition();
-        let index = definition
+        if self.recipe_origins.is_empty() {
+            return Err(self.needs_exact());
+        }
+        let key = self
             .edges
             .iter()
-            .position(|e| self.edges[&e.key] == edge)
+            .find_map(|(key, id)| (*id == edge).then_some(key))
             .ok_or(KernelError::UnknownEdge { body, edge })?;
-        let key = &definition.edges[index].key;
-        let mut faces: Vec<_> =
-            definition.faces.iter().filter(|f| f.loops.iter().flatten().any(|trim| trim.edge == index)).collect();
-        // The order of `sides`, so that both ways on from this body set the same face back first.
-        faces.sort_by_key(|f| self.faces.get(&f.key).and_then(|id| self.face_origins.get(id)));
+        let topology = self.topology()?;
+        let info = topology.edge(edge).ok_or(KernelError::UnknownEdge { body, edge })?;
+        let mut faces = info.faces.clone();
+        faces.sort_unstable();
+        faces.dedup();
+        faces.sort_by_key(|face| self.face_origins.get(face));
         let mut origins =
-            faces.into_iter().filter_map(|f| outcome.face_origins().get(&f.key)?.first()).map(crate::native::pattern);
+            faces.iter().filter_map(|face| self.recipe_origins.get(face)?.first()).map(crate::native::pattern);
         let [Some(a), Some(b)] = [origins.next(), origins.next()] else {
             return Err(KernelError::InvalidInput("Pick an edge between two faces".into()));
         };
@@ -423,10 +388,6 @@ impl Approximate {
             Geometry::Sheet(_) => BodyKind::Sheet,
             Geometry::Opened(opened) if opened.is_sheet() => BodyKind::Sheet,
             Geometry::Opened(_) | Geometry::Direct(_) => BodyKind::Solid,
-            Geometry::Numerical(outcome) => match outcome.body().kind() {
-                catallax_topology::BodyKind::Surface => BodyKind::Sheet,
-                _ => BodyKind::Solid,
-            },
         }
     }
 
@@ -439,7 +400,7 @@ impl Approximate {
         parents: &[&convert::Ids],
         before: Option<&Self>,
     ) -> HistoryRecord {
-        let mut faces =
+        let faces =
             changes(&self.faces, parents.iter().flat_map(|p| p.faces.values().copied()), before.map(|b| &b.faces));
         let edges =
             changes(&self.edges, parents.iter().flat_map(|p| p.edges.values().copied()), before.map(|b| &b.edges));
@@ -448,23 +409,6 @@ impl Approximate {
             parents.iter().flat_map(|p| p.vertices.values().copied()),
             before.map(|b| &b.vertices),
         );
-        if let Some(before) = before
-            && matches!(before.geometry, Geometry::Numerical(_))
-            && let Geometry::Numerical(new) = &self.geometry
-            && let Ok(old) = before.body()
-        {
-            // The through-hole adds an inner loop to each surviving end cap.
-            let old_loops: BTreeMap<_, _> =
-                old.definition().faces.iter().map(|face| (&face.key, face.loops.len())).collect();
-            faces.modified = new
-                .body()
-                .definition()
-                .faces
-                .iter()
-                .filter(|face| old_loops.get(&face.key).is_some_and(|count| *count != face.loops.len()))
-                .map(|face| self.faces[&face.key])
-                .collect();
-        }
         // The roles this operation gave its faces, as named when the body was made.
         let face_roles = self
             .faces
@@ -492,7 +436,7 @@ impl Approximate {
                     Geometry::Opened(opened) => imported::sample(opened, &options, dec),
                     _ => {
                         let body = self.body().map_err(|_| Refusal::new(INCOMPLETE, "the body has no display"))?;
-                        catallax_mesh::preview_numerical_body(body, &options, dec)
+                        imported::sample_numerical(body, &options, dec)
                     }
                 }
             })
@@ -598,7 +542,16 @@ impl Approximate {
         if let Some(topology) = self.topology.get() {
             return Ok(topology.clone());
         }
-        let topology = Arc::new(self.compute_topology()?);
+        let mut computed = self.compute_topology()?;
+        if self.recipe_built
+            && let Some(BodyAccuracy::Approximate { tolerance_mm }) = &self.stated
+            && let Ok(tolerance) = tolerance_mm.parse::<f64>()
+        {
+            for face in &mut computed.faces {
+                face.accuracy = FaceAccuracy::Approximate { tolerance_mm: tolerance };
+            }
+        }
+        let topology = Arc::new(computed);
         Ok(self.topology.get_or_init(|| topology).clone())
     }
 
@@ -609,7 +562,7 @@ impl Approximate {
         self.compute_numerical_topology(self.body()?)
     }
 
-    fn compute_numerical_topology(&self, body: &NumericalBody) -> KernelResult<Topology> {
+    fn compute_numerical_topology(&self, body: &Admission) -> KernelResult<Topology> {
         let options = catallax_mesh::MeshOptions::default();
         let chord = options.chord_tolerance.to_f64_nearest();
         let sample = self.sample(&options)?;
@@ -745,8 +698,14 @@ impl Approximate {
         } else {
             let body =
                 self.body().map_err(|_| Refusal::new("measure.unread", "the body has no geometry of its own"))?;
-            let keys = body.definition().faces.iter().map(|face| face.key.clone()).collect();
-            add(catallax_measure::weigh::weigh_numerical(body, catallax_measure::weigh::WITHIN, dec)?, keys);
+            let (model, id) = body.solid();
+            let keys: Vec<String> = model
+                .faces_of_body(id)
+                .into_iter()
+                .zip(body.definition().faces.iter().map(|face| face.key.clone()))
+                .map(|(_, key)| key)
+                .collect();
+            add(catallax_measure::weigh::weigh_body(model, id, catallax_measure::weigh::WITHIN, dec)?, keys);
         }
         Ok(Weighed { mass: weight::total(&parts, true), faces })
     }
@@ -761,20 +720,16 @@ impl Approximate {
     fn surfaces(&self, dec: &mut Decider) -> Result<mesh::Surfaces<'_>, Refusal> {
         match &self.geometry {
             Geometry::Opened(opened) => imported::surfaces(opened, dec),
-            Geometry::Numerical(outcome) => {
-                let numerical = outcome.body();
-                let (model, body) = numerical.solid();
+            _ => {
+                let body = self.body().map_err(|_| Refusal::new("approximate.surfaces", "the body has no surfaces"))?;
+                let (model, id) = body.solid();
                 let keys: BTreeMap<_, _> = model
-                    .faces_of_body(body)
+                    .faces_of_body(id)
                     .into_iter()
-                    .zip(numerical.definition().faces.iter().map(|face| face.key.clone()))
+                    .zip(body.definition().faces.iter().map(|face| face.key.clone()))
                     .collect();
-                imported::model_surfaces(model, body, |face| keys[&face].clone(), dec)
+                imported::model_surfaces(model, id, |face| keys[&face].clone(), dec)
             }
-            _ => imported::written_surfaces(
-                self.body().map_err(|_| Refusal::new("approximate.surfaces", "the body has no surfaces"))?,
-                dec,
-            ),
         }
     }
 
@@ -825,7 +780,19 @@ impl Approximate {
     /// bounds the rounding of each written length, not the file's distance from the body.
     pub(crate) fn export_step(&self, options: &StepOptions) -> KernelResult<StepExport> {
         if let Geometry::Opened(opened) = &self.geometry {
-            return imported::export_step(opened, options);
+            let mut export = imported::export_step(opened, options)?;
+            if self.recipe_built {
+                let tolerance_mm = match &self.stated {
+                    Some(BodyAccuracy::Approximate { tolerance_mm }) => tolerance_mm.parse().unwrap_or(0.0),
+                    _ => 0.0,
+                };
+                export.report.approximate = Some(ApproximateStep {
+                    tolerance_mm,
+                    max_length_rounding_mm: self.rounding_mm.as_ref().map(crate::step::f64_up).unwrap_or(0.0),
+                });
+                export.report.tolerant = false;
+            }
+            return Ok(export);
         }
         let limit = Rational::from_f64_exact(options.tolerance)
             .filter(|limit| limit.sign() == catallax_numbers::Sign::Positive)
@@ -1056,6 +1023,7 @@ fn quoted(text: &str) -> Option<String> {
 }
 
 /// `value` as a STEP string literal, written as Catallax's STEP writer writes it.
+#[cfg(test)]
 fn step_string(value: &str) -> String {
     let mut out = String::from("'");
     for c in value.chars() {
@@ -1082,7 +1050,7 @@ fn estimate(value: f64) -> Measurement {
 }
 
 /// The accuracy of a body built within its tolerance.
-fn within(body: &NumericalBody) -> BodyAccuracy {
+fn within(body: &Admission) -> BodyAccuracy {
     BodyAccuracy::Approximate { tolerance_mm: decimal(&body.options().tolerance_mm) }
 }
 
@@ -1179,96 +1147,6 @@ mod tests {
         assert_eq!(open_faces(&sample, &faces), Some([1, 3, 4].map(FaceId::from_raw).to_vec()));
         sample.triangles.clear();
         assert_eq!(open_faces(&sample, &faces), Some(Vec::new()));
-    }
-
-    /// A 10 x 8 x 6 mm block's numerical definition, the index of its top face and its
-    /// recipe.
-    fn block_definition() -> (catallax_app::NumericalDefinition, usize, catallax_recipe::Recipe) {
-        use crate::CatallaxKernel;
-        let kernel = CatallaxKernel::new();
-        let profile = kernel
-            .create_body_from_profile(&OpTag::new("p"), &Profile::rectangle(Plane::XY, [0.0, 0.0].into(), 10.0, 8.0))
-            .unwrap()
-            .body;
-        let block = kernel.extrude(&OpTag::new("e"), profile, &Extrude { distance: 6.0, direction: None }).unwrap();
-        let solid = kernel.solid(block.body).unwrap();
-        let built = solid.app.checkpoint.built();
-        let options = catallax_app::NumericalOptions::default();
-        let mut dec = Decider::default();
-        let (definition, trims) = catallax_features::numerical_embedding::definition_from_exact_model(
-            &built.model,
-            built.result,
-            "block".into(),
-            &options.tolerance_mm,
-            &mut dec,
-        )
-        .unwrap();
-        assert!(trims.is_empty(), "a planar block has no native trims");
-        let top = definition
-            .faces
-            .iter()
-            .position(|face| {
-                let catallax_shapes::Surface::Plane(plane) = &face.surface else { return false };
-                plane.normal.z.to_f64().abs() > 0.5 && plane.origin.z.to_f64() > 3.0
-            })
-            .unwrap();
-        (definition, top, built.recipe().clone())
-    }
-
-    /// A block without its top face displays as a sheet and encloses no volume.
-    #[test]
-    fn an_open_numerical_sheet_displays_without_a_volume() {
-        let (mut definition, top, recipe) = block_definition();
-        definition.faces.remove(top);
-        let options = catallax_app::NumericalOptions::default();
-        let sheet = catallax_topology::numerical::build_surface(definition, options, &mut Decider::default()).unwrap();
-        let outcome = NumericalApplicationBody::new(sheet, Arc::new(recipe), std::collections::BTreeMap::new());
-        let approximate = Approximate::new(Arc::new(outcome), &[], None, &BTreeMap::new(), &[], &mut 0);
-        assert_eq!(approximate.kind(), BodyKind::Sheet);
-        assert_eq!(approximate.accuracy(), BodyAccuracy::Approximate { tolerance_mm: "0.01".into() });
-        let options = catallax_mesh::MeshOptions::default();
-        assert!(approximate.mesh(&options).unwrap().unproved);
-        assert_eq!(approximate.edges(&options).unwrap().len(), 12);
-        assert_eq!(approximate.topology().unwrap().faces.len(), 5);
-        let mass = approximate.mass_properties().unwrap_err().to_string();
-        assert!(mass.contains("surface body encloses no volume"), "{mass}");
-    }
-
-    /// A query that runs out of its caller's work allowance is refused, and that refusal is
-    /// not kept: the next query, with allowance enough, gets the body's topology and mass.
-    #[test]
-    fn a_query_refused_for_lack_of_allowance_does_not_stay_refused() {
-        let (definition, _, recipe) = block_definition();
-        let options = catallax_app::NumericalOptions::default();
-        let block = catallax_topology::numerical::build(definition, options, &mut Decider::default()).unwrap();
-        let outcome = NumericalApplicationBody::new(block, Arc::new(recipe), std::collections::BTreeMap::new());
-        let approximate = Approximate::new(Arc::new(outcome), &[], None, &BTreeMap::new(), &[], &mut 0);
-        let (starved, work) = catallax_numbers::with_operation_budget(1, || approximate.topology());
-        assert!(work.exhausted, "{work:?}");
-        assert!(starved.unwrap_err().to_string().contains("numbers.operation-budget"));
-        let (starved, work) = catallax_numbers::with_operation_budget(1, || approximate.mass_properties());
-        assert!(work.exhausted && starved.is_err(), "{work:?}");
-        assert!(approximate.mass.get().is_none());
-        assert_eq!(approximate.topology().unwrap().faces.len(), 6);
-        let mass = approximate.mass_properties().unwrap();
-        assert!((mass.volume - 480.0).abs() < 1e-6, "{mass:?}");
-        assert_eq!(approximate.cached_mass(), Some(mass));
-    }
-
-    /// A face key is any string, and STEP quotes it. A semicolon inside the quotes must not
-    /// end the statement, or that face would go unnamed and the display be refused.
-    #[test]
-    fn a_face_key_with_a_semicolon_still_names_its_face() {
-        let (mut definition, top, recipe) = block_definition();
-        definition.faces[top].key = "cap;top".into();
-        let options = catallax_app::NumericalOptions::default();
-        let body = catallax_topology::numerical::build(definition, options, &mut Decider::default()).unwrap();
-        let outcome = NumericalApplicationBody::new(body, Arc::new(recipe), std::collections::BTreeMap::new());
-        let approximate = Approximate::new(Arc::new(outcome), &[], None, &BTreeMap::new(), &[], &mut 0);
-        let topology = approximate.topology().unwrap();
-        let top = topology.face(approximate.faces["cap;top"]).unwrap();
-        assert!((top.area - 80.0).abs() < 1e-6 && (top.centroid.z - 6.0).abs() < 1e-6, "{top:?}");
-        assert!((approximate.mass_properties().unwrap().volume - 480.0).abs() < 1e-6);
     }
 
     #[test]

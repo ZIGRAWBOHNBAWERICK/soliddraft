@@ -520,7 +520,7 @@ fn known(message: &str) -> Option<String> {
     } else if says(&["features.limit-parallel"]) {
         "The extrusion runs along the limit face and never reaches it. Pick another face."
     } else if says(&["features.unsupported-curved-limit", "features.unsupported-limit-surface"]) {
-        "The extrusion cannot start or end on that face, so pick a flat face or give it a depth."
+        "The extrusion cannot start or end on that face, so give it a depth or use up to a face instead."
     } else {
         return None;
     };
@@ -694,8 +694,8 @@ mod tests {
         for (code, says) in [
             ("features.limit-missed: the selected start face does not cover the profile", "Keep the sketch inside"),
             ("features.limit-parallel: direction lies in the limiting plane", "never reaches it"),
-            ("Catallax refused features.unsupported-curved-limit: torus start", "pick a flat face"),
-            ("kernel: features.unsupported-limit-surface: curved wall", "pick a flat face"),
+            ("Catallax refused features.unsupported-curved-limit: torus start", "give it a depth or use up to a face"),
+            ("kernel: features.unsupported-limit-surface: curved wall", "give it a depth or use up to a face"),
             (
                 "union failed: intersect.unsupported-pair: Bezier extrusion spline with Bezier extrusion spline; \
                  along the start face",

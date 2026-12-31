@@ -728,14 +728,6 @@ impl Approximate {
     }
 
     fn weigh(&self, dec: &mut Decider) -> Result<Weighed, Refusal> {
-        eprintln!(
-            "WEIGH kind={:?} opened={} numerical={} faces={} written={}",
-            self.kind(),
-            matches!(self.geometry, Geometry::Opened(_)),
-            matches!(self.geometry, Geometry::Numerical(_)),
-            self.faces.len(),
-            matches!(&self.geometry, Geometry::Opened(opened) if opened.written.is_some())
-        );
         if self.kind() == BodyKind::Sheet {
             return Err(Refusal::new(weight::NOT_SOLID, "a surface body encloses nothing"));
         }

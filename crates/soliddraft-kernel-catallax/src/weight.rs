@@ -80,7 +80,6 @@ pub(crate) fn lasting(refusal: &Refusal) -> bool {
 /// Why a body has no weight, in the user's words. `unsure` is the face of its file that nothing
 /// says for sure which side of is material.
 pub(crate) fn refused(refusal: Refusal, unsure: Option<&str>) -> KernelError {
-    eprintln!("WEIGHT_REFUSAL {}: {}", refusal.code, refusal.detail);
     match refusal.code {
         "measure.open-boundary" => KernelError::cannot(
             "The faces of this body do not close and it has no weight",

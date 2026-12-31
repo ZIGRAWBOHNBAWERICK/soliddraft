@@ -239,10 +239,11 @@ fn an_approximate_pattern_source_is_never_replayed_as_exact() {
     assert!(error.contains(AFTER_APPROXIMATE_BODY), "{error}");
     // The exact base is untouched and still takes exact work.
     assert!((k.mass_properties(stock).unwrap().volume - 600.0).abs() < 1e-6);
-    // A body relation reads both operands' recipes, so it refuses an approximate one too.
+    // A body relation reads both bodies from the one Model, approximate or exact alike.
     let placed = |body| PlacedBody { body, rotation: [0.0, 0.0, 0.0, 1.0], translation: [0.0; 3] };
-    let error = k.body_relation(placed(stock), placed(boss), None, 0.0).unwrap_err().to_string();
-    assert!(error.starts_with("These bodies' shapes are known only within a tolerance, so "), "{error}");
+    let relation = k.body_relation(placed(stock), placed(boss), None, 0.0).unwrap();
+    assert_eq!(relation.overlap.unwrap().positive, Some(true));
+    assert_eq!(relation.gap.unwrap().unwrap().distance.zero, true);
 }
 
 #[test]

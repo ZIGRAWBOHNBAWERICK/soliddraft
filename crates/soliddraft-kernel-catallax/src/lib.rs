@@ -4115,6 +4115,27 @@ impl Kernel for CatallaxKernel {
                 Ok(section)
             } else {
                 drawing_queries::check_exact_tolerance(&spec.view)?;
+                if self.approximate(body)?.is_some() {
+                    let tolerance = 2e-4 * self.topology(body)?.bbox.diagonal().max(1.0);
+                    let view = drawing::ViewSpec { tolerance, ..spec.view };
+                    let mut section =
+                        drawing::section::by_mesh_slice(self, body, &drawing::SectionSpec { view, ..*spec })?;
+                    section.curves.unproved = false;
+                    section.curves.catallax = true;
+                    let code = drawing_queries::APPROXIMATE_BODY.to_owned();
+                    if !section.curves.approximate.iter().any(|mark| *mark == code) {
+                        section.curves.approximate.push(code);
+                    }
+                    for curve in &mut section.curves.curves {
+                        curve.approximate = true;
+                    }
+                    for region in &mut section.regions {
+                        for curve in region.outer.iter_mut().chain(region.holes.iter_mut().flatten()) {
+                            curve.approximate = true;
+                        }
+                    }
+                    return Ok(section);
+                }
                 // A drawing view has no work limit of its own: the cut, its body's
                 // topology and its line work share one unlimited allowance, or the
                 // caller's when a request is already running.

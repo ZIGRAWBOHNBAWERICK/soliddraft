@@ -277,21 +277,45 @@ impl Approximate {
 
         use crate::recognition::found;
 
-        let id = |key: &String| self.faces.get(key).copied();
         let Geometry::Opened(opened) = &self.geometry else {
             let body = self.body()?;
-            return found(|dec| finder::recognise_numerical(body, dec), id);
+            let (model, model_body) = body.solid();
+            let definition = body.definition();
+            return found(
+                |dec| finder::recognise(model, model_body, dec),
+                |face| self.faces.get(&definition.faces[face.index() as usize].key).copied(),
+            );
         };
         let mut all = recognition::Recognised::default();
         for index in &opened.bodies {
             let one = match opened.file.body(*index) {
                 Some(BodyView::Certified { model, body }) => {
                     let keys = imported::face_keys(model, body);
-                    found(|dec| finder::recognise(model, body, dec), |face| keys.get(face).and_then(id))?
+                    found(
+                        |dec| finder::recognise(model, body, dec),
+                        |face| keys.get(face).and_then(|key| self.faces.get(key).copied()),
+                    )?
                 }
-                Some(BodyView::Numerical(body)) => found(|dec| finder::recognise_numerical(body, dec), id)?,
-                Some(BodyView::Tolerant { import, body }) => {
-                    found(|dec| finder::recognise_tolerant(import, body, dec), id)?
+                Some(BodyView::Numerical(body)) => {
+                    let (model, model_body) = body.solid();
+                    let definition = body.definition();
+                    found(
+                        |dec| finder::recognise(model, model_body, dec),
+                        |face| self.faces.get(&definition.faces[face.index() as usize].key).copied(),
+                    )?
+                }
+                Some(BodyView::Tolerant { .. }) => {
+                    let mut dec = Decider::default();
+                    let filled = opened
+                        .file
+                        .solid(*index, &mut dec)
+                        .map_err(|error| crate::query_error("recognise", imported::error(error)))?;
+                    let names: BTreeMap<_, _> =
+                        filled.faces.iter().map(|(name, face)| (*face, name.as_str())).collect();
+                    found(
+                        |dec| finder::recognise(&filled.model, filled.body, dec),
+                        |face| names.get(face).and_then(|name| self.faces.get(*name).copied()),
+                    )?
                 }
                 _ => return Err(crate::import::fixed_faces()),
             };

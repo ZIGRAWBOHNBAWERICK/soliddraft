@@ -2,7 +2,7 @@
 
 use catallax_import::geometry_source::{AngleUnit, EntityId, ParsedStep, Topology as Source};
 use catallax_import::tolerant::admission::TolerantImport;
-use catallax_import::tolerant::edit::EditSolid;
+use catallax_import::tolerant::edit::{EditSolid, write_fitted};
 use catallax_import::tolerant::healing::HealingChange;
 use catallax_import::tolerant::native::NativeSurface;
 use catallax_import::tolerant::opened::{BodyView, OpenedStep};
@@ -70,6 +70,77 @@ impl Approximate {
     }
 }
 
+impl Approximate {
+    /// A fitted body held as one body of the model, kept as the file every solid
+    /// built within a tolerance is written to.
+    pub(crate) fn fitted_model(
+        body: &catallax_features::model_body::ModelBody,
+        parents: &[&crate::convert::Ids],
+        before: Option<&Self>,
+        tags: &BTreeMap<String, OpTag>,
+        selected_edges: &[EdgeId],
+        next: &mut u64,
+    ) -> KernelResult<Self> {
+        let mut dec = Decider::default();
+        let (published, _) = crate::RequestPolicy::Edit.run(|| body.publish(&mut dec));
+        let published = published.map_err(|refusal| crate::query_error("model_body", refusal))?;
+        let file = Arc::clone(&published.opened);
+        let bodies: Vec<usize> = (0..file.bodies().len()).collect();
+        let outline = steps::Outline::of(&file, &bodies);
+        if outline.faces.is_empty() {
+            return Err(KernelError::Unsupported(NOTHING_LEFT.into()));
+        }
+        let mut id = || {
+            *next += 1;
+            *next
+        };
+        let faces =
+            entity_ids(outline.faces.iter().map(|face| &face.key), before.map(|b| &b.faces), || FaceId::from_raw(id()));
+        let edges =
+            entity_ids(outline.edges.iter().map(|edge| &edge.key), before.map(|b| &b.edges), || EdgeId::from_raw(id()));
+        let vertices = entity_ids(outline.vertices.iter().map(|vertex| &vertex.0), before.map(|b| &b.vertices), || {
+            VertexId::from_raw(id())
+        });
+        let face_origins = faces
+            .iter()
+            .map(|(key, face)| {
+                let mut named: Vec<Origin> = published
+                    .origins
+                    .get(key)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|origin| convert::named_origin_for_edges(origin, parents, tags, selected_edges))
+                    .chain(before.and_then(|b| b.face_origins.get(face)).into_iter().flatten().cloned())
+                    .collect();
+                named.sort();
+                named.dedup();
+                (*face, named)
+            })
+            .collect();
+        Ok(Self {
+            geometry: Geometry::Opened(Opened {
+                file,
+                bodies,
+                written: Some(Arc::new(published.bytes)),
+                left_out: Vec::new(),
+            }),
+            stated: Some(BodyAccuracy::Approximate { tolerance_mm: super::decimal(body.tolerance_mm()) }),
+            faces,
+            edges,
+            vertices,
+            face_origins,
+            samples: crate::MeshCache::new(),
+            topology: OnceLock::new(),
+            reading: OnceLock::new(),
+            mass: OnceLock::new(),
+            input: OnceLock::new(),
+            file_mm: Some(published.tolerance_mm.to_f64_nearest()),
+            readings: OnceLock::new(),
+            fit: OnceLock::new(),
+        })
+    }
+}
+
 /// The display of every body `opened` holds, as one.
 pub(super) fn sample(opened: &Opened, options: &PreviewOptions, dec: &mut Decider) -> Result<Sample, Refusal> {
     let mut whole = Sample::default();
@@ -103,13 +174,8 @@ fn sample_of(
     match opened.body(index) {
         Some(BodyView::Certified { model, body }) => {
             // The checked model is the actual healed geometry, not a certificate against the source.
-            let preview = catallax_mesh::preview_mesh_body(model, body, options, dec)?;
+            let preview = catallax_mesh::preview_body(model, body, options, dec)?;
             let keys = face_keys(model, body);
-            let shown: BTreeSet<_> =
-                preview.faces.iter().filter(|face| !face.triangles.is_empty()).map(|face| face.face).collect();
-            if model.faces_of_body(body).into_iter().any(|face| !shown.contains(&face)) {
-                return Err(Refusal::new(INCOMPLETE, "the healed model has an undisplayed face"));
-            }
             Ok(catallax_mesh::PreviewMesh {
                 positions: preview.positions,
                 triangles: preview
@@ -136,10 +202,25 @@ fn sample_of(
                         vertices: edge.vertices,
                     })
                     .collect(),
-                omitted: Vec::new(),
+                omitted: preview
+                    .omitted
+                    .into_iter()
+                    .map(|omission| match omission {
+                        catallax_mesh::PreviewOmission::Face { face, reason } => {
+                            catallax_mesh::PreviewOmission::Face { face: keys[&face].clone(), reason }
+                        }
+                        catallax_mesh::PreviewOmission::Edge { edge, reason } => {
+                            catallax_mesh::PreviewOmission::Edge { edge: entity_key(edge.index()), reason }
+                        }
+                    })
+                    .collect(),
             })
         }
-        Some(BodyView::Tolerant { import, body }) => catallax_mesh::preview_tolerant_body(import, body, options, dec),
+        Some(BodyView::Tolerant { import, body }) => {
+            let filled = import.filled_to_draw(body, dec)?;
+            let preview = catallax_mesh::preview_body(&filled.model, filled.body, options, dec)?;
+            Ok(preview.named(&filled))
+        }
         Some(BodyView::Numerical(body)) => catallax_mesh::preview_numerical_body(body, options, dec),
         _ => Err(Refusal::new(INCOMPLETE, "the selected source body has no admitted display geometry")),
     }
@@ -193,13 +274,13 @@ pub(super) fn surfaces_of<'a>(
 /// Every face's surface as its STEP file holds it, which is where it can be sampled.
 pub(super) fn written_surfaces(body: &NumericalBody, dec: &mut Decider) -> Result<mesh::Surfaces<'static>, Refusal> {
     let mut surfaces = mesh::Surfaces::new();
-    let step = catallax_step::numerical::build(body, &Default::default(), dec)?;
-    let source = ParsedStep::read(step.bytes(), dec)
+    let written = write_fitted(body, None, dec)?;
+    let source = ParsedStep::read(&written.bytes, dec)
         .map_err(|_| Refusal::new("approximate.surfaces", "the written body could not be read back"))?;
     let keys: BTreeMap<String, &str> =
         body.definition().faces.iter().map(|face| (step_string(&face.key), face.key.as_str())).collect();
     let millimetre = Rational::from_ratio(1, 1).expect("one");
-    for (entity, label) in entity_labels(step.bytes(), &["ADVANCED_FACE"]) {
+    for (entity, label) in entity_labels(&written.bytes, &["ADVANCED_FACE"]) {
         let Some(key) = keys.get(&label) else { continue };
         let Some(entity) = entity.strip_prefix('#').and_then(|name| name.parse().ok()) else { continue };
         if let Ok(Source::Face { surface: Some(surface), .. }) = source.topology(entity, dec) {
@@ -215,7 +296,7 @@ pub(super) fn written_surfaces(body: &NumericalBody, dec: &mut Decider) -> Resul
 /// keeps the body's face order, and gives each further piece of a face a copy of its surface. So
 /// the faces that follow each other on one surface are a group in the model and in the file.
 /// Where the groups differ there is no telling whose each piece is, and there are no surfaces.
-fn model_surfaces(
+pub(super) fn model_surfaces(
     model: &catallax_topology::Model,
     body: catallax_topology::BodyId,
     key: impl Fn(catallax_topology::FaceId) -> String,
@@ -727,16 +808,7 @@ pub(super) fn export_step(opened: &Opened, options: &StepOptions) -> KernelResul
                 }
             }
             Some(BodyView::Tolerant { import, body }) => import.export_body(body, dec).map_err(error)?.into_bytes(),
-            Some(BodyView::Numerical(body)) => catallax_step::numerical::build(
-                body,
-                &catallax_step::numerical::NumericalStepOptions {
-                    product_name: options.product_name.clone(),
-                    ..Default::default()
-                },
-                dec,
-            )?
-            .bytes()
-            .to_vec(),
+            Some(BodyView::Numerical(body)) => write_fitted(body, None, dec)?.bytes,
             _ => return Err(Refusal::new("import.not-solid", "the selected body has no admitted solid geometry")),
         };
         Ok(bytes)
@@ -744,15 +816,8 @@ pub(super) fn export_step(opened: &Opened, options: &StepOptions) -> KernelResul
     .map_err(|error| crate::query_error("export_step", error))?;
     let text = String::from_utf8(bytes)
         .map_err(|_| KernelError::InvalidInput("The imported solid could not be written as STEP.".into()))?;
-    let mut counts = [0; 3];
-    for statement in super::statements(&text) {
-        let Some((_, definition)) = statement.split_once('=') else { continue };
-        for (index, kind) in ["ADVANCED_FACE(", "EDGE_CURVE(", "VERTEX_POINT("].iter().enumerate() {
-            if definition.trim_start().starts_with(kind) {
-                counts[index] += 1;
-            }
-        }
-    }
+    let text = named_text(text, &options.product_name);
+    let counts = step_counts(&text);
     Ok(StepExport {
         text,
         report: StepReport {
@@ -777,7 +842,33 @@ pub(super) fn export_step(opened: &Opened, options: &StepOptions) -> KernelResul
     })
 }
 
-pub(super) fn error(error: catallax_import::tolerant::Error) -> Refusal {
+/// Puts `name` in the STEP body's product and representation names, leaving the header alone.
+pub(super) fn named_text(text: String, name: &str) -> String {
+    let Some((header, data)) = text.split_once("DATA;") else { return text };
+    let quoted = format!("'{}'", name.replace('\'', "''"));
+    let data = data
+        .replace("PRODUCT('part','part'", &format!("PRODUCT({quoted},{quoted}"))
+        .replace("PRODUCT('catallax','catallax'", &format!("PRODUCT({quoted},{quoted}"))
+        .replace("ADVANCED_BREP_SHAPE_REPRESENTATION(''", &format!("ADVANCED_BREP_SHAPE_REPRESENTATION({quoted}"))
+        .replace("SHAPE_REPRESENTATION('catallax'", &format!("SHAPE_REPRESENTATION({quoted}"));
+    format!("{header}DATA;{data}")
+}
+
+/// Counts the faces, edges and vertices written in STEP text.
+pub(super) fn step_counts(text: &str) -> [usize; 3] {
+    let mut counts = [0; 3];
+    for statement in super::statements(text) {
+        let Some((_, definition)) = statement.split_once('=') else { continue };
+        for (index, kind) in ["ADVANCED_FACE(", "EDGE_CURVE(", "VERTEX_POINT("].iter().enumerate() {
+            if definition.trim_start().starts_with(kind) {
+                counts[index] += 1;
+            }
+        }
+    }
+    counts
+}
+
+pub(crate) fn error(error: catallax_import::tolerant::Error) -> Refusal {
     match error {
         catallax_import::tolerant::Error::Numerical(error) => error,
         catallax_import::tolerant::Error::Source(_) => {

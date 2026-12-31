@@ -1769,9 +1769,30 @@ pub enum KernelError {
     /// The backend cannot run, for example because its kernel thread stopped.
     #[error("kernel unavailable: {0}")]
     Unavailable(String),
+    /// A refusal with a stable code carried beside its human explanation.
+    #[error("{code}: {message}")]
+    Refused {
+        /// The stable refusal code.
+        code: String,
+        /// The explanation.
+        message: String,
+    },
 }
 
 impl KernelError {
+    /// A refusal with a stable code beside its explanation.
+    pub fn refused(code: impl Into<String>, message: impl Into<String>) -> KernelError {
+        KernelError::Refused { code: code.into(), message: message.into() }
+    }
+
+    /// The stable refusal code, where this error carries one.
+    pub fn code(&self) -> Option<&str> {
+        match self {
+            KernelError::Refused { code, .. } => Some(code),
+            _ => None,
+        }
+    }
+
     /// A request the backend has no construction for, in the user's words: see [`cannot`].
     pub fn cannot(what: impl std::fmt::Display, instead: impl std::fmt::Display) -> KernelError {
         KernelError::Unsupported(cannot(what, instead))

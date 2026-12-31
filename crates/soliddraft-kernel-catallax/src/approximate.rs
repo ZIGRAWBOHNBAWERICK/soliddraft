@@ -19,7 +19,7 @@ use soliddraft_kernel_api::*;
 use crate::{RequestPolicy, convert, sheet::Sheet, weight};
 
 mod gaps;
-mod imported;
+pub(crate) mod imported;
 mod mesh;
 mod reading;
 mod shapes;
@@ -83,7 +83,7 @@ pub(crate) fn feature_after() -> KernelError {
     KernelError::Unsupported(AFTER_APPROXIMATE_BODY.into())
 }
 
-fn entity_ids<'a, I: Copy>(
+pub(super) fn entity_ids<'a, I: Copy>(
     keys: impl Iterator<Item = &'a String>,
     before: Option<&BTreeMap<String, I>>,
     mut fresh: impl FnMut() -> I,
@@ -761,6 +761,16 @@ impl Approximate {
     fn surfaces(&self, dec: &mut Decider) -> Result<mesh::Surfaces<'_>, Refusal> {
         match &self.geometry {
             Geometry::Opened(opened) => imported::surfaces(opened, dec),
+            Geometry::Numerical(outcome) => {
+                let numerical = outcome.body();
+                let (model, body) = numerical.solid();
+                let keys: BTreeMap<_, _> = model
+                    .faces_of_body(body)
+                    .into_iter()
+                    .zip(numerical.definition().faces.iter().map(|face| face.key.clone()))
+                    .collect();
+                imported::model_surfaces(model, body, |face| keys[&face].clone(), dec)
+            }
             _ => imported::written_surfaces(
                 self.body().map_err(|_| Refusal::new("approximate.surfaces", "the body has no surfaces"))?,
                 dec,
@@ -821,25 +831,19 @@ impl Approximate {
             .filter(|limit| limit.sign() == catallax_numbers::Sign::Positive)
             .ok_or_else(|| KernelError::InvalidInput("the STEP tolerance must be a positive number".into()))?;
         let body = self.body()?;
-        let product = if options.product_name.trim().is_empty() { "part" } else { options.product_name.as_str() };
-        let step_options = catallax_step::numerical::NumericalStepOptions {
-            product_name: product.to_owned(),
-            max_scalar_rounding_error_mm: limit.clone(),
-            ..Default::default()
-        };
-        let step = on_request_allowance(RequestPolicy::Export, "export_step", |dec| {
-            catallax_step::numerical::build(body, &step_options, dec)
+        let written = on_request_allowance(RequestPolicy::Export, "export_step", |dec| {
+            catallax_import::tolerant::edit::write_fitted(body, Some(&limit), dec)
         })
         .map_err(|error| crate::query_error("export_step", error))?;
-        let report = step.report();
-        let rounding = &report.max_scalar_rounding_error_mm;
-        let [faces, edges, vertices] = report.counts;
+        let text = String::from_utf8(written.bytes).map_err(|e| KernelError::QueryFailed {
+            query: "export_step".into(),
+            code: 0,
+            message: e.to_string(),
+        })?;
+        let text = imported::named_text(text, &options.product_name);
+        let [faces, edges, vertices] = imported::step_counts(&text);
         Ok(StepExport {
-            text: String::from_utf8(step.bytes().to_vec()).map_err(|e| KernelError::QueryFailed {
-                query: "export_step".into(),
-                code: 0,
-                message: e.to_string(),
-            })?,
+            text,
             report: StepReport {
                 max_deviation: NOT_ESTABLISHED.into(),
                 max_deviation_mm: 0.0,
@@ -860,7 +864,7 @@ impl Approximate {
                 tolerant: self.opened_solid(),
                 approximate: Some(ApproximateStep {
                     tolerance_mm: body.options().tolerance_mm.to_f64_nearest(),
-                    max_length_rounding_mm: crate::step::f64_up(rounding),
+                    max_length_rounding_mm: crate::step::f64_up(&written.rounding_mm),
                 }),
             },
             views: Vec::new(),
@@ -1083,7 +1087,7 @@ fn within(body: &NumericalBody) -> BodyAccuracy {
 }
 
 /// A decimal for `value`, exact when it terminates, else to 20 significant places.
-fn decimal(value: &Rational) -> String {
+pub(super) fn decimal(value: &Rational) -> String {
     let (lo, hi) = value.to_decimal_bounds(20);
     if lo == hi { lo } else { hi }
 }

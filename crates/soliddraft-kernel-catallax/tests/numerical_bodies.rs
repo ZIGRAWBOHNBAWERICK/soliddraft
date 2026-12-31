@@ -243,7 +243,7 @@ fn an_approximate_pattern_source_is_never_replayed_as_exact() {
     let placed = |body| PlacedBody { body, rotation: [0.0, 0.0, 0.0, 1.0], translation: [0.0; 3] };
     let relation = k.body_relation(placed(stock), placed(boss), None, 0.0).unwrap();
     assert_eq!(relation.overlap.unwrap().positive, Some(true));
-    assert_eq!(relation.gap.unwrap().unwrap().distance.zero, true);
+    assert!(relation.gap.unwrap().unwrap().zero);
 }
 
 #[test]

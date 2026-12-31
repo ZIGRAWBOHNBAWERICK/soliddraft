@@ -2,7 +2,7 @@
 
 use catallax_import::geometry_source::{AngleUnit, EntityId, ParsedStep, Topology as Source};
 use catallax_import::tolerant::admission::TolerantImport;
-use catallax_import::tolerant::edit::{EditSolid, write_fitted, write_opened};
+use catallax_import::tolerant::edit::write_opened;
 use catallax_import::tolerant::healing::HealingChange;
 use catallax_import::tolerant::native::NativeSurface;
 use catallax_import::tolerant::opened::{BodyView, OpenedStep};

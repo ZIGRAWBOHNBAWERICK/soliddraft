@@ -52,6 +52,28 @@ pub(crate) struct ModelBody<'a> {
     pub edges: Cow<'a, BTreeMap<CatEdgeId, EdgeId>>,
 }
 
+fn numerical_model_body<'a>(
+    body: &'a Admission,
+    faces: &BTreeMap<String, FaceId>,
+    edges: &BTreeMap<String, EdgeId>,
+) -> ModelBody<'a> {
+    let (model, id) = body.solid();
+    let definition = body.definition();
+    let face_ids = model
+        .faces_of_body(id)
+        .into_iter()
+        .zip(definition.faces.iter())
+        .filter_map(|(face, own)| faces.get(&own.key).map(|id| (face, *id)))
+        .collect();
+    let edge_ids = model
+        .edges_of_body(id)
+        .into_iter()
+        .zip(definition.edges.iter())
+        .filter_map(|(edge, own)| edges.get(&own.key).map(|id| (edge, *id)))
+        .collect();
+    ModelBody { model, body: id, faces: Cow::Owned(face_ids), edges: Cow::Owned(edge_ids) }
+}
+
 impl ModelBody<'_> {
     pub(crate) fn face(&self, face: CatFaceId) -> Option<FaceId> {
         self.faces.get(&face).copied()
@@ -237,32 +259,17 @@ impl Approximate {
         dec: &mut Decider,
         f: impl FnOnce(ModelBody<'_>) -> KernelResult<T>,
     ) -> KernelResult<T> {
-        let numerical = |body: &Admission, f: &mut dyn FnMut(ModelBody<'_>) -> KernelResult<T>| {
-            let (model, id) = body.solid();
-            let definition = body.definition();
-            let faces = model
-                .faces_of_body(id)
-                .into_iter()
-                .zip(definition.faces.iter())
-                .filter_map(|(face, own)| self.faces.get(&own.key).map(|id| (face, *id)))
-                .collect();
-            let edges = model
-                .edges_of_body(id)
-                .into_iter()
-                .zip(definition.edges.iter())
-                .filter_map(|(edge, own)| self.edges.get(&own.key).map(|id| (edge, *id)))
-                .collect();
-            f(ModelBody { model, body: id, faces: Cow::Owned(faces), edges: Cow::Owned(edges) })
-        };
         match &self.geometry {
-            Geometry::Sheet(sheet) => numerical(sheet.body(), &mut |body| f(body)),
+            Geometry::Sheet(sheet) => f(numerical_model_body(sheet.body(), &self.faces, &self.edges)),
             Geometry::Direct(solid) => match solid.body() {
-                catallax_import::tolerant::opened::BodyView::Numerical(body) => numerical(body, &mut |model| f(model)),
+                catallax_import::tolerant::opened::BodyView::Numerical(body) => {
+                    f(numerical_model_body(body, &self.faces, &self.edges))
+                }
                 _ => unreachable!("a completed direct edit is numerical"),
             },
             Geometry::Opened(opened) => {
                 if let Some(body) = opened.numerical() {
-                    return numerical(body, &mut |model| f(model));
+                    return f(numerical_model_body(body, &self.faces, &self.edges));
                 }
                 if let Some((model, id)) = opened.healed() {
                     let faces = imported::face_keys(model, id)

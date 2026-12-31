@@ -43,9 +43,14 @@ pub(super) fn ends(kernel: &CatallaxKernel, body: BodyId, direction: Vec3) -> Ke
             }
         };
         for cat in faces {
-            for edge in crate::drawing_queries::face_drawing_loops(solid.as_ref(), body, solid.ids.faces[&cat])?
-                .iter()
-                .flatten()
+            for edge in crate::drawing_queries::face_drawing_loops(
+                crate::drawing_queries::solid_view(solid.as_ref()),
+                body,
+                solid.ids.faces[&cat],
+                false,
+            )?
+            .iter()
+            .flatten()
             {
                 edge.curve.extremes(|p| p.dot(direction)).into_iter().for_each(&mut take);
             }

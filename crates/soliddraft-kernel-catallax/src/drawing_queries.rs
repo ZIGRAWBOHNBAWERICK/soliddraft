@@ -16,8 +16,19 @@ use soliddraft_kernel_api::drawing::section::{CutRegion, SectionSpec, SectionVie
 use soliddraft_kernel_api::drawing::{Curve3, CurveSource, ViewCurve, ViewCurves, ViewSpec, mesh_hlr};
 use soliddraft_kernel_api::*;
 
-use crate::approximate::{ModelBody, OwnedModelBody};
+use crate::approximate::ModelBody;
 use crate::{CatallaxKernel, Solid};
+
+/// An exact body as the same Model view every drawing query takes.
+pub(super) fn solid_view(solid: &Solid) -> ModelBody<'_> {
+    let built = solid.app.checkpoint.built();
+    ModelBody {
+        model: &built.model,
+        body: built.result,
+        faces: Cow::Borrowed(&solid.ids.faces),
+        edges: Cow::Borrowed(&solid.ids.edges),
+    }
+}
 
 /// Runs `f` on any body as the one Model holds it. Exact bodies and unproved bodies
 /// reach the same drawing queries; a sheet or field has no drawing solid.
@@ -115,13 +126,7 @@ pub(super) fn view_curves(k: &CatallaxKernel, body: BodyId, spec: &ViewSpec) -> 
     let mut view = mesh_hlr::view_curves(k, body, spec)?;
     view.unproved = true;
     let Ok(solid) = k.solid(body) else { return Ok(view) };
-    let built = solid.app.checkpoint.built();
-    let body_view = ModelBody {
-        model: &built.model,
-        body: built.result,
-        faces: Cow::Borrowed(&solid.ids.faces),
-        edges: Cow::Borrowed(&solid.ids.edges),
-    };
+    let body_view = solid_view(solid.as_ref());
     let mut counts = BTreeMap::new();
     for curve in &view.curves {
         *counts.entry(curve.source).or_insert(0) += 1;

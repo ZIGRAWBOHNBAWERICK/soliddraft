@@ -237,7 +237,7 @@ fn exact_views_and_sections_refuse_profile_only_bodies() {
             (cut, "section_curves"),
         ] {
             assert!(
-                matches!(failure, KernelError::QueryFailed { query, ref message, .. }
+                matches!(failure, KernelError::QueryFailed { ref query, ref message, .. }
                     if query == operation && message.starts_with("app.view-solid:")),
                 "{operation}: {failure:?}"
             );

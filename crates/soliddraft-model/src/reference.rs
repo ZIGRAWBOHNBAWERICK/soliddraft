@@ -330,29 +330,6 @@ impl FaceFingerprint {
             _ => None,
         }
     }
-
-    /// Which of `faces` this fingerprint was taken from, going by place and size: the one of
-    /// the same kind and facing whose centroid is no further than `within` and whose area
-    /// differs by no more than its slack, the closest when several are. Each face comes with
-    /// its name and that slack. The fingerprint is another reader's and the faces are as their
-    /// file states them. `None` when there is none, as when a later feature had changed the
-    /// face by then.
-    pub(crate) fn taken_from<'a>(&self, faces: &[(&'a str, &FaceInfo, f64)], within: f64) -> Option<&'a str> {
-        faces
-            .iter()
-            .filter(|(_, face, slack)| {
-                self.changed(face.surface, face.normal, Some(face.surface)).is_none()
-                    && face.centroid.distance(self.centroid) <= within
-                    && (face.area - self.area).abs() <= *slack
-            })
-            .min_by(|(_, a, _), (_, b, _)| self.score(a).total_cmp(&self.score(b)))
-            .map(|(name, ..)| *name)
-    }
-
-    fn score(&self, face: &FaceInfo) -> f64 {
-        let kind = if face.surface == self.surface { 0.0 } else { 1e6 };
-        kind + face.centroid.distance(self.centroid) + (face.area - self.area).abs().sqrt()
-    }
 }
 
 /// What must stay true of a referenced edge.

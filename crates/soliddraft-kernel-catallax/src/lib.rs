@@ -4129,7 +4129,7 @@ impl Kernel for CatallaxKernel {
                     section.curves.unproved = false;
                     section.curves.catallax = true;
                     let code = drawing_queries::APPROXIMATE_BODY.to_owned();
-                    if !section.curves.approximate.iter().any(|mark| *mark == code) {
+                    if !section.curves.approximate.contains(&code) {
                         section.curves.approximate.push(code);
                     }
                     for curve in &mut section.curves.curves {

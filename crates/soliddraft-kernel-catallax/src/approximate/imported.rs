@@ -950,7 +950,7 @@ fn renamed_statement(statement: &str, quoted: &str) -> String {
         } else {
             false
         }
-    } else if args.first().is_some() {
+    } else if !args.is_empty() {
         args[0] = quoted.to_owned();
         true
     } else {

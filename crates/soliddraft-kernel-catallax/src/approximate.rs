@@ -1023,6 +1023,7 @@ fn quoted(text: &str) -> Option<String> {
 }
 
 /// `value` as a STEP string literal, written as Catallax's STEP writer writes it.
+#[cfg(test)]
 fn step_string(value: &str) -> String {
     let mut out = String::from("'");
     for c in value.chars() {

@@ -55,6 +55,7 @@ impl Approximate {
             geometry: Geometry::Opened(Opened { file: opened, bodies: vec![index], written: None, left_out }),
             recipe_built: false,
             rounding_mm: None,
+            recipe_origins: BTreeMap::new(),
             stated: Some(BodyAccuracy::Tolerant),
             faces,
             edges,
@@ -103,17 +104,29 @@ impl Approximate {
         let vertices = entity_ids(outline.vertices.iter().map(|vertex| &vertex.0), before.map(|b| &b.vertices), || {
             VertexId::from_raw(id())
         });
+        let recipe_origins: BTreeMap<FaceId, Vec<catallax_recipe::Origin>> =
+            faces.iter().filter_map(|(key, face)| Some((*face, published.origins.get(key)?.clone()))).collect();
+        let before_origins: BTreeMap<catallax_recipe::Origin, Vec<Origin>> = before
+            .into_iter()
+            .flat_map(|before| {
+                before.recipe_origins.iter().flat_map(|(face, origins)| {
+                    let named = before.face_origins.get(face).cloned().unwrap_or_default();
+                    origins.iter().map(move |origin| (origin.clone(), named.clone()))
+                })
+            })
+            .collect();
         let face_origins = faces
             .iter()
             .map(|(key, face)| {
-                let mut named: Vec<Origin> = published
-                    .origins
-                    .get(key)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(|origin| convert::named_origin_for_edges(origin, parents, tags, selected_edges))
-                    .chain(before.and_then(|b| b.face_origins.get(face)).into_iter().flatten().cloned())
-                    .collect();
+                let mut named = Vec::new();
+                for origin in published.origins.get(key).into_iter().flatten() {
+                    if let Some(origin) = convert::named_origin_for_edges(origin, parents, tags, selected_edges) {
+                        named.push(origin);
+                    } else if let Some(carried) = before_origins.get(origin) {
+                        named.extend(carried.iter().cloned());
+                    }
+                }
+                named.extend(before.and_then(|b| b.face_origins.get(face)).into_iter().flatten().cloned());
                 named.sort();
                 named.dedup();
                 (*face, named)
@@ -128,6 +141,7 @@ impl Approximate {
             }),
             recipe_built: true,
             rounding_mm: Some(published.rounding_mm),
+            recipe_origins,
             stated: Some(BodyAccuracy::Approximate { tolerance_mm: super::decimal(body.tolerance_mm()) }),
             faces,
             edges,

@@ -1272,8 +1272,13 @@ impl CatallaxKernel {
         let (within, opened, from_file) = {
             let state = self.state()?;
             let from_file = bodies.iter().any(|body| state.bodies.get(body).is_some_and(Stored::came_from_file));
-            let within: Vec<bool> =
-                bodies.iter().filter_map(|body| Some(state.within_tolerance(*body)?.opened_solid())).collect();
+            let within: Vec<bool> = bodies
+                .iter()
+                .filter_map(|body| {
+                    let approximate = state.within_tolerance(*body)?;
+                    Some(approximate.opened_solid() && !approximate.numerical())
+                })
+                .collect();
             (!within.is_empty(), within.contains(&true), from_file)
         };
         if opened || (within && !own) {

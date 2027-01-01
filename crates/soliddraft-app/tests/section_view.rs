@@ -462,7 +462,7 @@ fn drag_stencils_closed_caps_on_p5() {
         SectionPlane::ZX,
         Vec3::Y,
         12.5,
-        Some("boolean.parametric-query"),
+        None,
     );
 }
 

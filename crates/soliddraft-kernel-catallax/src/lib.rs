@@ -3115,7 +3115,7 @@ impl Kernel for CatallaxKernel {
             drop(state);
             let empty = match &evaluated.app {
                 Outcome::Exact(app) => is_empty(app),
-                Outcome::Model(model) => model.counts().faces == 0,
+                Outcome::Model(model) => model.counts().is_some_and(|counts| counts.faces == 0),
             };
             if empty {
                 Ok(())

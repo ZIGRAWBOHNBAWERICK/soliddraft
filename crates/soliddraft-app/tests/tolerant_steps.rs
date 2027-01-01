@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
 use soliddraft_app::document::{Command, Document, FeatureKind, FeatureStatus};
 use soliddraft_assistant::{Caller, ToolHost};
-use soliddraft_kernel_api::{BodyAccuracy, FaceInfo, OpKind, StepOptions, Vec3, drawing};
+use soliddraft_kernel_api::{BodyAccuracy, FaceInfo, OpKind, StepOptions, SurfaceKind, Vec3, drawing};
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_materials::{Appearance, Srgb};
 use soliddraft_model::{AppearanceTarget, DirectFaceFeature, DirectFaceOperation};
@@ -387,9 +387,35 @@ fn thicken_and_up_to_next_refusals_name_the_face() {
     let round = part.doc.any_face_ref(round).unwrap().label;
     let why = part.call("thicken", json!({ "faces": [round], "thickness": 1, "side": "front" })).expect_err("round");
     let why = soliddraft_app::geometry_message::for_user(&why);
-    assert!(why.contains("Thicken cannot add a wall to a curved face or a face written as a spline sheet"), "{why}");
-    assert!(why.contains("pick a flat face with straight edges"), "{why}");
-    assert!(!why.contains("smaller thickness") && !why.contains("one planar face"), "{why}");
+    assert!(
+        why.contains("Thicken cannot add a wall to a curved face or a flat face written as a spline sheet"),
+        "{why}"
+    );
+    assert!(why.contains("use a flat face whose surface is an exact plane, or a part known exactly"), "{why}");
+    assert!(
+        !why.contains("pick a flat face") && !why.contains("smaller thickness") && !why.contains("one planar face"),
+        "{why}"
+    );
+
+    // A part whose six flat faces are all written as spline sheets, as in public 00006623: every one
+    // gives the same truthful refusal, with no impossible "pick a flat face" next step.
+    let mut sheets = Part::opened("sheet box", include_str!("data/sheet-box.step"));
+    let flats: Vec<_> =
+        sheets.faces().into_iter().filter(|face| face.surface == SurfaceKind::Plane && face.normal.is_some()).collect();
+    assert_eq!(flats.len(), 6);
+    for face in flats {
+        let label = sheets.doc.any_face_ref(face.id).unwrap().label;
+        let why = sheets
+            .call("thicken", json!({ "faces": [label], "thickness": 1, "side": "front" }))
+            .expect_err("spline flat");
+        let why = soliddraft_app::geometry_message::for_user(&why);
+        assert!(
+            why.contains("Thicken cannot add a wall to a curved face or a flat face written as a spline sheet"),
+            "{why}"
+        );
+        assert!(why.contains("use a flat face whose surface is an exact plane, or a part known exactly"), "{why}");
+        assert!(!why.contains("pick a flat face") && !why.contains("smaller thickness"), "{why}");
+    }
 
     part.ok(
         "sketch",

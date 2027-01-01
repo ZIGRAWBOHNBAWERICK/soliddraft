@@ -2173,8 +2173,8 @@ fn build_error(op: OpKind, error: Error) -> KernelError {
     }
     if op == OpKind::Thicken && error.code() == "tolerant.thicken" {
         return KernelError::cannot(
-            "Thicken cannot add a wall to a curved face or a face written as a spline sheet",
-            "pick a flat face with straight edges",
+            "Thicken cannot add a wall to a curved face or a flat face written as a spline sheet",
+            "use a flat face whose surface is an exact plane, or a part known exactly",
         );
     }
     if op == OpKind::ExtrudeTo && error.code() == "extrude.no-finite-cap" {

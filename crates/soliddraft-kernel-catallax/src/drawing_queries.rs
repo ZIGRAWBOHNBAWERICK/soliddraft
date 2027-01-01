@@ -79,7 +79,7 @@ pub(super) fn with_body_models<T>(
         if approximate.kind() != BodyKind::Solid {
             return Err(crate::query_error(query, Refusal::new("app.view-solid", "the body has no drawing solid")));
         }
-        return approximate.with_models(query, &mut dec, f);
+        return approximate.with_models(query, &mut dec, |models, _| f(models));
     }
     let solid = {
         let state = k.state()?;
@@ -116,7 +116,7 @@ pub(super) fn with_body_model<T>(
         if approximate.kind() != BodyKind::Solid {
             return Err(crate::query_error(query, Refusal::new("app.view-solid", "the body has no drawing solid")));
         }
-        return approximate.with_model(query, &mut dec, f);
+        return approximate.with_model(query, &mut dec, |model, _| f(model));
     }
     let solid = {
         let state = k.state()?;

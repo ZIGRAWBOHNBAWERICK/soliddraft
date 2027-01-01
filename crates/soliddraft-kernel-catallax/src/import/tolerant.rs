@@ -1,9 +1,7 @@
 //! STEP files: every body is read once, and is exact where that takes little or was asked for.
 
-use catallax_import::tolerant::ToleranceOptions;
-use catallax_import::tolerant::admission::NativeStage;
-use catallax_import::tolerant::healing::HealingChange;
-use catallax_import::tolerant::opened::{self, BodyView, OpenedStep, Tier};
+use catallax_import::tolerant::opened::{self, OpenedStep, Tier};
+use catallax_import::tolerant::{Change, ToleranceOptions};
 
 use super::*;
 
@@ -19,9 +17,7 @@ fn exact(opened: &OpenedStep, index: usize) -> bool {
     // The exact build takes the file at its word. A closed shell that the file does not call a
     // solid is one only as it was read.
     let as_declared = body.tier() == Tier::SurfaceBody || opened.source().bodies()[index].declared_solid();
-    matches!(opened.body(index), Some(BodyView::Certified { .. }))
-        && as_declared
-        && (!body.approximate() || as_written(opened, index))
+    opened.exact(index).is_some() && as_declared && (!body.approximate() || as_written(opened, index))
 }
 
 /// Whether opening a body left it where its file has it. Faces a file writes on the same edge
@@ -61,35 +57,36 @@ fn admission_error(error: catallax_import::tolerant::Error) -> KernelError {
 
 fn body_refusal(opened: &OpenedStep, index: usize) -> KernelError {
     let body = &opened.bodies()[index];
-    if opened
-        .tolerant_admission()
-        .and_then(|import| import.body_failure(index))
-        .is_some_and(|failure| failure.resource_limited())
-        && let Some(error) = body.refusal()
-    {
-        return admission_error(error.clone());
+    if body.refusal().is_some() {
+        return body.refusal().cloned().map(admission_error).unwrap_or_else(|| {
+            KernelError::InvalidInput("This STEP body is open surfaces, not a closed solid.".into())
+        });
     }
     let message = match body.first_blocker() {
-        Some(NativeStage::RequestLimit) => TOO_COMPLEX,
-        Some(NativeStage::BodyBuild) => {
+        Some(catallax_import::tolerant::Stage::RequestLimit) => TOO_COMPLEX,
+        Some(catallax_import::tolerant::Stage::BodyBuild) => {
             "This STEP body's surfaces or curves could not be read. Export it again as a STEP solid."
         }
-        Some(NativeStage::WireConnection) => {
+        Some(catallax_import::tolerant::Stage::WireConnection) => {
             "This STEP body's boundary edges could not be connected within the allowed gap."
         }
-        Some(NativeStage::Sewing) => "This STEP body's faces could not be joined within the allowed gap.",
-        Some(NativeStage::ShellIncidence | NativeStage::ManifoldIncidence) => {
-            "This STEP body's faces do not form a consistently closed solid."
+        Some(catallax_import::tolerant::Stage::Sewing) => {
+            "This STEP body's faces could not be joined within the allowed gap."
         }
-        Some(NativeStage::CurveFit) => "This STEP body's edges do not fit their curves within the allowed tolerance.",
-        Some(NativeStage::CrossingCut) => "This STEP body has a crossing boundary that could not be repaired.",
-        Some(NativeStage::SurfaceFit | NativeStage::TraceRebuild) => {
+        Some(
+            catallax_import::tolerant::Stage::ShellIncidence | catallax_import::tolerant::Stage::ManifoldIncidence,
+        ) => "This STEP body's faces do not form a consistently closed solid.",
+        Some(catallax_import::tolerant::Stage::CurveFit) => {
+            "This STEP body's edges do not fit their curves within the allowed tolerance."
+        }
+        Some(catallax_import::tolerant::Stage::SurfaceFit) => {
             "This STEP body's edges could not be fitted to its faces within the allowed tolerance."
         }
-        Some(NativeStage::PoleBoundary) => "This STEP body's boundary could not be closed at a surface pole.",
-        Some(NativeStage::ToleranceGrowth) => "This STEP body needs a repair larger than the allowed tolerance.",
+        Some(catallax_import::tolerant::Stage::ToleranceGrowth) => {
+            "This STEP body needs a repair larger than the allowed tolerance."
+        }
         None => {
-            return body.refusal().cloned().map(admission_error).unwrap_or_else(|| {
+            return body.checked_refusal().cloned().map(admission_error).unwrap_or_else(|| {
                 KernelError::InvalidInput("This STEP body is open surfaces, not a closed solid.".into())
             });
         }
@@ -98,17 +95,18 @@ fn body_refusal(opened: &OpenedStep, index: usize) -> KernelError {
 }
 
 /// Whether what opening a file changed in a body left every point of it where the file has it.
-fn moved_nothing(change: &HealingChange) -> bool {
+fn moved_nothing(change: &Change) -> bool {
     let still = |mm: &String| Rational::parse(mm).is_ok_and(|mm| mm.is_zero());
     match change {
-        HealingChange::EdgesSewn { endpoint_distance_upper_mm, .. } => endpoint_distance_upper_mm.iter().all(still),
-        HealingChange::VerticesJoined { distance_upper_mm, .. }
-        | HealingChange::CornerPlaced { distance_upper_mm, .. } => still(distance_upper_mm),
-        HealingChange::WireReordered { .. }
-        | HealingChange::BoundaryReversed { .. }
-        | HealingChange::FaceReversed { .. }
-        | HealingChange::ShellsSewn { .. }
-        | HealingChange::ShellsSeparated { .. } => true,
+        Change::EdgesSewn { endpoint_distance_upper_mm, .. } => endpoint_distance_upper_mm.iter().all(still),
+        Change::VerticesJoined { distance_upper_mm, .. } | Change::CornerPlaced { distance_upper_mm, .. } => {
+            still(distance_upper_mm)
+        }
+        Change::WireReordered { .. }
+        | Change::BoundaryReversed { .. }
+        | Change::FaceReversed { .. }
+        | Change::ShellsSewn { .. }
+        | Change::ShellsSeparated { .. } => true,
         _ => false,
     }
 }
@@ -119,7 +117,14 @@ fn left_open(opened: &OpenedStep) -> usize {
     let apart = |index: &usize| {
         let blocker = opened.bodies()[*index].first_blocker();
         !held(opened, *index)
-            && matches!(blocker, Some(NativeStage::Sewing | NativeStage::WireConnection | NativeStage::ShellIncidence))
+            && matches!(
+                blocker,
+                Some(
+                    catallax_import::tolerant::Stage::Sewing
+                        | catallax_import::tolerant::Stage::WireConnection
+                        | catallax_import::tolerant::Stage::ShellIncidence
+                )
+            )
     };
     shapes(opened).iter().filter(|index| apart(index)).count()
 }
@@ -127,7 +132,7 @@ fn left_open(opened: &OpenedStep) -> usize {
 /// Whether the read has geometry for a body: a solid, or surfaces that close nothing. Of the
 /// others it only keeps what the file says.
 fn held(opened: &OpenedStep, index: usize) -> bool {
-    !matches!(opened.body(index), Some(BodyView::Surfaces { .. }) | None)
+    opened.bodies().get(index).is_some_and(|body| !body.is_loose())
 }
 
 /// The solids and surfaces of a file, by their place in its read. The curves drawn for its notes,
@@ -135,7 +140,7 @@ fn held(opened: &OpenedStep, index: usize) -> bool {
 pub(super) fn shapes(opened: &OpenedStep) -> Vec<usize> {
     let loose = |name: &str| {
         let id = name.strip_prefix('#').and_then(|id| id.parse().ok());
-        let kinds = opened.parsed_source().zip(id).and_then(|(source, id)| source.entity_types(id).ok());
+        let kinds = id.and_then(|id| opened.parsed_source().entity_types(id).ok());
         kinds.is_some_and(|kinds| kinds.iter().any(|kind| matches!(*kind, "GEOMETRIC_SET" | "GEOMETRIC_CURVE_SET")))
     };
     let bodies = opened.source().bodies().iter().enumerate();
@@ -236,11 +241,12 @@ impl CatallaxKernel {
         Ok(opened)
     }
 
-    /// Every sample the admission of the file `sha256` took, where the read is still held.
+    /// What the read kept under `sha256` recorded of the bodies it holds.
     pub(crate) fn admission_evidence(&self, sha256: &str, pose: Option<&ImportPose>) -> Option<serde_json::Value> {
         let key = reading_key(sha256, pose);
         let opened = self.state().ok()?.tolerant_imports.get(&key)?.0.clone();
-        opened.tolerant_admission().and_then(|import| serde_json::to_value(import.evidence()).ok())
+        let bodies: Vec<_> = opened.bodies().iter().map(|body| json!({"tier": body.tier()})).collect();
+        Some(json!({"controls": opened.saved_controls(), "bodies": bodies}))
     }
 
     /// What the read kept under `key` recorded, the same for every body of the file.
@@ -419,8 +425,8 @@ mod tests {
         let index = opened.source().bodies().iter().position(|body| body.name() == "#178").unwrap();
         assert_eq!(opened.bodies()[index].tier(), Tier::RepairedSolid);
         assert!(opened.bodies()[index].approximate());
-        assert!(matches!(opened.body(index), Some(BodyView::Certified { .. })));
-        assert!(matches!(opened.body(1 - index), Some(BodyView::Tolerant { .. })));
+        assert!(opened.exact(index).is_some());
+        assert!(opened.exact(1 - index).is_none());
         let sha256 = catallax_import::sha256_hex(source);
         let request = ImportStepRequest {
             source_solid: Some(opened.source().bodies()[index].name()),
@@ -466,8 +472,8 @@ mod tests {
         assert!(!work.exhausted && work.used <= solids, "half is left for drawing: {work:?}");
         assert!(partial.unwrap().bodies().iter().all(|body| body.tier() != Tier::SurfaceBody));
         let retried = kernel.opened_step(&source).unwrap();
-        assert!(matches!(retried.body(0), Some(BodyView::Certified { .. })));
-        assert!(matches!(retried.body(1), Some(BodyView::Tolerant { .. })));
+        assert!(retried.exact(0).is_some());
+        assert!(retried.exact(1).is_none());
         let sha256 = catallax_import::sha256_hex(&source);
         let request = ImportStepRequest {
             source_solid: Some(retried.source().bodies()[1].name()),

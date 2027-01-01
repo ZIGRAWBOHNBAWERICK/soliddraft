@@ -6,8 +6,8 @@
 
 use std::collections::HashMap;
 
-use catallax_import::tolerant::healing::HealingChange;
-use catallax_import::tolerant::opened::{BodyView, Gap, OpenedStep};
+use catallax_import::tolerant::Change;
+use catallax_import::tolerant::opened::{Gap, OpenedStep};
 use catallax_numbers::NumericalCheck;
 use catallax_topology::numerical::tolerance::{RECORDED_USE, RECORDED_VERTEX};
 use soliddraft_kernel_api::EdgeGap;
@@ -83,14 +83,12 @@ impl Found {
 /// that an edge, a corner or a face of the body was moved for it.
 pub(super) fn closed_by_opening(opened: &OpenedStep, index: usize) -> Option<f64> {
     let outcome = &opened.bodies()[index];
-    let whole = matches!(opened.body(index), Some(BodyView::Certified { .. }));
+    let whole = opened.exact(index).is_some();
     let moved = outcome.changes().iter().flat_map(|change| match change {
-        HealingChange::CornerPlaced { distance_upper_mm, .. } => vec![distance_upper_mm],
+        Change::CornerPlaced { distance_upper_mm, .. } => vec![distance_upper_mm],
         // In a body that is not exact these stay as far from their faces as they were found.
-        HealingChange::VerticesJoined { distance_upper_mm, .. } if whole => vec![distance_upper_mm],
-        HealingChange::EdgesSewn { endpoint_distance_upper_mm, .. } if whole => {
-            endpoint_distance_upper_mm.iter().collect()
-        }
+        Change::VerticesJoined { distance_upper_mm, .. } if whole => vec![distance_upper_mm],
+        Change::EdgesSewn { endpoint_distance_upper_mm, .. } if whole => endpoint_distance_upper_mm.iter().collect(),
         _ => Vec::new(),
     });
     let faces = outcome.moved().iter().map(|face| &face.deviation_upper_mm);
@@ -170,37 +168,34 @@ impl Approximate {
 
     /// What was measured of a body as its file was opened, or as the step that made it wrote it.
     fn of_opened(&self, opened: &OpenedStep, index: usize) -> Vec<Reading> {
-        let (import, body) = match opened.body(index) {
-            Some(BodyView::Tolerant { import, body }) => (import, body),
-            // The edges of a checked model are where its faces meet.
-            Some(BodyView::Certified { model, body }) => {
-                let edges = model.edges_of_body(body).into_iter();
-                let own = edges.filter_map(|edge| self.edges.get(&imported::entity_key(edge.index())));
-                return own.map(|edge| Reading::closed(*edge)).collect();
-            }
-            _ => return Vec::new(),
-        };
+        let Ok(filled) = opened.solid(index, &mut Decider::default()) else { return Vec::new() };
+        let edges: Vec<(String, EdgeId)> = filled
+            .edges
+            .iter()
+            .filter(|(_, edge)| edge.is_some())
+            .filter_map(|(name, _)| Some((name.clone(), *self.edges.get(name)?)))
+            .collect();
+        if opened.exact(index).is_some() {
+            return edges.into_iter().map(|(_, edge)| Reading::closed(edge)).collect();
+        }
         let measured = opened.gaps(index).unwrap_or_default().iter();
         let measured: HashMap<&str, _> = measured.map(|edge| (edge.edge.as_str(), edge)).collect();
         let at = |gap: &Gap| Some(Vec3::from(gap.at_mm));
-        let edges = import.bodies()[body].definition().edges().iter();
         edges
-            .filter_map(|edge| {
-                let own = *self.edges.get(&edge.name)?;
-                // An edge that is one point, at a pole, has nothing to measure along it.
-                if edge.degenerate {
-                    return Some(Reading::closed(own));
-                }
+            .into_iter()
+            .map(|(name, own)| {
                 let mut found = Found::default();
-                if let Some(measured) = measured.get(edge.name.as_str()) {
-                    for face in &measured.faces {
-                        found.face(*self.faces.get(&face.face)?, face.widest.gap_mm, || at(&face.widest));
+                if let Some(measured) = measured.get(name.as_str()) {
+                    for measured_face in &measured.faces {
+                        if let Some(face) = self.faces.get(&measured_face.face) {
+                            found.face(*face, measured_face.widest.gap_mm, || at(&measured_face.widest));
+                        }
                     }
                     if let Some(corner) = &measured.corner {
                         found.corner(corner.gap_mm, || at(corner));
                     }
                 }
-                Some(found.read(own))
+                found.read(own)
             })
             .collect()
     }

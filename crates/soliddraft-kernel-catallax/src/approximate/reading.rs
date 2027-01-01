@@ -131,30 +131,6 @@ fn exact(v: Vec3) -> Option<R3> {
     Some([Rational::from_f64_exact(v.x)?, Rational::from_f64_exact(v.y)?, Rational::from_f64_exact(v.z)?])
 }
 
-/// The cone of a STEP placement, whose radius there grows along the axis.
-fn placed_cone(at: &catallax_import::Placement, radius: &Rational, slope: f64) -> Option<Carrier> {
-    let axis = vec(&at.axis).normalized()?;
-    let apex = vec(&at.origin) - axis * (radius.to_f64_nearest() / slope);
-    Some(Carrier::Cone { apex: exact(apex)?, axis: at.axis.clone(), slope: Rational::from_f64_exact(slope)? })
-}
-
-fn source_carrier(surface: &catallax_import::Surface) -> Carrier {
-    use catallax_import::Surface as Source;
-    match surface {
-        Source::Plane(at) => Carrier::Plane { point: at.origin.clone(), normal: at.axis.clone() },
-        Source::Cylinder(at, radius) => {
-            Carrier::Cylinder { point: at.origin.clone(), axis: at.axis.clone(), radius: radius.clone() }
-        }
-        Source::Cone45(at, radius) => placed_cone(at, radius, 1.0).unwrap_or(Carrier::Other),
-        Source::Cone(at, radius, angle) => {
-            let value = angle.value.to_f64_nearest();
-            let slope = if angle.degrees { value.to_radians() } else { value }.tan();
-            placed_cone(at, radius, slope).unwrap_or(Carrier::Other)
-        }
-        _ => Carrier::Other,
-    }
-}
-
 impl Approximate {
     /// The body's faces, edges and vertices by its own definition, read once.
     pub(super) fn reading(&self) -> KernelResult<Arc<Reading>> {
@@ -166,22 +142,17 @@ impl Approximate {
     }
 
     fn read(&self) -> KernelResult<Reading> {
-        use catallax_import::{direct::DirectSolid, tolerant::opened::BodyView};
-
         let Geometry::Opened(opened) = &self.geometry else {
             return Ok(Reading::of_definition(self.body()?.definition()));
         };
         let mut whole = Reading::default();
+        let mut dec = Decider::default();
         for index in &opened.bodies {
-            whole.append(match opened.file.body(*index) {
-                // A healed body is its checked model, whose entities the interface ids are keyed by.
-                Some(BodyView::Certified { model, body }) => Reading::of_model(model, body),
-                Some(BodyView::Numerical(body)) => Reading::of_definition(body.definition()),
-                _ => {
-                    let solid = DirectSolid::from_opened(opened.file.clone(), *index, &mut Decider::default());
-                    Reading::of_source(solid.map_err(|_| crate::import::fixed_faces())?.faces())
-                }
-            });
+            let filled = opened
+                .file
+                .solid(*index, &mut dec)
+                .map_err(|error| crate::query_error("read", imported::error(error)))?;
+            whole.append(Reading::of_filled(filled));
         }
         Ok(whole)
     }
@@ -273,61 +244,24 @@ impl Approximate {
     /// hole's end is told by the face there, of whatever kind.
     fn round_features(&self) -> KernelResult<recognition::Recognised> {
         use catallax_app::recognition as finder;
-        use catallax_import::tolerant::opened::BodyView;
 
         use crate::recognition::found;
 
-        let Geometry::Opened(opened) = &self.geometry else {
-            let body = self.body()?;
-            let (model, model_body) = body.solid();
-            let definition = body.definition();
-            return found(
-                |dec| finder::recognise(model, model_body, dec),
-                |face| self.faces.get(&definition.faces[face.index() as usize].key).copied(),
-            );
-        };
         let mut all = recognition::Recognised::default();
-        for index in &opened.bodies {
-            let one = match opened.file.body(*index) {
-                Some(BodyView::Certified { model, body }) => {
-                    let keys = imported::face_keys(model, body);
-                    found(
-                        |dec| finder::recognise(model, body, dec),
-                        |face| keys.get(face).and_then(|key| self.faces.get(key).copied()),
-                    )?
-                }
-                Some(BodyView::Numerical(body)) => {
-                    let (model, model_body) = body.solid();
-                    let definition = body.definition();
-                    found(
-                        |dec| finder::recognise(model, model_body, dec),
-                        |face| self.faces.get(&definition.faces[face.index() as usize].key).copied(),
-                    )?
-                }
-                Some(BodyView::Tolerant { .. }) => {
-                    let mut dec = Decider::default();
-                    let filled = opened
-                        .file
-                        .solid(*index, &mut dec)
-                        .map_err(|error| crate::query_error("recognise", imported::error(error)))?;
-                    let names: BTreeMap<_, _> =
-                        filled.faces.iter().map(|(name, face)| (*face, name.as_str())).collect();
-                    found(
-                        |dec| finder::recognise(&filled.model, filled.body, dec),
-                        |face| names.get(face).and_then(|name| self.faces.get(*name).copied()),
-                    )?
-                }
-                _ => return Err(crate::import::fixed_faces()),
-            };
-            let before = all.holes.len();
-            all.hole_patterns
-                .extend(one.hole_patterns.into_iter().map(|p| p.into_iter().map(|hole| hole + before).collect()));
-            all.holes.extend(one.holes);
-            all.bosses.extend(one.bosses);
-            all.slots.extend(one.slots);
-            all.unread.extend(one.unread);
-        }
-        Ok(all)
+        let mut dec = Decider::default();
+        self.with_models("recognise", &mut dec, |models, _| {
+            for body in models {
+                let one = found(|dec| finder::recognise(body.model, body.body, dec), |face| body.face(*face))?;
+                let before = all.holes.len();
+                all.hole_patterns
+                    .extend(one.hole_patterns.into_iter().map(|p| p.into_iter().map(|hole| hole + before).collect()));
+                all.holes.extend(one.holes);
+                all.bosses.extend(one.bosses);
+                all.slots.extend(one.slots);
+                all.unread.extend(one.unread);
+            }
+            Ok(all.clone())
+        })
     }
 }
 
@@ -549,56 +483,55 @@ impl Reading {
         reading
     }
 
-    fn of_source(faces: &[catallax_import::Face]) -> Self {
-        use catallax_import::Curve as Source;
+    fn of_filled(filled: &catallax_import::tolerant::Filled) -> Self {
+        let model = &filled.model;
+        let body = filled.body;
         let mut reading = Self::default();
-        let mut vertices: BTreeMap<&str, usize> = BTreeMap::new();
-        let mut edges: BTreeMap<&str, usize> = BTreeMap::new();
-        for face in faces {
-            let mut loops = Vec::new();
-            for bound in &face.loops {
-                let mut uses = Vec::new();
-                for used in &bound.edges {
-                    let index = match edges.get(used.edge.as_str()) {
-                        Some(index) => *index,
-                        None => {
-                            let ends = [&used.start, &used.end].map(|vertex| {
-                                *vertices.entry(&vertex.name).or_insert_with(|| {
-                                    reading.vertices.push(vertex.point.clone());
-                                    reading.vertices.len() - 1
-                                })
-                            });
-                            reading.edges.push(ReadEdge {
-                                key: used.edge.clone(),
-                                path: match &used.curve {
-                                    Source::Line(point, direction) => {
-                                        Path::Line { point: point.clone(), direction: direction.clone() }
-                                    }
-                                    Source::Circle(at, radius) => Path::Circle {
-                                        center: at.origin.clone(),
-                                        normal: at.axis.clone(),
-                                        radius: radius.clone(),
-                                    },
-                                    _ => Path::Other,
-                                },
-                                along: used.curve_same_sense,
-                                vertices: Some(ends),
-                            });
-                            edges.insert(&used.edge, reading.edges.len() - 1);
-                            reading.edges.len() - 1
-                        }
-                    };
-                    uses.push((index, used.forward == bound.orientation));
-                }
-                if !bound.orientation {
-                    uses.reverse();
-                }
-                loops.push(uses);
-            }
+        let mut vertices = BTreeMap::new();
+        for vertex in model.vertices_of_body(body) {
+            let point = model.geom().position(model.vertex(vertex).point);
+            let approximate = model.geom().approx_point(model.vertex(vertex).point);
+            let read = triple(&point.x, &point.y, &point.z).or_else(|| exact(Vec3::from(approximate)));
+            let Some(point) = read else { continue };
+            vertices.insert(vertex, reading.vertices.len());
+            reading.vertices.push(point);
+        }
+        let edge_names: BTreeMap<catallax_topology::EdgeId, String> =
+            filled.edges.iter().filter_map(|(name, edge)| Some(((*edge)?, name.clone()))).collect();
+        let mut edges = BTreeMap::new();
+        for id in model.edges_of_body(body) {
+            let edge = model.edge(id);
+            let at = |vertex| vertices.get(&vertex).copied();
+            edges.insert(id, reading.edges.len());
+            reading.edges.push(ReadEdge {
+                key: edge_names.get(&id).cloned().unwrap_or_else(|| imported::entity_key(id.index())),
+                path: path(model.geom().curve(edge.curve)),
+                along: edge.sense == Sense::Same,
+                vertices: edge.start.and_then(at).zip(edge.end.and_then(at)).map(|(a, b)| [a, b]),
+            });
+        }
+        for (name, id) in &filled.faces {
+            let face = model.face(*id);
+            let loops = face
+                .loops
+                .iter()
+                .filter_map(|boundary| match model.loop_(*boundary) {
+                    Loop::Coedges(coedges) => Some(
+                        coedges
+                            .iter()
+                            .filter_map(|coedge| {
+                                let coedge = model.coedge(*coedge);
+                                Some((*edges.get(&coedge.edge)?, coedge.sense == Sense::Same))
+                            })
+                            .collect(),
+                    ),
+                    _ => None,
+                })
+                .collect();
             reading.faces.push(ReadFace {
-                key: face.name.clone(),
-                carrier: source_carrier(&face.surface),
-                same_sense: face.same_sense,
+                key: name.clone(),
+                carrier: carrier(model.geom().surface(face.surface)),
+                same_sense: face.sense == Sense::Same,
                 loops,
             });
         }

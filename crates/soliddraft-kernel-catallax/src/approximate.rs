@@ -11,10 +11,10 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, OnceLock};
 
-use catallax_app::Admission;
-use catallax_mesh::{PreviewMesh, PreviewOmission, PreviewOptions};
+use catallax_mesh::{PreviewMesh, PreviewOmission};
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_shapes::CurveKind as CatCurve;
+use catallax_topology::numerical::Admission;
 use catallax_topology::{BodyId as CatBodyId, EdgeId as CatEdgeId, FaceId as CatFaceId, Model};
 use soliddraft_kernel_api::*;
 
@@ -244,11 +244,11 @@ impl Approximate {
     pub(crate) fn body(&self) -> KernelResult<&Admission> {
         match &self.geometry {
             Geometry::Sheet(sheet) => Ok(sheet.body()),
-            Geometry::Direct(solid) => match solid.body() {
-                catallax_import::tolerant::opened::BodyView::Numerical(body) => Ok(body),
-                _ => unreachable!("a completed direct edit is numerical"),
+            Geometry::Direct(solid) => match solid.admission() {
+                Some(sewn) => Ok(sewn.body()),
+                None => Err(self.needs_exact()),
             },
-            Geometry::Opened(opened) => opened.numerical().ok_or_else(|| self.needs_exact()),
+            Geometry::Opened(_) => Err(self.needs_exact()),
         }
     }
 
@@ -257,10 +257,10 @@ impl Approximate {
         &self,
         query: &str,
         dec: &mut Decider,
-        f: impl FnOnce(ModelBody<'_>) -> KernelResult<T>,
+        f: impl FnOnce(ModelBody<'_>, &mut Decider) -> KernelResult<T>,
     ) -> KernelResult<T> {
-        self.with_models(query, dec, |models| match models {
-            [only] => f(only.clone()),
+        self.with_models(query, dec, |models, dec| match models {
+            [only] => f(only.clone(), dec),
             _ => Err(KernelError::cannot(
                 "This body is in several pieces, and its drawing or check reads it as one",
                 "undo the step that parted it",
@@ -273,32 +273,15 @@ impl Approximate {
         &self,
         query: &str,
         dec: &mut Decider,
-        f: impl FnOnce(&[ModelBody<'_>]) -> KernelResult<T>,
+        f: impl FnOnce(&[ModelBody<'_>], &mut Decider) -> KernelResult<T>,
     ) -> KernelResult<T> {
         match &self.geometry {
-            Geometry::Sheet(sheet) => f(&[numerical_model_body(sheet.body(), &self.faces, &self.edges)]),
-            Geometry::Direct(solid) => match solid.body() {
-                catallax_import::tolerant::opened::BodyView::Numerical(body) => {
-                    f(&[numerical_model_body(body, &self.faces, &self.edges)])
-                }
-                _ => unreachable!("a completed direct edit is numerical"),
+            Geometry::Sheet(sheet) => f(&[numerical_model_body(sheet.body(), &self.faces, &self.edges)], dec),
+            Geometry::Direct(solid) => match solid.admission() {
+                Some(sewn) => f(&[numerical_model_body(sewn.body(), &self.faces, &self.edges)], dec),
+                None => Err(self.needs_exact()),
             },
             Geometry::Opened(opened) => {
-                if let Some(body) = opened.numerical() {
-                    return f(&[numerical_model_body(body, &self.faces, &self.edges)]);
-                }
-                if let Some((model, id)) = opened.healed() {
-                    let faces = imported::face_keys(model, id)
-                        .into_iter()
-                        .filter_map(|(face, key)| self.faces.get(&key).map(|id| (face, *id)))
-                        .collect();
-                    let edges = model
-                        .edges_of_body(id)
-                        .into_iter()
-                        .filter_map(|edge| self.edges.get(&imported::entity_key(edge.index())).map(|id| (edge, *id)))
-                        .collect();
-                    return f(&[ModelBody { model, body: id, faces: Cow::Owned(faces), edges: Cow::Owned(edges) }]);
-                }
                 let mut models = Vec::with_capacity(opened.bodies.len());
                 for &index in &opened.bodies {
                     let filled = opened
@@ -325,13 +308,13 @@ impl Approximate {
                         edges: Cow::Owned(edges),
                     });
                 }
-                f(&models)
+                f(&models, dec)
             }
         }
     }
 
     pub(crate) fn model_body(&self, query: &str, dec: &mut Decider) -> KernelResult<OwnedModelBody> {
-        self.with_model(query, dec, |body| Ok(body.into_owned()))
+        self.with_model(query, dec, |body, _| Ok(body.into_owned()))
     }
 
     pub(crate) fn accuracy(&self) -> BodyAccuracy {
@@ -350,24 +333,14 @@ impl Approximate {
         &self,
         options: &catallax_mesh::float::DisplayOptions,
     ) -> KernelResult<Option<crate::gpu_preview::Description>> {
-        if matches!(self.geometry, Geometry::Opened(_)) {
-            return Ok(None);
-        }
-        let Ok(body) = self.body() else { return Ok(None) };
-        let (model, id) = body.solid();
-        let face_keys: BTreeMap<_, _> = model
-            .faces_of_body(id)
-            .into_iter()
-            .zip(body.definition().faces.iter().map(|face| self.faces[&face.key]))
-            .collect();
-        let edge_keys: BTreeMap<_, _> = model
-            .edges_of_body(id)
-            .into_iter()
-            .zip(body.definition().edges.iter().map(|edge| self.edges[&edge.key]))
-            .collect();
-        let Ok(described) = catallax_mesh::float::describe_body(model, id, options) else { return Ok(None) };
-        crate::gpu_preview::rekey(described, |face| face_keys.get(face).copied(), |edge| edge_keys.get(edge).copied())
-            .map(Some)
+        let mut dec = Decider::default();
+        let described = self.with_model("gpu_preview", &mut dec, |body, _| {
+            let Ok(described) = catallax_mesh::float::describe_body(body.model, body.body, options) else {
+                return Ok(None);
+            };
+            crate::gpu_preview::rekey(described, |face| body.face(*face), |edge| body.edge(*edge)).map(Some)
+        });
+        Ok(described.ok().flatten())
     }
 
     /// Return the imported solid before or after a direct edit.
@@ -403,12 +376,12 @@ impl Approximate {
         next: &mut u64,
     ) -> Self {
         let edited = solid.history().last().expect("a completed edit has a record");
-        let body = match (solid.stated(), solid.body()) {
+        let body = match (solid.stated(), solid.admission()) {
             (Some(stated), _) => {
                 let (modified, stated) = (&edited.modified_faces, Arc::clone(stated));
                 return Self::moved(&stated, modified, previous, previous_origins, tag, seq, history, next);
             }
-            (None, catallax_import::tolerant::opened::BodyView::Numerical(body)) => body,
+            (None, Some(sewn)) => sewn.body(),
             _ => unreachable!("a completed direct edit is numerical or states its tolerance"),
         };
         let mut id = || {
@@ -583,20 +556,14 @@ impl Approximate {
     /// Use the definition's face and edge keys for both sampling paths.
     pub(crate) fn sample(&self, options: &catallax_mesh::MeshOptions) -> KernelResult<Arc<Sample>> {
         self.samples.get(crate::display_key(options), || {
-            on_request_allowance(RequestPolicy::Display, "approximate_display", |dec| {
-                let options = PreviewOptions::from(options);
-                match &self.geometry {
-                    Geometry::Opened(opened) => imported::sample(opened, &options, dec),
-                    _ => {
-                        let body = self.body().map_err(|_| Refusal::new(INCOMPLETE, "the body has no display"))?;
-                        imported::sample_numerical(body, &options, dec)
-                    }
-                }
-            })
-            .map_err(|refusal| match refusal.code {
-                INCOMPLETE => KernelError::Unsupported("The display of this shape is incomplete.".into()),
-                _ => crate::query_error("approximate_display", refusal),
-            })
+            let (result, _) = RequestPolicy::Display.run(|| {
+                let mut dec = Decider::default();
+                let options = catallax_mesh::PreviewOptions::from(options);
+                self.with_models("approximate_display", &mut dec, |models, dec| {
+                    imported::sample_models(models, &self.faces, &self.edges, &options, dec)
+                })
+            });
+            result
         })
     }
 
@@ -618,30 +585,61 @@ impl Approximate {
         let mut asked = options.clone();
         asked.chord_tolerance = Rational::from_f64_exact(chord)
             .ok_or_else(|| KernelError::InvalidInput("the chord height must be a number".into()))?;
-        // A healed body has a checked model, which Catallax meshes to the chord itself.
-        if let Geometry::Opened(opened) = &self.geometry
-            && let Some((mesh, keys, stray)) = imported::healed_mesh(opened, &asked)
-        {
-            let positions = mesh.positions;
-            let triangles = mesh.triangles.into_iter().map(|t| (t.vertices, self.faces[&keys[&t.face]]));
-            let mesh = Mesh { unproved: true, ..convert::triangles(&positions, triangles) };
-            return Ok(SampledMesh { mesh, stray_mm: Some(stray), open: None });
+        let open = if self.kind() == BodyKind::Solid {
+            let sample = self.sample(&catallax_mesh::MeshOptions::default())?;
+            open_faces(&sample, &self.faces)
+        } else {
+            None
+        };
+        // A body the certified model mesher accepts is written with its proven mesh.
+        let (proven, _) = RequestPolicy::Limited(crate::request::UNLIMITED_WORK).run(|| {
+            let mut dec = Decider::default();
+            self.with_models("tessellate", &mut dec, |models, dec| {
+                let mut positions = Vec::new();
+                let mut triangles = Vec::new();
+                let mut stray: f64 = 0.0;
+                for body in models {
+                    let answer = match catallax_mesh::mesh_body(body.model, body.body, &asked, dec) {
+                        Ok(answer) => answer,
+                        Err(refusal) if refusal.code.starts_with("numbers.") => {
+                            return Err(crate::query_error("tessellate", refusal));
+                        }
+                        Err(_) => return Ok(None),
+                    };
+                    let mesh = answer.value;
+                    let offset = positions.len();
+                    positions.extend(mesh.positions);
+                    for face in &mesh.faces {
+                        stray = stray.max(crate::step::f64_up(&face.max_chord_error));
+                    }
+                    for triangle in &mesh.triangles {
+                        let Some(face) = body.face(triangle.face) else { continue };
+                        triangles.push((triangle.vertices.map(|v| v + offset), face));
+                    }
+                }
+                if positions.iter().flatten().any(|v| !(*v as f32).is_finite()) {
+                    return Err(KernelError::Unsupported(
+                        "The display coordinates cannot be represented on screen".into(),
+                    ));
+                }
+                let mesh = Mesh { unproved: true, ..convert::triangles(&positions, triangles) };
+                Ok(Some(SampledMesh { mesh, stray_mm: Some(stray), open: open.clone() }))
+            })
+        });
+        if let Some(mesh) = proven? {
+            return Ok(mesh);
         }
-        // The screen's own sample is where the refinement starts: a finer one is no
-        // closer to the faces, and may not close.
         let screen = catallax_mesh::MeshOptions::default();
         let start = if options.chord_tolerance < screen.chord_tolerance { &screen } else { options };
         let sample = self.sample(start)?;
-        // Finer triangles leave a gap of the drawing where it is.
-        let open = if self.kind() == BodyKind::Solid { open_faces(&sample, &self.faces) } else { None };
-        // The allowance is for exact work. This ends at its triangle limit, or on Cancel.
+        let mut surface_dec = Decider::default();
+        let surfaces = self.with_models("tessellate", &mut surface_dec, |models, dec| {
+            Ok(imported::surfaces(models, &self.faces, dec))
+        })?;
         let policy = RequestPolicy::Limited(crate::request::UNLIMITED_WORK);
-        let fitted =
-            on_request_allowance(policy, "tessellate", |dec| mesh::fit(&sample, &self.surfaces(dec)?, chord, dec));
+        let fitted = on_request_allowance(policy, "tessellate", |dec| mesh::fit(&sample, &surfaces, chord, dec));
         let fitted = match fitted {
             Ok(fitted) => fitted,
-            // A stopped request writes nothing. A body whose surfaces cannot be read is
-            // still written, and says its distance is not known.
             Err(refusal) if refusal.code.contains("deadline") || refusal.code.contains("budget") => {
                 return Err(crate::query_error("tessellate", refusal));
             }
@@ -650,7 +648,6 @@ impl Approximate {
         if fitted.positions.iter().flatten().any(|v| !(*v as f32).is_finite()) {
             return Err(KernelError::Unsupported("The display coordinates cannot be represented on screen".into()));
         }
-        // The file holds 32-bit numbers, which move a point by up to half their spacing.
         let far = fitted.positions.iter().flatten().fold(0.0_f64, |far, v| far.max(v.abs()));
         let written = far * f64::from(f32::EPSILON);
         let triangles = fitted.triangles.iter().map(|(corners, key)| (*corners, self.faces[key]));
@@ -867,23 +864,6 @@ impl Approximate {
     fn unsure_face(&self) -> Option<&str> {
         let Geometry::Opened(opened) = &self.geometry else { return None };
         opened.bodies.iter().find_map(|index| opened.file.unsure_side(*index)).map(|side| side.face.as_str())
-    }
-
-    /// Each face's surface, to carry its display onto.
-    fn surfaces(&self, dec: &mut Decider) -> Result<mesh::Surfaces<'_>, Refusal> {
-        match &self.geometry {
-            Geometry::Opened(opened) => imported::surfaces(opened, dec),
-            _ => {
-                let body = self.body().map_err(|_| Refusal::new("approximate.surfaces", "the body has no surfaces"))?;
-                let (model, id) = body.solid();
-                let keys: BTreeMap<_, _> = model
-                    .faces_of_body(id)
-                    .into_iter()
-                    .zip(body.definition().faces.iter().map(|face| face.key.clone()))
-                    .collect();
-                imported::model_surfaces(model, id, |face| keys[&face].clone(), dec)
-            }
-        }
     }
 
     /// Mass properties already estimated, without starting.

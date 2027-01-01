@@ -378,6 +378,33 @@ fn what_cannot_be_done_on_a_tolerant_part_says_so() {
     part.is("refusals", WHOLE);
 }
 
+/// Thicken names a face it cannot work on, and up to next says what it did not meet instead of
+/// suggesting a depth.
+#[test]
+fn thicken_and_up_to_next_refusals_name_the_face() {
+    let mut part = Part::opened("words", BLOCK);
+    let round = part.faces().into_iter().find(|face| face.normal.is_none()).expect("the bore").id;
+    let round = part.doc.any_face_ref(round).unwrap().label;
+    let why = part.call("thicken", json!({ "faces": [round], "thickness": 1, "side": "front" })).expect_err("round");
+    let why = soliddraft_app::geometry_message::for_user(&why);
+    assert!(why.contains("Thicken cannot add a wall to a curved face or a face written as a spline sheet"), "{why}");
+    assert!(why.contains("pick a flat face with straight edges"), "{why}");
+    assert!(!why.contains("smaller thickness") && !why.contains("one planar face"), "{why}");
+
+    part.ok(
+        "sketch",
+        json!({ "plane": "top", "offset": 10, "shapes": [{ "shape": "circle", "center": [40.0, 0.0, 10.0], "diameter": 2 }] }),
+    );
+    let sketch = part.doc.features.last().unwrap().name.clone();
+    let why = part
+        .call("extrude", json!({ "sketch": sketch, "depth": 1, "flip": true, "up_to_next": true }))
+        .expect_err("no next face");
+    let why = soliddraft_app::geometry_message::for_user(&why);
+    assert!(why.contains("The extrusion does not meet a next face all the way round"), "{why}");
+    assert!(why.contains("pick a face limit or give it a depth"), "{why}");
+    assert!(!why.contains("another depth"), "{why}");
+}
+
 /// A step that would leave a wall or a gap with no thickness is refused, with the same words on a
 /// part made here, on one read from either kind of file and on one known within a tolerance. One
 /// that stays a hair clear of it is made.

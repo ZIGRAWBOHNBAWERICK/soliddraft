@@ -502,6 +502,7 @@ mod tests {
     struct Text {
         lines: Vec<String>,
         sheets: bool,
+        spanned: bool,
     }
 
     impl Text {
@@ -533,15 +534,21 @@ mod tests {
             if self.sheets {
                 let ([a, b, c], [x, y, z]) = (normal, across);
                 let on = [b * z - c * y, c * x - a * z, a * y - b * x];
+                let columns: &[f64] = if self.spanned { &[-100.0, 0.0, 100.0] } else { &[-100.0, 100.0] };
                 let rows = [-100.0, 100.0].map(|u| {
-                    let row = [-100.0, 100.0].map(|v| {
+                    let row = columns.iter().map(|v| {
                         self.triple("CARTESIAN_POINT", std::array::from_fn(|k| at[k] + u * across[k] + v * on[k]))
                     });
                     format!("({})", Self::list(&row))
                 });
+                let (multiplicities, knots) = if self.spanned {
+                    ("(2,2),(2,1,2)", "(0.,1.),(-1.,0.,1.)")
+                } else {
+                    ("(2,2),(2,2)", "(0.,1.),(0.,1.)")
+                };
                 return self.add(format!(
-                    "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,({}),.PLANE_SURF.,.F.,.F.,.F.,(2,2),(2,2),\
-                     (0.,1.),(0.,1.),.UNSPECIFIED.)",
+                    "B_SPLINE_SURFACE_WITH_KNOTS('',1,1,({}),.PLANE_SURF.,.F.,.F.,.F.,{multiplicities},\
+                     {knots},.UNSPECIFIED.)",
                     rows.join(",")
                 ));
             }
@@ -931,6 +938,34 @@ mod tests {
     fn a_box_of_flat_spline_sheets_has_six_flat_faces() {
         for off in [0.0, 0.02] {
             let mut text = Text { sheets: true, ..Text::default() };
+            let shell = text.shell([0.; 3], [20., 16., 12.], off, false);
+            let solid = text.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
+            let kernel = CatallaxKernel::new();
+            let body = imported(&kernel, &text.file(solid));
+            let topology = kernel.topology(body).unwrap();
+            let centre = Vec3::new(10.0, 8.0, 6.0);
+            let mut ways: Vec<[i8; 3]> = topology
+                .faces
+                .iter()
+                .map(|face| {
+                    assert_eq!(face.surface, SurfaceKind::Plane, "off by {off}");
+                    let normal = face.normal.unwrap();
+                    assert!(normal.dot(face.centroid - centre) > 0.0, "off by {off}: {normal:?} looks in");
+                    [normal.x, normal.y, normal.z].map(|part| part.round() as i8)
+                })
+                .collect();
+            ways.sort_unstable();
+            ways.dedup();
+            assert_eq!(ways.len(), 6, "off by {off}: {ways:?}");
+        }
+    }
+
+    /// Flat faces written as spline sheets with more than one span in a knot direction are planes
+    /// too, as a file from another exporter gives them.
+    #[test]
+    fn a_box_of_spanned_flat_spline_sheets_has_six_flat_faces() {
+        for off in [0.0, 0.02] {
+            let mut text = Text { sheets: true, spanned: true, ..Text::default() };
             let shell = text.shell([0.; 3], [20., 16., 12.], off, false);
             let solid = text.add(format!("MANIFOLD_SOLID_BREP('',#{shell})"));
             let kernel = CatallaxKernel::new();

@@ -762,6 +762,32 @@ pub(super) fn outward_plane(
     Ok((Some(origin), normal.map(|n| if sense == Sense::Same { n } else { -n })))
 }
 
+/// A face's supporting point, outward normal and surface kind, with its flat check read once.
+pub(super) fn plane_and_kind(
+    surface: &Surface,
+    sense: Sense,
+    within: f64,
+) -> Result<(Option<Vec3>, Option<Vec3>, SurfaceKind), catallax_numbers::Refusal> {
+    let plane = flat(surface, within)?;
+    let (origin, normal) = match &plane {
+        Some((origin, normal)) => (Some(*origin), normal.map(|n| if sense == Sense::Same { n } else { -n })),
+        None => (None, None),
+    };
+    let kind = match surface.kind() {
+        CatSurface::Plane => SurfaceKind::Plane,
+        CatSurface::BSpline | CatSurface::Spline if plane.is_some() => SurfaceKind::Plane,
+        CatSurface::Spline => SurfaceKind::Spline,
+        CatSurface::Extruded if extruded_circle(surface).is_some() => SurfaceKind::Cylinder,
+        CatSurface::Cylinder => SurfaceKind::Cylinder,
+        CatSurface::Cone => SurfaceKind::Cone,
+        CatSurface::Sphere => SurfaceKind::Sphere,
+        CatSurface::Torus => SurfaceKind::Torus,
+        CatSurface::BSpline => SurfaceKind::Spline,
+        _ => SurfaceKind::Other,
+    };
+    Ok((origin, normal, kind))
+}
+
 /// A circle swept along its normal is a cylinder, wherever the file wrote it as a charted sweep.
 fn extruded_circle(surface: &Surface) -> Option<(&catallax_shapes::Circle, &catallax_shapes::Vector3)> {
     let Surface::Charted(catallax_shapes::ChartedSurface::Extruded(extruded)) = surface else { return None };
@@ -805,21 +831,7 @@ fn cylinder_axis(surface: &Surface) -> Result<Option<FaceAxis>, catallax_numbers
 }
 
 pub(super) fn surface_kind(surface: &Surface, within: f64) -> SurfaceKind {
-    match surface.kind() {
-        CatSurface::Plane => SurfaceKind::Plane,
-        // A sheet whose points cannot be read is left the spline it is written as.
-        CatSurface::BSpline | CatSurface::Spline if flat(surface, within).is_ok_and(|flat| flat.is_some()) => {
-            SurfaceKind::Plane
-        }
-        CatSurface::Spline => SurfaceKind::Spline,
-        CatSurface::Extruded if extruded_circle(surface).is_some() => SurfaceKind::Cylinder,
-        CatSurface::Cylinder => SurfaceKind::Cylinder,
-        CatSurface::Cone => SurfaceKind::Cone,
-        CatSurface::Sphere => SurfaceKind::Sphere,
-        CatSurface::Torus => SurfaceKind::Torus,
-        CatSurface::BSpline => SurfaceKind::Spline,
-        _ => SurfaceKind::Other,
-    }
+    plane_and_kind(surface, Sense::Same, within).map(|(_, _, kind)| kind).unwrap_or(SurfaceKind::Other)
 }
 
 /// Read the producer's bound, never infer accuracy from the display mesh or area.
@@ -1042,7 +1054,7 @@ fn topology_view(
             adjacency.entry(edge).or_default().push(ids.faces[&id]);
         }
         let surface = model.geom().surface(face.surface);
-        let (on_plane, normal) = outward_plane(surface, face.sense, 0.0).map_err(|e| query("face_plane", e))?;
+        let (on_plane, normal, kind) = plane_and_kind(surface, face.sense, 0.0).map_err(|e| query("face_plane", e))?;
         // A sketch on a planar face takes its plane's offset from the centroid, so an
         // estimate is moved onto the face's exact plane: an offset of a hair would make
         // the sketch miss faces it should meet.
@@ -1052,7 +1064,7 @@ fn topology_view(
         };
         faces.push(FaceInfo {
             id: ids.faces[&id],
-            surface: surface_kind(surface, 0.0),
+            surface: kind,
             accuracy: face_accuracy(surface),
             area,
             centroid,
@@ -1163,17 +1175,11 @@ pub(super) fn face_carriers(app: &AppBody, ids: &Ids) -> KernelResult<Vec<FaceCa
     let carrier = |cat: CatFace| {
         let face = model.face(cat);
         let surface = model.geom().surface(face.surface);
-        let (on_plane, normal) = outward_plane(surface, face.sense, 0.0).map_err(|e| query_error("face_plane", e))?;
+        let (on_plane, normal, kind) =
+            plane_and_kind(surface, face.sense, 0.0).map_err(|e| query_error("face_plane", e))?;
         let axis = cylinder_axis(surface).map_err(|e| query_error("face_axis", e))?;
         let id = ids.faces[&cat];
-        Ok(FaceCarrier {
-            id,
-            surface: surface_kind(surface, 0.0),
-            normal,
-            on_plane,
-            axis,
-            origins: ids.face_origins[&id].clone(),
-        })
+        Ok(FaceCarrier { id, surface: kind, normal, on_plane, axis, origins: ids.face_origins[&id].clone() })
     };
     model.faces_of_body(built.result).into_iter().map(carrier).collect()
 }

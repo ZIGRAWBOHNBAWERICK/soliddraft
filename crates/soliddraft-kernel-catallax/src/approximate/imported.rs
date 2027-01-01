@@ -342,7 +342,7 @@ pub(super) fn topology(this: &Approximate, opened: &Opened) -> KernelResult<Topo
             }
             let face = model.face(*native);
             let surface = model.geom().surface(face.surface);
-            let (origin, normal) = convert::outward_plane(surface, face.sense, 0.0)
+            let (origin, normal, kind) = convert::plane_and_kind(surface, face.sense, 0.0)
                 .map_err(|error| crate::query_error("face_plane", error))?;
             let centroid = match (origin, normal) {
                 (Some(origin), Some(normal)) => centroid + normal * (origin.dot(normal) - centroid.dot(normal)),
@@ -350,7 +350,7 @@ pub(super) fn topology(this: &Approximate, opened: &Opened) -> KernelResult<Topo
             };
             faces.push(FaceInfo {
                 id,
-                surface: convert::surface_kind(surface, 0.0),
+                surface: kind,
                 normal,
                 accuracy: FaceAccuracy::Unknown,
                 area,

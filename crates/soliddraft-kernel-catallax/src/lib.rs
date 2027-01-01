@@ -984,6 +984,7 @@ impl CatallaxKernel {
         let mut parents = Vec::new();
         let mut file_fallbacks: Vec<(String, Option<Arc<Solid>>)> = Vec::new();
         let mut iges_steps: Vec<(u64, String)> = Vec::new();
+        let mut iges_renames: BTreeMap<String, String> = BTreeMap::new();
         for body in context.iter().chain(inputs) {
             let stored = state.get(*body)?;
             steps.extend(stored.steps.clone());
@@ -1088,6 +1089,13 @@ impl CatallaxKernel {
                     catallax_import::tolerant::edit::EditSolid::of_model(&built.model, built.result, dec)?.publish(dec)
                 })
                 .map_err(|refusal| crate::query_error("write_body", refusal))?;
+                for (new_key, origins) in &published.origins {
+                    for origin in origins {
+                        if let catallax_recipe::Role::Imported { key } = &origin.role {
+                            iges_renames.insert(key.clone(), new_key.clone());
+                        }
+                    }
+                }
                 file_opened.insert(sha, published.opened);
             } else if let Some(bytes) = sources.get(&sha) {
                 file_opened.insert(sha, self.opened_step(bytes)?);
@@ -1122,16 +1130,6 @@ impl CatallaxKernel {
         )
         .map_err(|error| tolerance_refusal(op, approximate_parent.as_deref(), approximate_from_file, error));
         let mut exact_file_fallback = false;
-        if built.is_err() {
-            eprintln!(
-                "DBG err={:?} no_con={} files={} iges={} first_opened={:?}",
-                built.as_ref().err().map(ToString::to_string),
-                NO_CONSTRUCTION.get(),
-                file_opened.len(),
-                iges_steps.len(),
-                opened.keys().collect::<Vec<_>>()
-            );
-        }
         if built.is_err()
             && NO_CONSTRUCTION.get()
             && !file_opened.is_empty()
@@ -1159,17 +1157,14 @@ impl CatallaxKernel {
                             "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}}),
                     );
                 }
-                let reads =
-                    retry_read.values().cloned().chain(before.iter().map(standing_step)).chain(last.iter().cloned());
+                let mut retry_last = last.clone();
+                for step in &mut retry_last {
+                    rename_imported_keys(step, &iges_renames);
+                }
+                let reads = retry_read.values().cloned().chain(before.iter().map(standing_step)).chain(retry_last);
                 retry_input["steps"] = reads.collect();
             }
-            let retry_files: catallax_features::ImportFiles<'_> =
-                retry_sources.iter().map(|(sha, bytes)| (sha.clone(), &bytes[..])).collect();
-            eprintln!(
-                "DBG retry opened={:?} files={:?}",
-                retry_opened.keys().collect::<Vec<_>>(),
-                retry_sources.keys().collect::<Vec<_>>()
-            );
+            let retry_files = retry_sources.iter().map(|(sha, bytes)| (sha.clone(), &bytes[..])).collect();
             NO_CONSTRUCTION.set(false);
             exact_file_fallback = true;
             built = build(
@@ -1185,9 +1180,6 @@ impl CatallaxKernel {
                 &stand_in,
             )
             .map_err(|error| tolerance_refusal(op, approximate_parent.as_deref(), approximate_from_file, error));
-        }
-        if exact_file_fallback {
-            eprintln!("DBG retried={:?}", built.as_ref().map(|_| "ok").map_err(ToString::to_string));
         }
         // A build made here is kept for hand-over outside the lock; an offered one is not.
         let kept = match &built {
@@ -1402,6 +1394,31 @@ fn standing_step(body: &approximate::Before) -> Value {
         step["source_solid"] = json!(solid);
     }
     step
+}
+
+/// Renames imported face keys in a step's origin patterns when an exact IGES body is
+/// rewritten as a STEP standing import.
+fn rename_imported_keys(value: &mut Value, renames: &BTreeMap<String, String>) {
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::Object(role)) = map.get_mut("role")
+                && let Some(Value::Object(imported)) = role.get_mut("imported")
+                && let Some(Value::String(key)) = imported.get_mut("key")
+                && let Some(new) = renames.get(key)
+            {
+                *key = new.clone();
+            }
+            for child in map.values_mut() {
+                rename_imported_keys(child, renames);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                rename_imported_keys(child, renames);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// How many places the hole step `seq` drills at.

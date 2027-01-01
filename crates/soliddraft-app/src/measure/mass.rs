@@ -231,6 +231,25 @@ pub(crate) struct State {
 }
 
 impl State {
+    /// Keeps the worker busy until the returned sender is used or dropped, so a test can look
+    /// at the window while a measurement waits, however fast the machine is.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn hold(&mut self) -> Result<mpsc::Sender<()>, String> {
+        if self.worker.is_none() {
+            self.worker = Some(Worker::new()?);
+        }
+        let (release, held) = mpsc::channel::<()>();
+        let (started, running) = mpsc::channel();
+        let worker = self.worker.as_ref().expect("just made");
+        worker.submit(Box::new(move || {
+            let _ = started.send(());
+            let _ = held.recv();
+        }))?;
+        // A later request replaces a queued job, so this one has to be running first.
+        running.recv().map_err(|_| "The measurement stopped. Try again.")?;
+        Ok(release)
+    }
+
     /// Measures what `feature` left, now or as soon as the part has been built. What becomes of
     /// it is for [`Self::message`] and [`rows`] to say.
     pub(crate) fn ask(&mut self, doc: &Document, feature: FeatureId, ctx: &egui::Context) -> Result<(), String> {

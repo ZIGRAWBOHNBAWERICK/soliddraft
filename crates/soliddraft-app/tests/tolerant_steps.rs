@@ -300,8 +300,8 @@ fn a_part_cut_in_two_goes_on_as_one_body() {
     assert_eq!(part.reopened().names(), part.names());
 }
 
-/// A drawing of an opened spline or a form box keeps the visible outlines and what they cost:
-/// the display-mesh line work at a drawing chord, not a screen preview, and not the exact view.
+/// A drawing of an opened spline or a form box keeps the engine's clean visible outlines and
+/// what they cost: the sampled whole-curve view, not a screen preview.
 #[test]
 fn a_spline_and_a_form_box_draw_solid_outlines_in_each_view_fast() {
     let doc = Document::new("form box", soliddraft_app::startup::kernel());
@@ -310,29 +310,34 @@ fn a_spline_and_a_form_box_draw_solid_outlines_in_each_view_fast() {
     for (label, part) in [("public spline", Part::opened("public-spline-b", PUBLIC_B)), ("form box", form)] {
         let expected = if label == "public spline" { [5usize, 207, 5, 12] } else { [12, 12, 12, 15] };
         let started = std::time::Instant::now();
-        for (view, expected) in [
+        let mut counts = Vec::new();
+        for view in [
             drawing::StandardView::Front,
             drawing::StandardView::Top,
             drawing::StandardView::Left,
             drawing::StandardView::Isometric,
-        ]
-        .into_iter()
-        .zip(expected)
-        {
+        ] {
             let seen = part.doc.kernel().view_curves(part.body(), &drawing::ViewSpec::standard(view)).unwrap();
             let visible = seen.curves.iter().filter(|curve| curve.visible).count();
-            assert_eq!(
-                visible, expected,
-                "{label} {view:?}: {visible} visible curves, not {expected}: {:?}",
+            counts.push(visible);
+            assert!(!seen.unproved, "{label} {view:?}: a drawing view is not a screen preview");
+            assert!(
+                seen.curves.iter().all(|curve| !curve.uncertain),
+                "{label} {view:?}: a clean outline has no uncertain curve: {:?}",
                 seen.curves
             );
-            assert!(!seen.unproved, "{label} {view:?}: a drawing view is not a screen preview");
             assert!(
                 seen.approximate.iter().any(|code| code == "app.approximate-body"),
                 "{label} {view:?}: a view of a body within a tolerance is an estimate: {:?}",
                 seen.approximate
             );
+            assert!(
+                seen.approximate.iter().any(|code| code == "app.view-sampled"),
+                "{label} {view:?}: the view is sampled from the body's mesh: {:?}",
+                seen.approximate
+            );
         }
+        assert_eq!(counts, expected, "{label}: visible whole curves");
         let elapsed = started.elapsed();
         assert!(elapsed < std::time::Duration::from_secs(2), "{label} views took {elapsed:?}");
     }

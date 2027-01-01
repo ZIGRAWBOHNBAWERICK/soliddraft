@@ -402,18 +402,6 @@ fn a_hole_series_leaves_a_sub_assembly_another_assembly_holds() {
             tool(&mut state, "save", json!({ "path": part }));
         }
         let [sub, mid, other, root] = ["s", "mid", "other", "root"].map(|name| dir.join(format!("{name}.dwasm")));
-        // A new assembly at `path` that holds `file` alone.
-        let holding = |state: &mut AppState, path: &Path, file: &Path| {
-            tool(state, "open", json!({ "path": file }));
-            tool(state, "make_assembly", json!({}));
-            if file.extension().is_some_and(|e| e == "dwasm") {
-                let summary = tool(state, "model_summary", json!({}));
-                let held = summary["assembly"]["occurrences"].as_object().unwrap().keys().next().unwrap().clone();
-                tool(state, "insert_component", json!({ "paths": [file] }));
-                tool(state, "assembly_delete_component", json!({ "paths": [held] }));
-            }
-            tool(state, "assembly_save", json!({ "path": path }));
-        };
         tool(&mut state, "open", json!({ "path": two }));
         tool(&mut state, "make_assembly", json!({}));
         tool(&mut state, "assembly_save", json!({ "path": sub }));

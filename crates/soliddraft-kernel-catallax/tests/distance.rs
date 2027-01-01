@@ -23,7 +23,8 @@ fn inward_offset_uses_the_exact_result_and_keeps_its_source() {
     assert!(k.export_step(result.body, &StepOptions::default()).unwrap().text.contains("MANIFOLD_SOLID_BREP"));
     assert!(k.offset(&OpTag::new("zero"), source, 0.0).unwrap_err().to_string().contains("nonzero distance"));
     let consumed = k.offset(&OpTag::new("consumed"), source, -10.0).unwrap_err();
-    assert!(consumed.to_string().contains("remove the whole body"), "{consumed}");
+    assert!(consumed.to_string().contains("The distance is too large for this body"), "{consumed}");
+    assert!(consumed.to_string().contains("mm or less"), "{consumed}");
     assert!((k.mass_properties(source).unwrap().volume - 480.0).abs() < 1e-8);
 }
 

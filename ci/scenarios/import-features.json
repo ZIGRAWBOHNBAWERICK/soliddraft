@@ -87,7 +87,7 @@
       "tool": "chamfer",
       "arguments": {
         "edges": [
-          "Import1 \u00b7 Edge 6"
+          "Import1 \u00b7 Edge 7"
         ],
         "distance": 1.5
       },
@@ -96,7 +96,7 @@
         {
           "pointer": "/measurement/volume_mm3",
           "approx": 9924.663706,
-          "tolerance": 0.125
+          "tolerance": 0.005
         }
       ]
     },

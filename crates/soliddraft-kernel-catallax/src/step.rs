@@ -56,15 +56,7 @@ pub(super) fn export_naming(
     let answer = numerical("export_step", |dec| {
         if let Some(pmi) = pmi {
             let model = &built.model;
-            return write_with_pmi(
-                model,
-                built.result,
-                &catallax_options,
-                pmi,
-                numbers.as_deref_mut(),
-                dec,
-                &mut bytes,
-            );
+            return write_with_pmi(model, built.result, &catallax_options, pmi, numbers, dec, &mut bytes);
         }
         if has_ring_band(built) {
             let (answer, ring_fit) = write_ring_body(built, &catallax_options, dec, &mut bytes)?;

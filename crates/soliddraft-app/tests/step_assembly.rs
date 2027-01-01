@@ -549,3 +549,107 @@ fn a_step_assembly_keeps_its_structure_through_open_save_and_export() {
     assert_eq!(kept(&back, back.root), kept(&source, source.root));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// The first entity whose record starts with `kind`.
+fn entity_id(file: &str, kind: &str) -> String {
+    file.lines()
+        .find_map(|line| {
+            let (id, record) = line.split_once('=')?;
+            record.starts_with(kind).then(|| id.to_owned())
+        })
+        .unwrap_or_else(|| panic!("no {kind} in {file}"))
+}
+
+/// A pin's STEP file with a second product that places it by mapped items: once rigidly in a
+/// metre context, once mirrored and once scaled.
+fn mapped_assembly(pin: &[u8]) -> Vec<u8> {
+    let file = std::str::from_utf8(pin).unwrap();
+    let representation = entity_id(file, "ADVANCED_BREP_SHAPE_REPRESENTATION(");
+    let origin = entity_id(file, "AXIS2_PLACEMENT_3D(");
+    let context = entity_id(file, "PRODUCT_CONTEXT(");
+    let definition = entity_id(file, "PRODUCT_DEFINITION_CONTEXT(");
+    let added = format!(
+        "#9000=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));
+#9001=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#9000))REPRESENTATION_CONTEXT('',''));
+#9002=CARTESIAN_POINT('',(0.1,0.,0.));
+#9003=DIRECTION('',(1.,0.,0.));
+#9004=DIRECTION('',(0.,-1.,0.));
+#9005=DIRECTION('',(0.,0.,1.));
+#9006=AXIS2_PLACEMENT_3D('',#9002,#9003,#9005);
+#9007=REPRESENTATION_MAP({origin},{representation});
+#9008=MAPPED_ITEM('placed',#9007,#9006);
+#9009=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','','',#9003,#9004,#9002,1.,#9005);
+#9010=MAPPED_ITEM('mirrored',#9007,#9009);
+#9011=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','','',$,$,#9002,2.,$);
+#9012=MAPPED_ITEM('scaled',#9007,#9011);
+#9013=SHAPE_REPRESENTATION('',(#9008,#9010,#9012),#9001);
+#9014=PRODUCT('TOP-1','Mapped top','',({context}));
+#9015=PRODUCT_DEFINITION_FORMATION('','',#9014);
+#9016=PRODUCT_DEFINITION('design','',#9015,{definition});
+#9017=PRODUCT_DEFINITION_SHAPE('','',#9016);
+#9018=SHAPE_DEFINITION_REPRESENTATION(#9017,#9013);
+"
+    );
+    let at = file.rfind("ENDSEC;").expect("an ENDSEC");
+    let mut out = String::with_capacity(file.len() + added.len());
+    out.push_str(&file[..at]);
+    out.push_str(&added);
+    out.push_str(&file[at..]);
+    out.into_bytes()
+}
+
+#[test]
+fn a_step_assembly_imports_mirrored_and_scaled_copies() {
+    let dir = folder("mapped");
+    let input = dir.join("mapped.step");
+    std::fs::write(&input, mapped_assembly(&pin_step())).unwrap();
+    let mut state = AppState::new(Document::new("Part1", kernel()));
+    let out = dir.join("mapped.dwasm");
+    let opened = call(&mut state, "import_step_assembly", json!({ "path": input, "out": out }));
+    assert_eq!(&opened["problems"], &json!([]), "{opened}");
+    assert_eq!(&opened["parts"], &json!(3), "{opened}");
+    assert_eq!(&opened["occurrences"], &json!(3), "{opened}");
+    let mut files: Vec<String> = std::fs::read_dir(dir.join("mapped.parts"))
+        .unwrap()
+        .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["Pin (mirrored).dwprt", "Pin (scale 2).dwprt", "Pin.dwprt"], "{opened}");
+    let written = call(&mut state, "assembly_export_step", json!({ "path": dir.join("out.step") }));
+    assert_eq!(&written["problems"], &json!([]), "{written}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn explore_assembly_step_pmi() {
+    let dir = folder("explore-pmi");
+    let source = composed(vec![
+        part("Pin", "P-1", pin_step(), Some([200, 40, 40])),
+        assembly("Root", "R-1", vec![at("Pin:1", 0, [0.0; 3], 0)]),
+    ]);
+    let text = String::from_utf8(source).unwrap();
+    let context = entity_id(&text, "GEOMETRIC_REPRESENTATION_CONTEXT(3)");
+    let definitions: Vec<String> = text
+        .lines()
+        .filter_map(|line| {
+            let (id, record) = line.split_once('=')?;
+            record.starts_with("PRODUCT_DEFINITION(").then(|| id.to_owned())
+        })
+        .collect();
+    let mut notes = String::new();
+    for (i, definition) in definitions.iter().enumerate() {
+        let n = 9000 + i * 10;
+        notes.push_str(&format!(
+            "#{n}=PROPERTY_DEFINITION('note 1','user defined attribute',{definition});\n#{} =REPRESENTATION('',(#{}),{context});\n#{} =DESCRIPTIVE_REPRESENTATION_ITEM('note 1','Note {i}');\n",
+            n + 1,
+            n + 2,
+            n + 2
+        ));
+        notes = notes.replace(" =", "=");
+    }
+    let at = text.rfind("ENDSEC;").unwrap();
+    let with_note = format!("{}{}{}", &text[..at], notes, &text[at..]);
+    let read = kernel().read_step_pmi(with_note.as_bytes()).unwrap();
+    std::fs::remove_dir_all(dir).ok();
+    panic!("READ {read:?}");
+}

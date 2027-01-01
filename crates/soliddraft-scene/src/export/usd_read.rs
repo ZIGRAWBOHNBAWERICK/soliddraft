@@ -81,6 +81,15 @@ struct Drive {
     friction: Pair,
 }
 
+/// A value the file has that cannot be read: what is stored for it stays.
+struct Unreadable {
+    /// The link or joint, by index.
+    of: usize,
+    quantity: Quantity,
+    /// What the file has.
+    text: String,
+}
+
 #[derive(Default)]
 struct Said {
     /// The assembly the ids are of.
@@ -91,14 +100,24 @@ struct Said {
     rest: BTreeMap<(String, String), String>,
     /// Prims with an id of this assembly that the robot no longer has.
     gone: Vec<String>,
+    unread_links: Vec<Unreadable>,
+    unread_joints: Vec<Unreadable>,
 }
 
 fn attr(prim: &Prim, name: &str) -> Option<Value> {
     prim.attribute(name).get::<Value>().ok().flatten()
 }
 
-fn number(prim: &Prim, name: &str) -> Option<f64> {
-    attr(prim, name).as_ref().and_then(float)
+/// The value `name` of `prim`; none where it has none, or blocks it. The error is what it
+/// has that is no such value. An endless force or speed says there is no limit.
+fn number(prim: &Prim, name: &str, which: Quantity) -> Result<Option<f64>, String> {
+    let Some(found) = attr(prim, name) else { return Ok(None) };
+    let limit = matches!(which, Quantity::Effort | Quantity::Velocity);
+    match float(&found) {
+        Some(v) if v >= 0.0 && (v.is_finite() || limit) => Ok(Some(v)),
+        Some(v) => Err(v.to_string()),
+        None => Err(token(&found).unwrap_or_else(|| format!("{found:?}"))),
+    }
 }
 
 fn targets(prim: &Prim, name: &str) -> Vec<String> {
@@ -152,18 +171,21 @@ fn read_stage(a: &Articulation, stage: &Stage, names_only: bool) -> Result<Said,
                 said.joints.insert(k, Drive::default());
                 continue;
             };
-            let mut at = |property: String| {
-                let value = number(&p, &property);
+            let mut at = |property: String, quantity: Quantity| {
+                let value = number(&p, &property, quantity);
                 read.insert(property);
-                value
+                value.unwrap_or_else(|text| {
+                    said.unread_joints.push(Unreadable { of: k, quantity, text });
+                    None
+                })
             };
             let drive = Drive {
-                effort: at(format!("drive:{d}:physics:maxForce")),
-                velocity: at(format!("physxJointAxis:{d}:maxJointVelocity")),
-                damping: at(format!("drive:{d}:physics:damping")),
+                effort: at(format!("drive:{d}:physics:maxForce"), Quantity::Effort),
+                velocity: at(format!("physxJointAxis:{d}:maxJointVelocity"), Quantity::Velocity),
+                damping: at(format!("drive:{d}:physics:damping"), Quantity::Damping),
                 friction: [
-                    at(format!("physxJointAxis:{d}:staticFrictionEffort")),
-                    at(format!("physxJointAxis:{d}:dynamicFrictionEffort")),
+                    at(format!("physxJointAxis:{d}:staticFrictionEffort"), Quantity::Friction),
+                    at(format!("physxJointAxis:{d}:dynamicFrictionEffort"), Quantity::Friction),
                 ],
             };
             said.joints.insert(k, drive);
@@ -196,7 +218,12 @@ fn read_stage(a: &Articulation, stage: &Stage, names_only: bool) -> Result<Said,
                 let m = prim(&material)?;
                 let read = held.entry(material.clone()).or_default();
                 read.extend(["physics:staticFriction".into(), "physics:dynamicFriction".into()]);
-                pair = [number(&m, "physics:staticFriction"), number(&m, "physics:dynamicFriction")];
+                pair = ["physics:staticFriction", "physics:dynamicFriction"].map(|name| {
+                    number(&m, name, Quantity::Friction).unwrap_or_else(|text| {
+                        said.unread_links.push(Unreadable { of: i, quantity: Quantity::Friction, text });
+                        None
+                    })
+                });
             }
             if !pairs.contains(&pair) {
                 pairs.push(pair);
@@ -264,6 +291,31 @@ pub(super) fn read(a: &Articulation, bytes: &[u8], path: &Path) -> Result<Edited
     }
     if !told.gone.is_empty() {
         notes.push(format!("no longer in the robot, so not read: {}", carry::listed(told.gone.clone())));
+    }
+    // What cannot be read counts as unchanged, so that what is stored stays.
+    let mut unreadable = Vec::new();
+    for Unreadable { of, quantity, text } in &told.unread_links {
+        if let Some(before) = was.links.get(of) {
+            told.links.insert(*of, before.clone());
+        }
+        unreadable.push(format!("{} of {} (\"{text}\")", quantity.name(), a.links[*of].name));
+    }
+    for Unreadable { of, quantity, text } in &told.unread_joints {
+        let before = was.joints.get(of).copied().unwrap_or_default();
+        if let Some(drive) = told.joints.get_mut(of) {
+            match quantity {
+                Quantity::Effort => drive.effort = before.effort,
+                Quantity::Velocity => drive.velocity = before.velocity,
+                Quantity::Damping => drive.damping = before.damping,
+                Quantity::Friction => drive.friction = before.friction,
+            }
+        }
+        unreadable.push(format!("{} of {} (\"{text}\")", quantity.name(), joint_at(a, *of).name));
+    }
+    if !unreadable.is_empty() {
+        unreadable.sort();
+        unreadable.dedup();
+        notes.push(carry::unreadable(unreadable));
     }
 
     let mut out = Edited { links: Vec::new(), joints: Vec::new(), file: None, given: [0; 2], notes: Vec::new() };

@@ -504,6 +504,156 @@ fn take_value(format: Format, joint: &mut El, which: Quantity) {
     }
 }
 
+/// Where an element holds a value: the elements down to it, and the attribute, or none for
+/// the element's own text.
+type Spot = (Vec<&'static str>, Option<&'static str>);
+
+/// Where a URDF, MJCF or SDF joint element holds `which`.
+fn joint_spots(format: Format, which: Quantity) -> Vec<Spot> {
+    let group = sdf_group(which);
+    match (format, which) {
+        (Format::Urdf, _) => vec![(vec![group], Some(which.name()))],
+        (Format::Mjcf, Quantity::Effort) => vec![(Vec::new(), Some("actuatorfrcrange"))],
+        (Format::Mjcf, Quantity::Damping) => vec![(Vec::new(), Some("damping"))],
+        (Format::Mjcf, Quantity::Friction) => vec![(Vec::new(), Some("frictionloss"))],
+        (Format::Sdf, _) => ["axis", "axis2"].map(|axis| (vec![axis, group, which.name()], None)).to_vec(),
+        (Format::Mjcf, Quantity::Velocity) | (Format::Usd, _) => Vec::new(),
+    }
+}
+
+/// What `el` has at a spot; none where it has nothing there.
+fn said<'a>(el: &'a El, (path, attr): &Spot) -> Option<&'a str> {
+    let el = path.iter().try_fold(el, |el, tag| el.child(tag))?;
+    match attr {
+        Some(key) => el.attr(key),
+        None => Some(el.text().unwrap_or_default()),
+    }
+}
+
+/// Writes `value` at a spot, or takes what is there out, with the elements that only held it.
+fn say(el: &mut El, path: &[&str], attr: Option<&str>, value: Option<&str>) {
+    let Some((tag, rest)) = path.split_first() else {
+        match (attr, value) {
+            (Some(key), Some(value)) => el.set(key, value),
+            (Some(key), None) => drop(el.take(key)),
+            (None, Some(value)) => el.set_text(value),
+            (None, None) => {}
+        }
+        return;
+    };
+    if rest.is_empty() && attr.is_none() && value.is_none() {
+        el.kids.retain(|n| !matches!(n, Node::El(e) if e.tag == *tag));
+        return;
+    }
+    say(el.child_mut(tag), rest, attr, value);
+    if value.is_none() {
+        drop_bare(el, tag);
+    }
+}
+
+/// Whether `text` reads as a value of `which`. Two things an export does not write say
+/// there is no limit, and read as no value: an MJCF force range that is not the same both
+/// ways, and an SDF effort or speed that is negative or endless.
+fn reads(format: Format, which: Quantity, text: &str) -> bool {
+    let Some(found) = numbers(text) else { return false };
+    let limit = matches!(which, Quantity::Effort | Quantity::Velocity);
+    match (format, which) {
+        (Format::Mjcf, Quantity::Effort) => !found.is_empty() && found.iter().all(|v| !v.is_nan()),
+        (Format::Sdf, _) if limit => matches!(found.as_slice(), [v] if !v.is_nan()),
+        _ => matches!(found.as_slice(), [v] if v.is_finite() && *v >= 0.0),
+    }
+}
+
+/// The friction spots of a link's elements: a URDF's Gazebo blocks, and the collision
+/// shapes of an SDF link or an MJCF body. A link has one friction, so they are read as one.
+fn friction_spots(format: Format) -> Vec<Spot> {
+    match format {
+        Format::Urdf => vec![(vec!["mu1"], None), (vec!["mu2"], None)],
+        Format::Sdf => ["mu", "mu2"].map(|mu| (vec!["surface", "friction", "ode", mu], None)).to_vec(),
+        Format::Mjcf => vec![(Vec::new(), Some("friction"))],
+        Format::Usd => Vec::new(),
+    }
+}
+
+/// Puts what SolidDraft's own export says now, `ours`, in the place of each value of
+/// `edited` that cannot be read, so that what is stored stays as it is. Names them.
+fn keep_unreadable(a: &Articulation, format: Format, names: &Names, edited: &mut El, ours: &El) -> Vec<String> {
+    let mine = entities(format, &mut ours.clone());
+    let mut found = Vec::new();
+    visit(format, edited, &mut |kind, el| {
+        let Some(name) = el.attr("name").map(str::to_owned) else { return };
+        let mine = mine.get(&(kind, name.clone()));
+        match kind {
+            Kind::Joint => {
+                let Some(&(k, _)) = names.joints.get(&name) else { return };
+                for q in Quantity::ALL {
+                    for spot in joint_spots(format, q) {
+                        let Some(text) = said(el, &spot).filter(|text| !reads(format, q, text)) else { continue };
+                        found.push(format!("{} of {} (\"{text}\")", q.name(), joint_at(a, k).name));
+                        say(el, &spot.0, spot.1, mine.and_then(|m| said(m, &spot)));
+                    }
+                }
+            }
+            Kind::Link => {
+                let Some(&i) = names.links.get(&name) else { return };
+                let tag = match format {
+                    Format::Sdf => "collision",
+                    Format::Mjcf => "geom",
+                    Format::Urdf | Format::Usd => return,
+                };
+                let shape = |e: &El| e.tag == tag && (format == Format::Sdf || is_collision(e));
+                let shapes = el.elements_mut().filter(|e| shape(e)).collect();
+                let stored = mine.and_then(|m| m.elements().find(|e| shape(e)));
+                keep_friction(format, shapes, stored, &a.links[i].name, &mut found);
+            }
+        }
+    });
+    if format == Format::Urdf {
+        for (link, &i) in &names.links {
+            let of = |e: &El| e.tag == "gazebo" && e.attr("reference") == Some(link.as_str());
+            let stored = ours.elements().find(|e| of(e));
+            let blocks = edited.elements_mut().filter(|e| of(e)).collect();
+            keep_friction(format, blocks, stored, &a.links[i].name, &mut found);
+        }
+    }
+    // MJCF has each speed outside its joint.
+    for custom in edited.elements_mut().filter(|e| e.tag == "custom" && format == Format::Mjcf) {
+        let mine: Vec<&El> = ours.elements().filter(|e| e.tag == "custom").flat_map(El::elements).collect();
+        custom.kids.retain_mut(|n| {
+            let Node::El(e) = n else { return true };
+            let name = e.attr("name").filter(|_| e.tag == "numeric").unwrap_or_default().to_owned();
+            let joint = name.strip_prefix(VELOCITY_PREFIX).and_then(|joint| names.joints.get(joint));
+            let (Some(&(k, _)), Some(text)) = (joint, e.attr("data")) else { return true };
+            if reads(format, Quantity::Velocity, text) {
+                return true;
+            }
+            found.push(format!("velocity of {} (\"{text}\")", joint_at(a, k).name));
+            let stored = mine.iter().find(|m| m.attr("name") == Some(&name)).and_then(|m| m.attr("data"));
+            stored.map(|data| e.set("data", data)).is_some()
+        });
+    }
+    found.sort();
+    found
+}
+
+/// [`keep_unreadable`] of one link's friction, which `shapes` of the file hold and `stored`,
+/// one of ours, has as it is now.
+fn keep_friction(format: Format, mut shapes: Vec<&mut El>, stored: Option<&El>, link: &str, found: &mut Vec<String>) {
+    let spots = friction_spots(format);
+    let most = if format == Format::Mjcf { 3 } else { 1 };
+    let reads = |text: &str| {
+        numbers(text).is_some_and(|v| (1..=most).contains(&v.len()) && v.iter().all(|v| v.is_finite() && *v >= 0.0))
+    };
+    let all = shapes.iter().flat_map(|shape| spots.iter().filter_map(|spot| said(shape, spot)));
+    let Some(text) = all.filter(|text| !reads(text)).map(str::to_owned).next() else { return };
+    found.push(format!("friction of {link} (\"{text}\")"));
+    for shape in &mut shapes {
+        for spot in &spots {
+            say(shape, &spot.0, spot.1, stored.and_then(|s| said(s, spot)));
+        }
+    }
+}
+
 /// What one file says: the values and the additions of each link and joint in it, and of
 /// the file itself.
 struct Told {
@@ -517,11 +667,9 @@ struct Told {
 }
 
 impl Told {
-    /// Reads `root` against `base`, the export of the same model with nothing stored.
+    /// Reads `root` against `base`, the export of the same model with nothing stored. An
+    /// MJCF file comes with its default classes settled.
     fn of(a: &Articulation, format: Format, names: &Names, mut root: El, base: &El) -> Told {
-        if format == Format::Mjcf {
-            settle(&mut root);
-        }
         let (frictions, values) = Told::take_values(a, format, names, &mut root);
         let mut told = Told {
             frictions,
@@ -744,10 +892,16 @@ pub(super) fn read(a: &Articulation, format: Format, text: &str, path: &Path) ->
         notes.push(format!("no longer in the robot, so not read: {}", carry::listed(gone)));
     }
 
+    let mut mine = ours(a);
     if format == Format::Mjcf {
-        settle(&mut base);
+        // A default class says a value as much as the joint or shape itself does.
+        [&mut base, &mut mine, &mut edited].into_iter().for_each(settle);
     }
-    let was = Told::of(a, format, &names, ours(a), &base);
+    let unreadable = keep_unreadable(a, format, &names, &mut edited, &mine);
+    if !unreadable.is_empty() {
+        notes.push(carry::unreadable(unreadable));
+    }
+    let was = Told::of(a, format, &names, mine, &base);
     let told = Told::of(a, format, &names, edited, &base);
 
     // Every robot has a base link, so only its id shows a file that has it to be of this one.

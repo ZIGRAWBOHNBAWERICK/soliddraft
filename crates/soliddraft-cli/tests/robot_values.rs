@@ -254,6 +254,53 @@ fn values_edited_in_an_openusd_file_come_back_by_id() {
 }
 
 #[test]
+fn a_value_that_cannot_be_read_leaves_the_stored_one_in_every_format() {
+    let dir = Dir::new();
+    hinged(&dir);
+    let (joint, child) = stored(&dir);
+    let (id, link) = (joint["id"].as_str().unwrap(), child["id"].as_str().unwrap());
+    dir.ok(&["asm", "value", "rig.dwasm", id, "effort=12", "velocity=2", "damping=0.16", "friction=0.26"]);
+    dir.ok(&["asm", "value", "rig.dwasm", link, "friction=0.5"]);
+    let stored_now = || {
+        let (joint, child) = stored(&dir);
+        (values(&joint), friction(&child))
+    };
+    let was = stored_now();
+    // Each format's damping of the joint and friction of the link, spoilt.
+    let spoilt: [(&str, [(&str, &str); 2]); 4] = [
+        ("urdf", [("damping=\"0.16\"", "damping=\"banana-0.16\""), ("<mu1>0.5<", "<mu1>banana<")]),
+        ("xml", [("damping=\"0.16\"", "damping=\"banana-0.16\""), ("friction=\"0.5", "friction=\"banana")]),
+        ("sdf", [("<damping>0.16<", "<damping>banana-0.16<"), ("<mu>0.5<", "<mu>banana<")]),
+        (
+            "usda",
+            [
+                ("float drive:angular:physics:damping = ", "string drive:angular:physics:damping = \"banana-0.16\" #"),
+                ("float physics:staticFriction = 0.5", "float physics:staticFriction = nan"),
+            ],
+        ),
+    ];
+    for (ending, edits) in spoilt {
+        let name = format!("arm.{ending}");
+        dir.ok(&["asm", "export", "rig.dwasm", &name]);
+        let mut text = dir.text(&name);
+        for (from, to) in edits {
+            assert!(text.contains(from), "no {from} in {text}");
+            text = text.replacen(from, to, 1);
+        }
+        dir.put(&name, &text);
+        let got = read(&dir, &name);
+        let notes = got["notes"].to_string();
+        let damping = format!("damping of {}", joint["name"].as_str().unwrap());
+        let drag = format!("friction of {}", child["name"].as_str().unwrap());
+        for said in ["could not be read", "banana", damping.as_str(), drag.as_str()] {
+            assert!(notes.contains(said), "{ending}: no {said} in {got}");
+        }
+        assert!(!notes.contains("were removed"), "{ending}: {got}");
+        assert_eq!(stored_now(), was, "{ending}: {got}");
+    }
+}
+
+#[test]
 fn a_file_that_is_no_robot_is_refused() {
     let dir = Dir::new();
     hinged(&dir);

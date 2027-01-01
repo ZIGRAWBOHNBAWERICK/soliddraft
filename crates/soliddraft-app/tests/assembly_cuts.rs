@@ -179,3 +179,129 @@ fn a_hole_series_through_three_plates_shows_in_each_configuration_and_its_drawin
     assert!((volume(&mut state) - cut).abs() < 0.5, "{}", volume(&mut state));
     let _ = std::fs::remove_dir_all(dir);
 }
+/// A hole series goes through parts inside a sub-assembly: it asks the same question about a
+/// part another assembly uses (a new configuration here), writes the part file and the
+/// sub-assembly file, and undo puts both back. Save and reopen keep the holes.
+#[test]
+fn a_hole_series_writes_into_parts_inside_a_subassembly() {
+    let dir: PathBuf = std::env::temp_dir().join(format!("soliddraft-app-nested-cuts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let provider = Arc::new(MockProvider::new(Vec::new()));
+    let mut state = AppState::new(soliddraft_app::startup::new_document());
+    state.chat = ChatState::connected(provider.clone());
+    let plate = dir.join("plate.dwprt");
+    tool(&mut state, "new_part", json!({}));
+    let square = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 40, "height": 40 });
+    tool(&mut state, "sketch", json!({ "plane": "top", "shapes": [square] }));
+    tool(&mut state, "extrude", json!({ "sketch": "Sketch1", "depth": 10, "flip": false }));
+    tool(&mut state, "save", json!({ "path": plate }));
+
+    // A sub-assembly with two stacked plates.
+    let sub = dir.join("sub.dwasm");
+    tool(&mut state, "make_assembly", json!({}));
+    tool(
+        &mut state,
+        "insert_component",
+        json!({ "paths": [plate], "placement": { "translation": [0, 0, 10], "rotation": [0, 0, 0, 1] } }),
+    );
+    tool(&mut state, "assembly_save", json!({ "path": sub }));
+    assert!((volume(&mut state) - 32000.0).abs() < 1.0);
+
+    // Another assembly places the plate directly, so the part is used elsewhere.
+    let other = dir.join("other.dwasm");
+    tool(&mut state, "open", json!({ "path": plate }));
+    tool(&mut state, "make_assembly", json!({}));
+    tool(&mut state, "assembly_save", json!({ "path": other }));
+    assert!((volume(&mut state) - 16000.0).abs() < 1.0);
+
+    // The root assembly places the sub-assembly at the origin.
+    let root = dir.join("root.dwasm");
+    let dummy = dir.join("dummy.dwprt");
+    tool(&mut state, "new_part", json!({}));
+    let small = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 5, "height": 5 });
+    tool(&mut state, "sketch", json!({ "plane": "top", "shapes": [small] }));
+    tool(&mut state, "extrude", json!({ "sketch": "Sketch1", "depth": 5, "flip": false }));
+    tool(&mut state, "save", json!({ "path": dummy }));
+    tool(&mut state, "make_assembly", json!({}));
+    let summary = tool(&mut state, "model_summary", json!({}));
+    let dummy_path = summary["assembly"]["occurrences"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|v| v["kind"] == "part" && !v["path"].as_str().unwrap().contains('/'))
+        .and_then(|v| v["path"].as_str())
+        .expect("the dummy part")
+        .to_owned();
+    tool(&mut state, "assembly_delete_component", json!({ "paths": [dummy_path] }));
+    tool(
+        &mut state,
+        "insert_component",
+        json!({ "paths": [sub], "placement": { "translation": [0, 0, 0], "rotation": [0, 0, 0, 1] } }),
+    );
+    tool(&mut state, "assembly_save", json!({ "path": root }));
+    assert!((volume(&mut state) - 32000.0).abs() < 1.0);
+
+    let summary = tool(&mut state, "model_summary", json!({}));
+    let mut nested: Vec<(String, f64)> = summary["assembly"]["occurrences"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter(|v| v["kind"] == "part" && v["path"].as_str().unwrap().contains('/'))
+        .map(|v| (v["path"].as_str().unwrap().to_owned(), v["world"]["translation"][2].as_f64().unwrap()))
+        .collect();
+    nested.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(nested.len(), 2, "{summary}");
+    let paths: Vec<String> = nested.iter().map(|(path, _)| path.clone()).collect();
+    let top = nested.iter().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap().0.clone();
+    assert!((nested.iter().map(|(_, z)| *z).fold(f64::MIN, f64::max) - 10.0).abs() < 1e-6);
+
+    let before_plate = std::fs::read(&plate).unwrap();
+    let before_sub = std::fs::read(&sub).unwrap();
+    let made = tool(
+        &mut state,
+        "assembly_hole_series",
+        json!({ "path": top, "point": [10, 5, 20], "parts": paths, "size": "M6", "into": "parts" }),
+    );
+    let files: std::collections::BTreeSet<PathBuf> = made["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| PathBuf::from(v.as_str().unwrap()))
+        .collect();
+    assert_eq!(files, std::collections::BTreeSet::from([plate.clone(), sub.clone()]), "{made}");
+    let after_plate = std::fs::read(&plate).unwrap();
+    let after_sub = std::fs::read(&sub).unwrap();
+    assert_ne!(after_plate, before_plate);
+    assert_ne!(after_sub, before_sub);
+    let cut = 2.0 * 16000.0 - PI / 4.0 * 10.0 * (6.6 * 6.6 + 25.0);
+    assert!((volume(&mut state) - cut).abs() < 0.5, "{}", volume(&mut state));
+
+    tool(&mut state, "undo", json!({}));
+    assert!((volume(&mut state) - 32000.0).abs() < 1.0);
+    assert_eq!(std::fs::read(&plate).unwrap(), before_plate);
+    assert_eq!(std::fs::read(&sub).unwrap(), before_sub);
+    tool(&mut state, "redo", json!({}));
+    assert!((volume(&mut state) - cut).abs() < 0.5, "{}", volume(&mut state));
+    assert_eq!(std::fs::read(&plate).unwrap(), after_plate);
+    assert_eq!(std::fs::read(&sub).unwrap(), after_sub);
+
+    tool(&mut state, "assembly_save", json!({ "path": root }));
+    // The other assembly shows the plate's own configuration, with no holes.
+    tool(&mut state, "open", json!({ "path": other }));
+    assert!((volume(&mut state) - 16000.0).abs() < 1.0);
+    // The root keeps the written holes and their paths.
+    tool(&mut state, "open", json!({ "path": root }));
+    assert!((volume(&mut state) - cut).abs() < 0.5, "{}", volume(&mut state));
+    let summary = tool(&mut state, "model_summary", json!({}));
+    let cut_json = &summary["assembly"]["cuts"][0];
+    assert_eq!(cut_json["into_parts"], true, "{summary}");
+    let result_paths: std::collections::BTreeSet<String> = cut_json["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["path"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(result_paths, paths.iter().cloned().collect(), "{summary}");
+    let _ = std::fs::remove_dir_all(dir);
+}

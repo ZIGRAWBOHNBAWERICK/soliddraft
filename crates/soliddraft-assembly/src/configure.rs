@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 use glam::DVec3;
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId};

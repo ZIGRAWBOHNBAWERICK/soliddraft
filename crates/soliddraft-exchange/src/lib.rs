@@ -323,7 +323,7 @@ fn step(
     body: BodyId,
     name: &str,
     pmi: Option<&soliddraft_kernel_api::pmi::PmiForStep>,
-) -> Result<(Export, Vec<soliddraft_kernel_api::pmi::StepViewWritten>), ExportError> {
+) -> Result<Stepped, ExportError> {
     let options = StepOptions { product_name: name.to_owned(), ..StepOptions::default() };
     let step = match pmi {
         Some(pmi) => kernel.export_step_with_pmi(body, &options, pmi)?,
@@ -355,8 +355,12 @@ fn step(
             pmi: None,
         },
         step.views,
+        step.faces,
     ))
 }
+
+/// A STEP export, what was written of each saved view, and the numbers of the faces asked for.
+type Stepped = (Export, Vec<soliddraft_kernel_api::pmi::StepViewWritten>, Vec<(FaceId, Vec<u64>)>);
 
 /// Exports solids and sheets together as IGES without fusing their geometry.
 pub fn export_iges(kernel: &dyn Kernel, bodies: &[BodyId]) -> Result<Export, ExportError> {

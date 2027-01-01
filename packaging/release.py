@@ -165,19 +165,19 @@ def pull_request_notes(pulls, previous):
     )
 
 
-def source_revisions():
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
-    adapter = ROOT / "crates/soliddraft-kernel-catallax"
-    manifest = tomllib.loads((adapter / "Cargo.toml").read_text())
+def catallax_revision(root=None):
+    """The Catallax commit the adapter's manifest pins, which is the only place it is written."""
+    manifest = tomllib.loads(((root or ROOT) / "crates/soliddraft-kernel-catallax/Cargo.toml").read_text())
     pins = {dependency["rev"] for name, dependency in manifest["dependencies"].items()
             if name.startswith("catallax-")}
     if len(pins) != 1 or not re.fullmatch(r"[0-9a-f]{40}", next(iter(pins))):
         raise ValueError("Catallax dependencies must share one full commit pin")
-    kernel = pins.pop()
-    declared = re.findall(r'^pub const CATALLAX_REVISION: &str = "([0-9a-f]{40})";$',
-                          (adapter / "src/lib.rs").read_text(), re.MULTILINE)
-    if declared != [kernel]:
-        raise ValueError("Catallax backend identity differs from its dependency pin")
+    return pins.pop()
+
+
+def source_revisions():
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    kernel = catallax_revision()
     locked = tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]
     expected = f"git+https://github.com/BohnBawerick/catallax?rev={kernel}#{kernel}"
     sources = {package.get("source") for package in locked
@@ -285,6 +285,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("version")
+    commands.add_parser("catallax")
     commands.add_parser("check-source").add_argument("tag")
     commands.add_parser("previous").add_argument("releases", type=Path)
     for name in ("configure", "collect"):
@@ -301,6 +302,8 @@ def main():
     args = parser.parse_args()
     if args.command == "version":
         print(version())
+    elif args.command == "catallax":
+        print(catallax_revision())
     elif args.command == "check-source":
         print(check_source(args.tag))
     elif args.command == "previous":

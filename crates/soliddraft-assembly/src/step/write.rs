@@ -178,8 +178,12 @@ impl StepPlan {
         let (root, occurrences) = made.last().copied().flatten().ok_or("The assembly has no part to write")?;
         writer.number_bodies();
         let parts = writer.parts;
-        let structure =
-            StepStructure { root, definitions: writer.definitions, notes: writer.product_notes, ..Default::default() };
+        let structure = StepStructure {
+            root,
+            definitions: std::mem::take(&mut writer.definitions),
+            notes: std::mem::take(&mut writer.product_notes),
+            ..Default::default()
+        };
         let bytes = writer.write(structure)?;
         Ok(StepWritten { bytes, parts, occurrences, notes: writer.notes })
     }

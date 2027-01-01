@@ -56,7 +56,7 @@ usage: soliddraft asm new <file.dwasm> [--name <name>]
        soliddraft asm robot <file.dwasm> [--json]
        soliddraft asm collision <file.dwasm> <path>... (auto | box | cylinder | sphere | hull | hulls | none)
        soliddraft asm value <file.dwasm> <link or joint id> (effort|velocity|damping|friction)=(<number> | none)...
-       soliddraft asm read-values <file.dwasm> <robot.urdf | robot.xml> [--json]
+       soliddraft asm read-values <file.dwasm> <robot.urdf | robot.xml | robot.sdf | robot.usda> [--json]
        soliddraft asm pack <file.dwasm> <folder | out.zip> [--prefix <text>] [--suffix <text>] [--flatten] [--drawings] [--json]
        soliddraft asm rebuild <file.dwasm> [--search <folder>]... [--json]
        soliddraft asm generate <folder> [--unique <n>] [--placements <n>] [--modules <n>] [--no-part-files] [--seed <n>]
@@ -179,9 +179,10 @@ value       Stores simulator values on a link or joint, by the id `asm robot` li
             A joint takes effort, velocity, damping and friction, in N or N·m, m/s or
             rad/s; a link takes friction. Exports write them.
 
-read-values Reads an edited URDF or MJCF file back: the values of the links and joints
-            it names, and whatever else it adds, are stored in the assembly and written
-            into later exports.
+read-values Reads an edited robot file back: the values of the links and joints it
+            names, and whatever else a URDF, MJCF or SDF file adds, are stored in the
+            assembly and written into later exports. What else an OpenUSD file adds is
+            named and not kept.
 
 collision   Chooses the collision shape export gives parts, saved in the assembly.
             auto lets export pick a box, cylinder or sphere where one fits, else

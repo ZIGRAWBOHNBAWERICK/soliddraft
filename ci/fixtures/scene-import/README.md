@@ -44,3 +44,14 @@ Compressed glTF from the Khronos
 6927e3f720516e33929f0361d564a2c075f4b3d2: `Models/Box/glTF-Draco` (Draco, CC BY 4.0, Cesium) and
 `Models/MeshoptCubeTest/glTF-Meshopt` (`KHR_meshopt_compression` with quantised
 attributes, CC0 1.0). Each folder keeps its `LICENSE.md`.
+
+## usd-brep
+
+B-rep prims another program wrote: the test files of NVIDIA's
+[usd-brep](https://github.com/NVIDIA-Omniverse/usd-brep) library, which writes them with
+SMLib, at commit f5aa90de99424f9beaec02f78cdcabbada3d2167, under the Apache License 2.0
+(`usd-brep/LICENSE`). They are from `TestFiles/usd_validator_TestFiles`, except
+`sphere_nurbs.usda` from `TestFiles/usd_TestFiles`. Each is a `PrelimBrep` prim, one
+B-rep to a prim. A file without `metersPerUnit` is in centimetres, USD's fallback.
+`CubeFaceMaterials.usda` refers to materials outside its folder, which the import names
+and does not read.

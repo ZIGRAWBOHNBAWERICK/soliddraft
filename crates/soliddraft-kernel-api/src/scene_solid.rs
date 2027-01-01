@@ -30,6 +30,9 @@ pub struct FittedFaces {
     pub spheres: usize,
     /// Tori.
     pub tori: usize,
+    /// Freeform faces that follow a subdivision surface's cage.
+    #[serde(default)]
+    pub freeform: usize,
 }
 
 /// An area of a mesh that kept its flat facets.

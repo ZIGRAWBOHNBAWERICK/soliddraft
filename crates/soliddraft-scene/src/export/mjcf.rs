@@ -155,6 +155,9 @@ pub(super) fn notes(a: &Articulation) -> Vec<String> {
     a.loops.iter().filter_map(note).collect()
 }
 
+/// How stiffly the equality constraints are held unless a file's own default says other.
+pub(super) const HELD: [(&str, &str); 2] = [("solref", "0.004 1"), ("solimp", "0.95 0.99 0.001")];
+
 /// The articulation as MJCF at `path`, with its meshes as binary STL in millimetres in a
 /// folder beside it, scaled to metres: every file's path and bytes, the MJCF last.
 pub fn mjcf_files(a: &Articulation, path: &Path) -> Files {
@@ -170,6 +173,10 @@ pub fn mjcf_files(a: &Articulation, path: &Path) -> Files {
     // A link with no mass of its own takes one from its collision shapes only.
     let _ = writeln!(x, "  <compiler angle=\"radian\" autolimits=\"true\" inertiagrouprange=\"3 3\"/>");
     let _ = writeln!(x, "  <default>");
+    // A coupling or a closed loop holds as its mates do. With MuJoCo's own softness a
+    // finger of a few grams lags its partner by most of a millimetre.
+    let [(solref, stiff), (solimp, firm)] = HELD;
+    let _ = writeln!(x, "    <equality {solref}=\"{stiff}\" {solimp}=\"{firm}\"/>");
     let _ = writeln!(x, "    <default class=\"visual\">");
     let _ = writeln!(x, "      <geom type=\"mesh\" contype=\"0\" conaffinity=\"0\" group=\"2\"/>");
     let _ = writeln!(x, "    </default>");

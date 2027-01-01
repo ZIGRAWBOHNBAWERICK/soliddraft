@@ -37,6 +37,7 @@ parts of them.
 | `manifest.json` | | id, kind `mesh`, format `soliddraft-mesh/1`; the geometry hash is the mesh's hash |
 | `mesh.json` | required | the name, the source (file name, format, SHA-256, node in the file), vertex and triangle counts, and the BLAKE3 hash of `mesh.bin` |
 | `mesh.bin` | required | the mesh as a [display mesh](#displaybin), in millimetres in the body's frame |
+| `cage.json` | required when present | for a mesh that was a closed Catmull-Clark surface with no crease: its control cage, as a freeform feature saves one |
 | `surface.bin` | required when present | for a mesh with textures or several materials: the materials, the material of each face of the mesh, a texture coordinate per vertex and the image files (`crates/soliddraft-assembly/src/surface.rs`); `mesh.json` names its BLAKE3 hash |
 
 The revision is the semantic hash of `mesh.json`, which names the mesh's hash, so a
@@ -718,15 +719,15 @@ the parts drops their values. A sub-assembly's values come with it, unless the a
 stores its own for the same link or joint, and Form Subassembly refuses a part that has one.
 Values of a joint the mates no longer make are kept, and a check says so.
 
-**Reading a file back.** `Read values…` or `soliddraft asm read-values` takes an edited URDF or
-MJCF file. It compares the file with what SolidDraft would write for the same assembly now,
+**Reading a file back.** `Read values…` or `soliddraft asm read-values` takes an edited URDF,
+MJCF, SDF or OpenUSD file. It compares the file with what SolidDraft would write for the same assembly now,
 and stores what differs, for the links and joints the file holds. A file with one joint of
 ten changes that joint, reading an unedited export changes nothing, and a file that names no
 link or joint of the robot is refused. A value taken out of a link or joint the file holds is
 removed, and the report names it. A value the format has no place for stays as stored, such as
 the torsional and rolling friction when a URDF is read.
 
-Whatever else the file adds is kept and written back into later exports of that format:
+Whatever else a URDF, MJCF or SDF file adds is kept and written back into later exports of that format:
 attributes, elements such as `safety_controller`, and whole sections such as `transmission`,
 `gazebo`, `actuator` or `sensor`. The links and joints they name are stored by their parts,
 like the values, so they follow a renamed part, a changed pattern and a sub-assembly. When one
@@ -738,8 +739,12 @@ What the model decides (names, frames, axes, limits, mass and shapes) is not rea
 file changes it, adds it or gives it through an MJCF default class; the report names it. A
 stored value an MJCF default class gives goes to each joint or shape it applies to. Elements
 match by the id the export wrote, else by name, so a file another tool has laid out again
-still reads; the ids of a file written from another assembly are not used. SDF and OpenUSD
-files are written but not read.
+still reads; the ids of a file written from another assembly are not used.
+
+OpenUSD takes any prim and attribute, so from an OpenUSD file only the values are read: a
+joint's drive and PhysX limits and a link's physics material. What else the file changes or
+adds is named and not kept. Saved on disk, the file may be a sublayer that lays its changes
+over the export.
 
 **Live link.** The `Live link` box in the Robot export window, off until ticked, listens on
 `127.0.0.1`, port 47800 or a free one. It is in the desktop app only. A simulator sends one
@@ -756,12 +761,20 @@ for a joint with more than one freedom), shows the pose and answers with every l
 The assembly does not change: an edit or a disconnect shows it as assembled. A line that is
 not such an object ends the connection.
 
+`ci/simulate-robot.py` is a worked simulator: it runs an exported MJCF arm and gripper in
+MuJoCo under position servos and, with `--link`, drives the live link while it runs.
+
+MJCF holds its couplings and loop closures stiffly (`solref="0.004 1"`), so that a light
+finger does not lag the one it mirrors. A file that sets its own default for equality
+constraints keeps it.
+
 An assembly with stored values is written as `soliddraft-assembly/10`.
 
 **Read by other programs.** The **Robot export readers** workflow exports the robot test
 cases and reads every file with programs that are not SolidDraft: MuJoCo, urdfdom's
 `check_urdf`, libsdformat, NVIDIA's `usd-validate` and SimReady
-(`ci/check-robot-files.py`).
+(`ci/check-robot-files.py`). It then runs the arm and gripper under control in MuJoCo with the
+live link on.
 
 ## Occurrence paths
 
@@ -1045,7 +1058,8 @@ The code is `crates/soliddraft-assembly/src/solids/` and `crates/soliddraft-app/
 
 | Step | What happens |
 |---|---|
-| Fit | `Kernel::solid_from_mesh` replaces triangles by planes, cylinders, cones, spheres and tori within a distance. An area none of them fits keeps flat facets. |
+| Fit | `Kernel::solid_from_mesh` replaces triangles by planes, cylinders, cones, spheres and tori within a distance. An area none of them fits keeps flat facets, a free-form area among them. |
+| Subdivision cage | A mesh with a `cage.json` becomes a freeform feature of that cage, whose faces are smooth, where they lie within the distance of the mesh (3% of the cage's mean edge when none is given). The engine's faces differ a little from Catmull and Clark's limit near a point where other than four faces meet. Where they lie farther, the faces are fitted to the mesh as above and the report says why. |
 | Part file | The part imports the file that gives, as File > Import does, so its readings are kept with it ([documents.md](documents.md)) and it reopens whatever a later version makes of the file. A solid that is not exact opens within a tolerance like any STEP body. Separate solids in one mesh are bodies of one part. |
 | Colours | A mesh of one colour gives its part that colour. In a mesh of several, the kernel says which triangles each face replaced, and the face takes the colour that covers most of their area. Fitted faces and flat ones take theirs the same way. The report counts the faces that had more than one. Images stay with the mesh. |
 | Place | Each component keeps its id, name, flags and colour, and places the part where the mesh was. |

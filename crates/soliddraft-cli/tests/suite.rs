@@ -42,6 +42,8 @@ mod part;
 mod quality;
 #[path = "recipe_fuzz.rs"]
 mod recipe_fuzz;
+#[path = "robot_values.rs"]
+mod robot_values;
 #[path = "run.rs"]
 mod run;
 #[path = "sheet_format_exit_test.rs"]

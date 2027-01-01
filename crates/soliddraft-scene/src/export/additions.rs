@@ -51,9 +51,54 @@ const MODEL_ATTRS: [&str; 26] = [
     "xyz",
     "rpy",
 ];
+/// What the model writes of an SDF file. An axis is not among it: a simulator's own
+/// settings go inside one.
+const SDF_MODEL_ELEMENTS: [&str; 13] = [
+    "inertial",
+    "pose",
+    "xyz",
+    "geometry",
+    "parent",
+    "child",
+    "mimic",
+    "lower",
+    "upper",
+    "screw_thread_pitch",
+    "mass",
+    "uri",
+    "scale",
+];
+/// The SDF elements there can be several of in one holder. A holder has one of any other.
+const SDF_SEVERAL: [&str; 13] = [
+    "link",
+    "joint",
+    "collision",
+    "visual",
+    "sensor",
+    "plugin",
+    "frame",
+    "gripper",
+    "model",
+    "include",
+    "light",
+    "projector",
+    "mimic",
+];
+
+/// Whether the model decides what a `tag` element of a `format` file says.
+fn decides(format: Format, tag: &str) -> bool {
+    match format {
+        Format::Sdf => SDF_MODEL_ELEMENTS.contains(&tag),
+        _ => MODEL_ELEMENTS.contains(&tag),
+    }
+}
+
 /// Whether `holder` has one `tag` at most, so an added one and the model's are the same: a
-/// URDF joint's parts, and an MJCF file's sections.
-fn single(holder: &str, tag: &str) -> bool {
+/// URDF joint's parts, an MJCF file's sections and most of SDF.
+fn single(format: Format, holder: &str, tag: &str) -> bool {
+    if format == Format::Sdf {
+        return !SDF_SEVERAL.contains(&tag);
+    }
     match holder {
         "joint" => matches!(tag, "limit" | "dynamics"),
         "mujoco" => tag != "include",
@@ -82,8 +127,8 @@ pub(super) struct Names {
 
 impl Names {
     pub(super) fn of(a: &Articulation, format: Format) -> Names {
-        // MJCF's base link is the world body, which has no element of its own.
-        let skip = usize::from(format == Format::Mjcf);
+        // MJCF's base link is the world body, and SDF's the world: no element of its own.
+        let skip = usize::from(matches!(format, Format::Mjcf | Format::Sdf));
         let links = a.links.iter().enumerate().skip(skip).map(|(i, l)| (l.name.clone(), i)).collect();
         let named = |k: usize| {
             let places = carry::places_of(a, format, k).iter();
@@ -102,7 +147,7 @@ impl Names {
     /// Whether `el` is the element of a link or joint of the robot.
     pub(super) fn is_model(&self, format: Format, el: &El) -> bool {
         let kind = match el.tag.as_str() {
-            "link" if format == Format::Urdf => Kind::Link,
+            "link" if matches!(format, Format::Urdf | Format::Sdf) => Kind::Link,
             "body" if format == Format::Mjcf => Kind::Link,
             "joint" => Kind::Joint,
             _ => return false,
@@ -121,7 +166,7 @@ fn kinds(key: &str) -> &'static [Kind] {
         &[Kind::Joint]
     } else if says(&["link", "body", "frame"]) {
         &[Kind::Link]
-    } else if says(&["reference", "objname", "refname", "target"]) {
+    } else if says(&["reference", "objname", "refname", "target", "attached_to", "relative_to"]) {
         &[Kind::Link, Kind::Joint]
     } else {
         &[]
@@ -239,7 +284,8 @@ fn same(key: &str, a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
-    if matches!(key, "filename" | "file") {
+    // SDF names a file in a `uri` element.
+    if matches!(key, "filename" | "file" | "uri") {
         let name = |s: &str| s.rsplit(['/', '\\']).next().unwrap_or_default().to_owned();
         return name(a) == name(b);
     }
@@ -256,7 +302,7 @@ fn equal(a: &El, b: &El) -> bool {
         && a.attrs.len() == b.attrs.len()
         && a.attrs.iter().all(|(k, v)| b.attr(k).is_some_and(|w| same(k, v, w)))
         && match (a.text(), b.text()) {
-            (Some(a), Some(b)) => same("", a, b),
+            (Some(text), Some(other)) => same(&a.tag, text, other),
             (None, None) => {
                 a.elements().count() == b.elements().count() && a.elements().zip(b.elements()).all(|(a, b)| equal(a, b))
             }
@@ -279,7 +325,13 @@ fn alike(a: &El, b: &El) -> bool {
 
 /// What `edited` adds to `base`, and into `changed` what it says of what the model
 /// decides. `skip` names the elements that are compared on their own.
-pub(super) fn diff(edited: &El, base: &El, skip: &dyn Fn(&El) -> bool, changed: &mut Vec<String>) -> El {
+pub(super) fn diff(
+    format: Format,
+    edited: &El,
+    base: &El,
+    skip: &dyn Fn(&El) -> bool,
+    changed: &mut Vec<String>,
+) -> El {
     let mut add = El::new(&edited.tag);
     for (k, v) in &edited.attrs {
         match base.attr(k) {
@@ -290,7 +342,7 @@ pub(super) fn diff(edited: &El, base: &El, skip: &dyn Fn(&El) -> bool, changed: 
         }
     }
     if let (Some(e), Some(b)) = (edited.text(), base.text())
-        && !same("", e, b)
+        && !same(&edited.tag, e, b)
     {
         changed.push(edited.tag.clone());
     }
@@ -313,7 +365,7 @@ pub(super) fn diff(edited: &El, base: &El, skip: &dyn Fn(&El) -> bool, changed: 
         let best = (0..theirs.len())
             .filter(|&i| !used[i] && compatible(c, theirs[i]))
             .max_by_key(|&i| (score(theirs[i]), Reverse(i)));
-        let decided = MODEL_ELEMENTS.contains(&c.tag.as_str());
+        let decided = decides(format, &c.tag);
         match best {
             Some(i) => {
                 used[i] = true;
@@ -321,15 +373,16 @@ pub(super) fn diff(edited: &El, base: &El, skip: &dyn Fn(&El) -> bool, changed: 
                     changed.push(c.tag.clone());
                     continue;
                 }
-                let part = diff(c, theirs[i], skip, changed);
+                let part = diff(format, c, theirs[i], skip, changed);
                 if !part.is_bare() {
                     parts.push((i, part));
                 }
             }
             None if decided => changed.push(c.tag.clone()),
-            None if single(&edited.tag, &c.tag) => {
+            // An element that only says a word or a number is added whole.
+            None if single(format, &edited.tag, &c.tag) && c.text().is_none() => {
                 // The model has it too, with nothing in it.
-                let part = diff(c, &El::new(&c.tag), skip, changed);
+                let part = diff(format, c, &El::new(&c.tag), skip, changed);
                 if !part.is_bare() {
                     add.push(part);
                 }
@@ -461,8 +514,8 @@ pub(super) fn settle(root: &mut El) {
 
 /// Whether `el`, under `above` in a stored addition, stands for an element the model has or
 /// would have, so it is not an addition itself but holds some.
-fn holder(above: &str, el: &El) -> bool {
-    el.attr("sd-into").is_some() || single(above, &el.tag)
+fn holder(format: Format, above: &str, el: &El) -> bool {
+    el.attr("sd-into").is_some() || (single(format, above, &el.tag) && el.text().is_none())
 }
 
 /// `el` without what names a link or joint that was deleted, and what stood only by that.
@@ -612,7 +665,7 @@ impl Reading<'_> {
             let find = |told: &El, used: &[bool], is: &dyn Fn(&El) -> bool| {
                 (0..used.len()).find(|&i| !used[i] && matches!(&told.kids[i], Node::El(e) if is(e)))
             };
-            if holder(&stored.tag, c) {
+            if holder(self.format, &stored.tag, c) {
                 let like = |e: &El| alike(e, &whole) && e.attr("sd-into") == whole.attr("sd-into");
                 match find(told, &used, &like) {
                     Some(i) => {
@@ -906,7 +959,7 @@ fn unmarked(el: &El) -> El {
 
 /// Lays `add` over `into`: attributes it lacks, and elements where they were. An element
 /// of the model takes at most one added element, the one that is the same thing.
-pub(super) fn merge(into: &mut El, add: &El) {
+pub(super) fn merge(format: Format, into: &mut El, add: &El) {
     for (k, v) in add.attrs.iter().filter(|(k, _)| !k.starts_with("sd-")) {
         if into.attr(k).is_none() {
             into.set(k, v.clone());
@@ -916,7 +969,9 @@ pub(super) fn merge(into: &mut El, add: &El) {
     let model = into.kids.len();
     for node in &add.kids {
         let Node::El(c) = node else {
-            if !into.kids.contains(node) {
+            // What the export says in a word or a number stands.
+            let said = into.kids.iter().any(|n| matches!(n, Node::Text(_)));
+            if !said {
                 into.kids.push(node.clone());
             }
             continue;
@@ -932,13 +987,13 @@ pub(super) fn merge(into: &mut El, add: &El) {
             });
             let targets = targets.filter(like);
             match place {
-                Some(i) => targets.skip(i).take(1).for_each(|t| merge(t, c)),
-                None => targets.for_each(|t| merge(t, c)),
+                Some(i) => targets.skip(i).take(1).for_each(|t| merge(format, t, c)),
+                None => targets.for_each(|t| merge(format, t, c)),
             }
             continue;
         }
         let named = |e: &El| c.attr("name").is_some() && e.attr("name") == c.attr("name");
-        let one = single(&into.tag, &c.tag);
+        let one = single(format, &into.tag, &c.tag);
         let same = (0..model).find(|&i| match &into.kids[i] {
             Node::El(e) => !used[i] && e.tag == c.tag && (named(e) || (one && alike(e, c)) || equal(e, c)),
             _ => false,
@@ -947,7 +1002,7 @@ pub(super) fn merge(into: &mut El, add: &El) {
             Some(i) => {
                 used[i] = true;
                 if let Node::El(e) = &mut into.kids[i] {
-                    merge(e, c);
+                    merge(format, e, c);
                 }
             }
             None => into.push(unmarked(c)),

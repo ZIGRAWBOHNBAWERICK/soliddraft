@@ -106,6 +106,119 @@ fn material(name: &str, [r, g, b]: [f64; 3]) -> String {
     )
 }
 
+/// A cube cage from -20 to 20 mm as a USD subdivision surface, which USD's default scheme
+/// rounds.
+fn subdivision_cube(name: &str, x: f64, more: &str) -> String {
+    let points: Vec<String> =
+        [(-1, -1, -1), (1, -1, -1), (1, 1, -1), (-1, 1, -1), (-1, -1, 1), (1, -1, 1), (1, 1, 1), (-1, 1, 1)]
+            .iter()
+            .map(|(a, b, c)| {
+                format!("({}, {}, {})", x + f64::from(*a) * 20.0, f64::from(*b) * 20.0, f64::from(*c) * 20.0)
+            })
+            .collect();
+    format!(
+        "def Mesh \"{name}\"\n{{\n{more}int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]\n\
+         int[] faceVertexIndices = [0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 1, 2, 6, 5, 2, 3, 7, 6, 3, 0, 4, 7]\n\
+         point3f[] points = [{}]\n}}\n",
+        points.join(", ")
+    )
+}
+
+/// A subdivision surface with a closed cage becomes a freeform part of the engine's smooth
+/// faces; a creased one, which the cage cannot say, becomes the flat faces it refines to.
+#[test]
+fn a_subdivision_surface_converts_to_the_smooth_faces_of_its_cage() {
+    let dir = scratch("subdivision");
+    let creases = "int[] creaseIndices = [0, 1, 2, 3, 0, 4, 5, 6, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7]\n\
+                   int[] creaseLengths = [5, 5, 2, 2, 2, 2]\nfloat[] creaseSharpnesses = [10, 10, 10, 10, 10, 10]\n";
+    let text = format!(
+        "#usda 1.0\n(\ndefaultPrim = \"World\"\nmetersPerUnit = 0.001\nupAxis = \"Z\"\n)\ndef Xform \"World\"\n{{\n{}{}}}\n",
+        subdivision_cube("Pebble", 0.0, ""),
+        subdivision_cube("Block", 60.0, creases)
+    );
+    std::fs::write(dir.join("round.usda"), text).unwrap();
+    let mut s = state();
+    tool(&mut s, "import_scene", json!({ "path": dir.join("round.usda"), "out": dir.join("round.dwasm") }));
+    let paths = [path_of(&s, "Pebble"), path_of(&s, "Block")];
+    let made = tool(&mut s, "assembly_parts", json!({ "action": "to_solid", "paths": paths }));
+    let converted = made["converted"].as_array().unwrap();
+    assert_eq!(converted.len(), 2, "{made}");
+    let of = |name: &str| converted.iter().find(|p| p["name"] == name).unwrap_or_else(|| panic!("{made}"));
+    let (pebble, block) = (of("Pebble"), of("Block"));
+    assert_eq!((&pebble["faces"], &pebble["fitted"]["freeform"]), (&json!(6), &json!(6)), "{pebble}");
+    // The surface lies on the limit the mesh was refined to, well within what is allowed.
+    let (apart, allowed) = (pebble["distance_mm"].as_f64().unwrap(), pebble["within_mm"].as_f64().unwrap());
+    assert!(apart < 0.2 && apart <= allowed, "{pebble}");
+    assert_eq!((&block["faces"], &block["fitted"]["freeform"]), (&json!(6), &json!(0)), "{block}");
+    assert!(block["distance_mm"].as_f64().unwrap() < 1e-6, "{block}");
+    // The smooth part is a freeform feature, so its cage can be pulled.
+    let files = made["files"].as_array().unwrap();
+    let smooth = files.iter().filter_map(Value::as_str).find(|f| f.ends_with("Pebble.dwprt")).unwrap();
+    let part = Part::open(Path::new(smooth), soliddraft_app::startup::kernel()).unwrap();
+    let forms = part.features().iter().filter(|f| matches!(f.kind, soliddraft_model::FeatureKind::Form(_))).count();
+    assert_eq!(forms, 1);
+    let body = part.live_bodies()[0].1;
+    let faces = part.kernel().topology(body).unwrap().faces;
+    assert_eq!(faces.len(), 6);
+    assert!(faces.iter().all(|f| matches!(f.surface, SurfaceKind::Spline | SurfaceKind::Other)), "{faces:?}");
+    // The smooth cube holds less than its cage and more than a ball that fits in it.
+    let volume = part.kernel().mass_properties(body).unwrap().volume.without_mark();
+    assert!(volume > 4.0 / 3.0 * PI * 1000.0 && volume < 64_000.0, "{volume}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `BrepArray` files another program wrote, NVIDIA's usd-brep, open as parts whose volumes
+/// and areas are those of the shapes they hold; one the engine cannot take is named.
+#[test]
+fn brep_files_another_program_wrote_open_as_the_shapes_they_hold() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ci/fixtures/scene-import/usd-brep");
+    let dir = scratch("usd-brep");
+    let (cube, face) = (1000.0, 600.0);
+    // A cube with a ball of 2 mm radius hollowed out of it.
+    let (ball, skin) = (4.0 / 3.0 * PI * 8.0, 4.0 * PI * 4.0);
+    // A cone 30 mm in radius and 50 mm tall, and a ball of 63.5548585652638 mm.
+    let (r, h): (f64, f64) = (30.0, 50.0);
+    let cone = (PI * r * r * h / 3.0, PI * r * (r + r.hypot(h)));
+    let big: f64 = 63.554_858_565_263_8;
+    let sphere = (4.0 / 3.0 * PI * big.powi(3), 4.0 * PI * big * big);
+    let cases: [(&str, &[(f64, f64)]); 6] = [
+        ("Cube", &[(cube, face)]),
+        ("CubeFaceMaterials", &[(cube, face)]),
+        ("cubeWithVoid", &[(cube - ball, face + skin)]),
+        ("Cone_SmConnect_Brep", &[cone]),
+        ("sphere_nurbs", &[sphere]),
+        // Two cubes that share an edge.
+        ("nonManifoldCubes", &[(cube, face), (cube, face)]),
+    ];
+    for (name, shapes) in cases {
+        let mut s = state();
+        let out = dir.join(format!("{name}.dwasm"));
+        tool(&mut s, "import_scene", json!({ "path": fixtures.join(format!("{name}.usda")), "out": out }));
+        let mut found = Vec::new();
+        let files = std::fs::read_dir(dir.join(format!("{name}.parts"))).unwrap().map(|f| f.unwrap().path());
+        for file in files.filter(|f| f.extension().is_some_and(|e| e == "dwprt")) {
+            let part = Part::open(&file, soliddraft_app::startup::kernel()).unwrap();
+            for (_, body) in part.live_bodies() {
+                let mass = part.kernel().mass_properties(body).unwrap();
+                found.push((mass.volume.without_mark(), mass.area));
+            }
+        }
+        assert_eq!(found.len(), shapes.len(), "{name}: {found:?}");
+        for ((volume, area), (v, a)) in found.iter().zip(shapes) {
+            assert!(
+                (volume - v).abs() < 1e-5 * v && (area - a).abs() < 1e-5 * a,
+                "{name}: {volume} {area}, not {v} {a}"
+            );
+        }
+    }
+    // Its faces and edges miss each other by a little more than the file's own tolerance.
+    let mut s = state();
+    let call = json!({ "path": fixtures.join("mouse.usda"), "out": dir.join("mouse.dwasm") });
+    let why = attempt(&mut s, "import_scene", call).unwrap_err();
+    assert!(why.contains("/World/mouse") && why.contains("miss each other"), "{why}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// How the block is turned in its file.
 fn turned(p: DVec3) -> DVec3 {
     DQuat::from_axis_angle(DVec3::new(1.0, 2.0, 2.0) / 3.0, 0.4) * p + DVec3::new(3.0, -4.0, 5.0)

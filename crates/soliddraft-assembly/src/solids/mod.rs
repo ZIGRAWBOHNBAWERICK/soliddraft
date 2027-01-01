@@ -8,6 +8,7 @@
 //! the face takes the colour of most of their area. [`place`] puts the parts where the meshes
 //! were.
 
+mod freeform;
 mod place;
 mod tolerance;
 
@@ -21,7 +22,8 @@ use glam::DVec3;
 use serde::{Deserialize, Serialize};
 use soliddraft_document::ConfigScope;
 use soliddraft_kernel_api::{
-    BodyAccuracy, FaceInfo, FaceRole, FittedFaces, ImportFormat, Kernel, MeshSolid, SceneMesh, SolidSource, StayedFlat,
+    BodyAccuracy, Cage, FaceInfo, FaceRole, FittedFaces, ImportFormat, Kernel, MeshSolid, SceneMesh, SolidSource,
+    StayedFlat,
 };
 use soliddraft_materials::{Appearance, Srgb};
 use soliddraft_model::{
@@ -58,6 +60,9 @@ pub struct SolidJob {
     pub within_mm: Option<f64>,
     /// The parts.
     pub looks: Vec<SolidLook>,
+    /// The control cage of a subdivision surface, whose smooth faces the parts take.
+    #[serde(default)]
+    pub cage: Option<Cage>,
 }
 
 /// What a mesh became, for the user.
@@ -125,7 +130,10 @@ impl SolidReport {
             (f.tori, "torus", "tori"),
         ]);
         let faces = counted(&[(self.faces, "face", "faces")]);
-        if fitted.is_empty() {
+        if f.freeform > 0 {
+            let smooth = counted(&[(f.freeform, "smooth face follows", "smooth faces follow")]);
+            out.push(format!("{smooth} the subdivision cage. Edit the cage's points to reshape the part."));
+        } else if fitted.is_empty() {
             out.push(format!("Every face is flat: {faces} from {} triangles.", self.triangles));
         } else {
             out.push(format!("Fitted {fitted}. The part has {faces}."));
@@ -180,6 +188,14 @@ pub fn solids_from_mesh(
     mesh: &DisplayMesh,
     job: &SolidJob,
 ) -> Result<Vec<SolidPart>, String> {
+    // A subdivision surface takes the smooth faces its cage gives, where they stay near it.
+    let mut refused = None;
+    if let Some(cage) = &job.cage {
+        match freeform::parts(kernel, mesh, cage, job) {
+            Ok(parts) => return Ok(parts),
+            Err(why) => refused = Some(format!("It did not take the smooth faces of its subdivision cage: {why}.")),
+        }
+    }
     let points: Vec<[f64; 3]> = mesh.positions.iter().map(|p| p.map(f64::from)).collect();
     let triangles = mesh.indices.as_chunks::<3>().0;
     let within_mm = job.within_mm.unwrap_or_else(|| fitting_distance(mesh));
@@ -197,7 +213,7 @@ pub fn solids_from_mesh(
         let mut doc = built.fork();
         doc.new_identity();
         doc.set_name(look.name.clone());
-        let mut notes = Vec::new();
+        let mut notes: Vec<String> = refused.clone().into_iter().collect();
         if !*whole {
             let built = doc.features().iter().filter(|f| matches!(doc.status(f.id), Some(FeatureStatus::Ok))).count();
             notes.push(format!("Some of its solids could not be built; it has {built}."));

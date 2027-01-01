@@ -1263,7 +1263,8 @@ mod tests {
             faces: mesh.faces.iter().map(|f| (f.count, f.style)).collect(),
             textured: false,
         };
-        let parts = soliddraft_assembly::SolidJob { within_mm: None, looks: vec![look("plate"), look("lid")] };
+        let parts =
+            soliddraft_assembly::SolidJob { within_mm: None, looks: vec![look("plate"), look("lid")], cage: None };
         let sent = serde_json::to_string(&Job::MeshSolid { parts }).unwrap();
         let mut host = Host::new(Arc::new(soliddraft_kernel_catallax::CatallaxKernel::new()));
         let answer = host.run(&mesh.encode("import"), &serde_json::from_str(&sent).unwrap()).unwrap();

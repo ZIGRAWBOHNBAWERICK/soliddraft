@@ -1124,7 +1124,7 @@ impl CatallaxKernel {
         let mut exact_file_fallback = false;
         if built.is_err() {
             eprintln!(
-                "DBG err={:?} no_con={()} files={} iges={} first_opened={:?}",
+                "DBG err={:?} no_con={} files={} iges={} first_opened={:?}",
                 built.as_ref().err().map(ToString::to_string),
                 NO_CONSTRUCTION.get(),
                 file_opened.len(),

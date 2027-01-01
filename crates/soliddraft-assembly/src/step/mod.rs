@@ -343,7 +343,7 @@ fn entity(raw: &str) -> Option<(u64, &str)> {
 }
 
 /// A simple entity's parameters, when its record is `KIND(...)` and nothing else.
-fn simple_entity<'a>(body: &'a str, kind: &str) -> Option<Vec<String>> {
+fn simple_entity(body: &str, kind: &str) -> Option<Vec<String>> {
     let rest = body.strip_prefix(kind)?.trim_start();
     let inner = rest.strip_prefix('(')?.strip_suffix(')')?;
     let mut params = Vec::new();
@@ -796,17 +796,18 @@ fn read_assembly_pmi(source: &[u8], structure: &StepStructure) -> BTreeMap<usize
     let mut aspect_assembly: BTreeMap<u64, usize> = BTreeMap::new();
     let mut relationships: Vec<(u64, u64)> = Vec::new();
     for (&id, (kind, params)) in &simple {
-        if (kind == "SHAPE_ASPECT" || kind.ends_with("_SHAPE_ASPECT")) && params.len() >= 3 {
-            if let Some(shape) = step_ref(&params[2])
-                && let Some(index) = owner_of(shape, &pds_pd, &pd_assembly, &aspect_assembly)
-            {
-                aspect_assembly.insert(id, index);
-            }
+        if (kind == "SHAPE_ASPECT" || kind.ends_with("_SHAPE_ASPECT"))
+            && params.len() >= 3
+            && let Some(shape) = step_ref(&params[2])
+            && let Some(index) = owner_of(shape, &pds_pd, &pd_assembly, &aspect_assembly)
+        {
+            aspect_assembly.insert(id, index);
         }
-        if kind == "SHAPE_ASPECT_RELATIONSHIP" && params.len() >= 4 {
-            if let (Some(relating), Some(related)) = (step_ref(&params[2]), step_ref(&params[3])) {
-                relationships.push((relating, related));
-            }
+        if kind == "SHAPE_ASPECT_RELATIONSHIP"
+            && params.len() >= 4
+            && let (Some(relating), Some(related)) = (step_ref(&params[2]), step_ref(&params[3]))
+        {
+            relationships.push((relating, related));
         }
     }
     loop {
@@ -882,7 +883,7 @@ fn read_assembly_pmi(source: &[u8], structure: &StepStructure) -> BTreeMap<usize
     }
     // Sizes, locations and geometric tolerances attached to the assembly itself.
     let mut tolerance_by_dim: BTreeMap<u64, String> = BTreeMap::new();
-    for (_id, (kind, params)) in &simple {
+    for (kind, params) in simple.values() {
         if kind != "PLUS_MINUS_TOLERANCE" || params.len() < 2 {
             continue;
         }

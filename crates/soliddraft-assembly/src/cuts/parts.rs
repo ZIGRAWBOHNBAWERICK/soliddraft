@@ -138,6 +138,9 @@ struct HomeInfo {
     shown: Option<ConfigurationId>,
 }
 
+type OwnerShow = (ComponentId, Option<u32>, Option<ConfigurationId>);
+type OwnerShows = BTreeMap<Owner, Vec<OwnerShow>>;
+
 /// What one component shows and needs in one configuration of the assembly.
 struct Stand {
     owner: Owner,
@@ -260,9 +263,7 @@ fn home_from_path(doc: &AssemblyDocument, path: &OccurrencePath) -> Result<HomeI
         let reference = source.document.clone();
         let document = reference.id.ok_or_else(|| refuse::<()>("the part has no document").unwrap_err())?;
         if reference.kind != DocKind::Part {
-            return refuse(format!(
-                "{path} is inside a sub-assembly; keep the holes in this assembly, or make them in the sub-assembly"
-            ));
+            return refuse(format!("{path} is inside a sub-assembly and is not a part"));
         }
         Ok(HomeInfo {
             owner: Owner::Subassembly {
@@ -439,7 +440,7 @@ impl AssemblyDocument {
             .stands
             .iter()
             .filter(|s| !s.owner.is_root())
-            .filter_map(|s| Some((s.owner.clone(), s.owner_path.clone())))
+            .map(|s| (s.owner.clone(), s.owner_path.clone()))
             .collect();
         let owner_component_docs: BTreeMap<(Owner, ComponentId), DocumentId> = wants
             .stands
@@ -468,8 +469,7 @@ impl AssemblyDocument {
         let mut laid_refs: BTreeMap<DocumentId, DocRef> = BTreeMap::new();
         let mut part_files: BTreeMap<DocumentId, PathBuf> = BTreeMap::new();
         let mut copied_parts: BTreeSet<DocumentId> = BTreeSet::new();
-        let mut nested_shows: BTreeMap<Owner, Vec<(ComponentId, Option<u32>, Option<ConfigurationId>)>> =
-            BTreeMap::new();
+        let mut nested_shows: OwnerShows = BTreeMap::new();
         for (original, one) in laid {
             if one.copied {
                 copied_parts.insert(original);

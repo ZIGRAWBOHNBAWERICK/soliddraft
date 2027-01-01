@@ -1035,6 +1035,7 @@ impl CatallaxKernel {
                 | OpKind::Split
                 | OpKind::ExtrudeTo
                 | OpKind::Thicken
+                | OpKind::Fill
                 | OpKind::Bend
                 | OpKind::Twist
         );

@@ -348,8 +348,8 @@ impl Document {
     }
 
     /// The part as STEP with its manufacturing information on its faces. Items that do
-    /// not apply are left out and named in the result. A body the kernel cannot attach
-    /// information to yet is written without any, and every item is named as left out.
+    /// not apply are left out and named in the result. A body the kernel cannot write with
+    /// information is written without any, and every item is named as left out.
     fn export_step_with_pmi(&self, body: BodyId, wanted: &[FaceId]) -> Result<soliddraft_exchange::Export, String> {
         if let Some(item) = self.pmi.items.iter().find(|item| {
             matches!(
@@ -393,7 +393,9 @@ impl Document {
                 }
                 Ok(out)
             }
-            Err(soliddraft_exchange::ExportError::Kernel(KernelError::Unsupported(_))) => {
+            Err(soliddraft_exchange::ExportError::Kernel(
+                KernelError::Unsupported(_) | KernelError::QueryFailed { .. },
+            )) => {
                 let tolerance = self.settings.export;
                 let mut out = soliddraft_exchange::export(
                     kernel,

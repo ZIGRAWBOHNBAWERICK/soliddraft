@@ -702,9 +702,9 @@ fn with_root_pmi(source: Vec<u8>) -> Vec<u8> {
          #{gm}=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.02),#{unit});\n\
          #{gt}=FLATNESS_TOLERANCE('Flatness.1','',#{gm},#{a});\n\
          #{id2}=ID_ATTRIBUTE('Seat flatness',#{gt});\n\
-         #{pm}=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.05),#{unit});\n\
+         #{posm}=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.05),#{unit});\n\
          #{ds}=DATUM_SYSTEM('A|B|C','',#{p},.F.,());\n\
-         #{pt}=(GEOMETRIC_TOLERANCE('Position.1','',#{pm},#{a})GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE((#{ds}))POSITION_TOLERANCE());\n\
+         #{pt}=(GEOMETRIC_TOLERANCE('Position.1','',#{posm},#{a})GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE((#{ds}))POSITION_TOLERANCE());\n\
          #{id3}=ID_ATTRIBUTE('Bore position',#{pt});\n",
         p = n,
         a = n + 1,
@@ -718,7 +718,7 @@ fn with_root_pmi(source: Vec<u8>) -> Vec<u8> {
         gm = n + 9,
         gt = n + 10,
         id2 = n + 11,
-        pm = n + 12,
+        posm = n + 12,
         ds = n + 13,
         pt = n + 14,
         id3 = n + 15,

@@ -308,7 +308,7 @@ fn a_spline_and_a_form_box_draw_solid_outlines_in_each_view_fast() {
     let mut form = Part { doc, book: ProposalBook::default() };
     form.ok("form", json!({ "box": { "size": [10, 10, 10] } }));
     for (label, part) in [("public spline", Part::opened("public-spline-b", PUBLIC_B)), ("form box", form)] {
-        let expected = if label == "public spline" { [5usize, 5, 6, 7] } else { [12, 12, 12, 15] };
+        let expected = if label == "public spline" { [5usize, 207, 5, 12] } else { [12, 12, 12, 15] };
         let started = std::time::Instant::now();
         for (view, expected) in [
             drawing::StandardView::Front,
@@ -321,8 +321,11 @@ fn a_spline_and_a_form_box_draw_solid_outlines_in_each_view_fast() {
         {
             let seen = part.doc.kernel().view_curves(part.body(), &drawing::ViewSpec::standard(view)).unwrap();
             let visible = seen.curves.iter().filter(|curve| curve.visible).count();
-            eprintln!("DBG COUNT {label} {view:?}: visible={visible} total={}", seen.curves.len());
-            let _ = expected;
+            assert_eq!(
+                visible, expected,
+                "{label} {view:?}: {visible} visible curves, not {expected}: {:?}",
+                seen.curves
+            );
             assert!(!seen.unproved, "{label} {view:?}: a drawing view is not a screen preview");
             assert!(
                 seen.approximate.iter().any(|code| code == "app.approximate-body"),

@@ -184,16 +184,18 @@ pub(super) fn view_curves(k: &CatallaxKernel, body: BodyId, spec: &ViewSpec) -> 
     }
     if !spec.preview {
         check_exact_tolerance(spec)?;
-        let approximate_body = k.approximate(body)?.is_some();
+        if k.approximate(body)?.is_some() {
+            return Ok(approximate_line_work(mesh_hlr::view_curves(k, body, &approximate_spec(k, body, spec)?)?));
+        }
         let frame =
             spec.frame().ok_or_else(|| KernelError::InvalidInput("view direction is zero or parallel to up".into()))?;
         return with_body_models(k, body, "view_curves", |models| match models {
-            [view] => exact_view(view.clone(), spec, approximate_body),
+            [view] => exact_view(view.clone(), spec, false),
             pieces => {
                 let mut curves = Vec::new();
                 let mut approximate = Vec::new();
                 for piece in pieces {
-                    let view = exact_view(piece.clone(), spec, approximate_body)?;
+                    let view = exact_view(piece.clone(), spec, false)?;
                     curves.extend(view.curves);
                     for code in view.approximate {
                         if !approximate.contains(&code) {
@@ -246,6 +248,24 @@ pub(super) fn view_curves(k: &CatallaxKernel, body: BodyId, spec: &ViewSpec) -> 
 /// The code a view of a body built within a stated tolerance carries: its whole view is
 /// an estimate, even where a line of it is exact.
 pub(super) const APPROXIMATE_BODY: &str = "app.approximate-body";
+
+/// A body built within a stated tolerance is the model, so the hidden-line view of its
+/// fine mesh is its drawing's line work and not a screen preview of it: saved and
+/// exported like any other, with every curve marked approximate.
+pub(super) fn approximate_line_work(mut curves: ViewCurves) -> ViewCurves {
+    curves.unproved = false;
+    curves.catallax = true;
+    curves.approximate = vec![APPROXIMATE_BODY.into()];
+    curves
+}
+
+/// The view of a body built within a stated tolerance at the chord of a screen view of
+/// it: the body is only as exact as its tolerance, and a finer mesh costs far more to
+/// draw without making the line work any closer to the body.
+pub(super) fn approximate_spec(k: &CatallaxKernel, body: BodyId, spec: &ViewSpec) -> KernelResult<ViewSpec> {
+    let tolerance = PREVIEW_VIEW_CHORD_RATIO * k.topology(body)?.bbox.diagonal().max(1.0);
+    Ok(ViewSpec { tolerance, ..*spec })
+}
 
 /// Catallax's hidden-line view of any body in the one Model, each stroke drawn as an exact
 /// or fitted curve. Tangent edges are left out unless `spec.smooth_edges`, seams unless

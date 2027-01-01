@@ -724,8 +724,10 @@ MJCF, SDF or OpenUSD file. It compares the file with what SolidDraft would write
 and stores what differs, for the links and joints the file holds. A file with one joint of
 ten changes that joint, reading an unedited export changes nothing, and a file that names no
 link or joint of the robot is refused. A value taken out of a link or joint the file holds is
-removed, and the report names it. A value the format has no place for stays as stored, such as
-the torsional and rolling friction when a URDF is read.
+removed, and the report names it. A value that cannot be read, such as a damping of
+`banana-0.16`, is not removed: what is stored stays, and the report names what the file has. A
+value the format has no place for stays as stored, such as the torsional and rolling friction
+when a URDF is read.
 
 Whatever else a URDF, MJCF or SDF file adds is kept and written back into later exports of that format:
 attributes, elements such as `safety_controller`, and whole sections such as `transmission`,

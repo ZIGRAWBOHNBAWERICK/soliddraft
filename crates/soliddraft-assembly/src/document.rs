@@ -50,11 +50,8 @@ use crate::worked_out::Unsettled;
 /// A sub-assembly file on the way from the root to an occurrence, as it is on disk.
 pub(crate) struct ChainLink {
     pub id: DocumentId,
-    pub revision: ContentHash,
     pub file: PathBuf,
-    pub bytes: Vec<u8>,
     pub truth: Assembly,
-    pub called: Option<StatedName>,
 }
 
 /// Why a nested sub-assembly file could not be read.
@@ -3065,20 +3062,16 @@ impl AssemblyDocument {
             };
             let bytes = std::fs::read(&file)
                 .map_err(|e| ChainError::Invalid(format!("cannot read {}: {e}", file.display())))?;
-            let package = AssemblyPackage::from_bytes(bytes.clone())
+            let package = AssemblyPackage::from_bytes(bytes)
                 .map_err(|e| ChainError::Invalid(format!("{}: {e}", file.display())))?;
             if document.id.is_some_and(|id| package.id() != id) || package.manifest().semantic_hash != document.pinned {
                 return Err(ChainError::Stale(file));
             }
             let truth = (**package.assembly()).clone();
-            let called = soliddraft_document::stated_name(std::io::Cursor::new(&bytes));
             links.push(ChainLink {
                 id: document.id.unwrap_or_else(|| package.id()),
-                revision: document.pinned.clone(),
                 file: file.clone(),
-                bytes,
                 truth: truth.clone(),
-                called,
             });
             current = truth;
             holder = Some(file);

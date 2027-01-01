@@ -8,11 +8,11 @@ use soliddraft_document::resolve::{Location, Resolution};
 use soliddraft_document::{ContentHash, DocKind, DocRef, DocumentId};
 
 use crate::cuts::files::{FileChange, save_all, take_back};
-use crate::document::{AssemblyDocument, ChainError, Edited};
+use crate::document::{AssemblyDocument, ChainError, EditError, Edited};
 use crate::file::AssemblyPackage;
 use crate::load::LoadError;
 use crate::mates::bodies::{Scope, locals};
-use crate::mates::{Mate, MateEntry};
+use crate::mates::{Mate, MateEntry, MateId};
 use crate::occurrence::FlattenError;
 use crate::path::{ComponentId, OccurrencePath, SourceId, Step};
 use crate::schema::Assembly;
@@ -177,7 +177,7 @@ impl AssemblyDocument {
         }
         let names: BTreeMap<ComponentId, OccurrencePath> =
             paths.iter().filter_map(|p| p.steps().last().map(|s| (s.component, p.clone()))).collect();
-        check_carried(self, &truth, &chosen, &names, container.is_none().then_some(request.paths.as_slice()))?;
+        check_carried(self, &truth, &chosen, &names, &request.paths)?;
 
         // The new file's frame and the parts' placements in it.
         let origin = request
@@ -313,107 +313,51 @@ impl AssemblyDocument {
         let mut file_changes = Vec::new();
         let mut packages: Vec<AssemblyPackage> = vec![child_package.clone()];
         let mut root_truth = root_truth.clone();
-        let mut root_remaps: Vec<(OccurrencePath, OccurrencePath)> = Vec::new();
         let mut root_mate_records: Vec<MovedMate> = Vec::new();
-        if container.is_some() {
-            let mut local_remaps: Vec<(OccurrencePath, OccurrencePath)> = selected
-                .iter()
-                .map(|c| {
-                    let old = OccurrencePath::from(*c);
-                    let new = OccurrencePath([holder_path.steps(), &[Step::component(*c)]].concat());
-                    (old, new)
-                })
-                .collect();
-            local_remaps.sort_by_key(|(old, _)| std::cmp::Reverse(old.steps().len()));
-            let mut child_doc = child_id;
-            let mut child_revision_now = child_revision.clone();
-            let mut top_id = links[0].id;
-            let mut top_revision = links[0].revision.clone();
-            for i in (0..links.len()).rev() {
-                let link = &links[i];
-                let mut truth_i = if i == links.len() - 1 {
-                    container_new.clone()
-                } else {
-                    let mut parent = link.truth.clone();
-                    for s in &mut parent.sources {
-                        if s.document.id == Some(child_doc) {
-                            s.document.pinned = child_revision_now.clone();
-                        }
-                    }
-                    let placing: Vec<ComponentId> = parent
-                        .components
-                        .iter()
-                        .filter(|c| parent.source(c.source).is_some_and(|s| s.document.id == Some(child_doc)))
-                        .map(|c| c.id)
-                        .collect();
-                    let remaps = combine_remaps(&placing, &local_remaps);
-                    rewrite_paths(&mut parent, &remaps);
-                    local_remaps = remaps;
-                    parent
-                };
-                truth_i.normalize();
-                truth_i.validate().map_err(|e| unsupported(format!("{}: {}", link.file.display(), e.0)))?;
-                let (bytes, revision, package) = self
-                    .written_subassembly(&link.file, link.id, &truth_i, packages.clone(), link.called.clone())
-                    .map_err(|e| unsupported(e.to_string()))?;
-                if let Some(store) = &self.options.revisions {
-                    store.record(link.id, &revision, &bytes);
-                    store.record(link.id, &link.revision, &link.bytes);
-                }
-                file_changes.push(FileChange {
-                    document: link.id,
-                    path: link.file.clone(),
-                    before: Some(link.bytes.clone()),
-                    after: Some(bytes),
-                    on_disk: true,
-                });
-                packages.push(package);
-                child_doc = link.id;
-                child_revision_now = revision;
-                if i == 0 {
-                    top_id = link.id;
-                    top_revision = child_revision_now.clone();
-                }
-            }
-            for s in &mut root_truth.sources {
-                if s.document.id == Some(top_id) {
-                    s.document.pinned = top_revision.clone();
-                }
-            }
-            let placing: Vec<ComponentId> = root_truth
-                .components
-                .iter()
-                .filter(|c| root_truth.source(c.source).is_some_and(|s| s.document.id == Some(top_id)))
-                .map(|c| c.id)
-                .collect();
-            root_remaps = combine_remaps(&placing, &local_remaps);
-            for entry in &mut root_truth.mates {
-                let MateEntry::Known(mate) = entry else {
-                    return Err(unsupported("the assembly holds a mate this version cannot carry into a new file"));
-                };
-                let before_mate: Vec<OccurrencePath> = match mate {
-                    Mate::Origin { .. } => Vec::new(),
-                    _ => mate.ends().iter().map(|e| e.path.clone()).collect(),
-                };
-                let mut after_mate = Vec::new();
-                for path in mate.paths_mut() {
-                    *path = mapped_path(&root_remaps, path);
-                    after_mate.push(path.clone());
-                }
+        // Where each selected part is in the root once formed.
+        let mut moved_to: Vec<OccurrencePath> = Vec::new();
+        if let Some(link) = container {
+            // Every file that places the one formed in, at any depth, names its parts
+            // through the new sub-assembly.
+            let tree = self.subassembly_tree(&root_truth);
+            let held =
+                tree.at(&link.file).ok_or_else(|| invalid(format!("{} cannot be read", file_name(&link.file))))?;
+            let placing = tree.placing(held);
+            let moved =
+                |at: Option<usize>, c: ComponentId| (at == Some(held) && chosen.contains(&c)).then_some(component);
+            let before = root_truth.clone();
+            let in_root = |p: &OccurrencePath| tree.remap(&before, None, p, &moved);
+            moved_to = paths.iter().map(in_root).collect();
+            for (id, name, ends, now) in rewrite_mates(&mut root_truth, &in_root)? {
                 root_mate_records.push(MovedMate {
-                    id: mate.id(),
-                    name: mate.name().to_owned(),
+                    id,
+                    name,
                     owner_before: self.id(),
                     owner_after: self.id(),
-                    endpoints_before: before_mate,
-                    endpoints_after: after_mate,
+                    endpoints_before: ends,
+                    endpoints_after: now,
                 });
             }
-            rewrite_paths(&mut root_truth, &root_remaps);
+            rewrite_paths(&mut root_truth, &in_root);
+            let followed = self
+                .follow(&tree, &mut root_truth, &BTreeMap::new(), packages, |index, file| {
+                    if index == held {
+                        *file = container_new.clone();
+                    } else if placing.contains(&index) {
+                        let from_here = |p: &OccurrencePath| tree.remap(&before, Some(index), p, &moved);
+                        rewrite_mates(file, &from_here).map_err(|e| EditError::Invalid(e.message))?;
+                        rewrite_paths(file, &from_here);
+                    }
+                    Ok(())
+                })
+                .map_err(|e| unsupported(e.to_string()))?;
+            file_changes = followed.changes;
+            packages = followed.packages;
             root_truth.normalize();
             root_truth.validate().map_err(|e| unsupported(e.0))?;
         } else {
             root_truth = container_new.clone();
+            moved_to = paths.iter().map(|p| OccurrencePath([holder_path.steps(), p.steps()].concat())).collect();
         }
 
         // Both structures, read and solved before anything is written.
@@ -452,13 +396,10 @@ impl AssemblyDocument {
 
         let occurrences = paths
             .iter()
-            .map(|p| MovedOccurrence {
+            .zip(moved_to)
+            .map(|(p, to)| MovedOccurrence {
                 from: p.clone(),
-                to: if container.is_some() {
-                    mapped_path(&root_remaps, p)
-                } else {
-                    OccurrencePath([holder_path.steps(), p.steps()].concat())
-                },
+                to,
                 child: p.steps().last().map(|step| OccurrencePath::root().child(*step)).unwrap_or_else(|| p.clone()),
             })
             .collect();
@@ -743,7 +684,7 @@ fn check_carried(
     truth: &Assembly,
     chosen: &BTreeSet<ComponentId>,
     names: &BTreeMap<ComponentId, OccurrencePath>,
-    settings: Option<&[OccurrencePath]>,
+    settings: &[OccurrencePath],
 ) -> Result<(), FormRefusal> {
     let path_of = |c: &ComponentId| names.get(c).cloned().unwrap_or_else(|| OccurrencePath::from(*c));
     let refuse = |c: &ComponentId, what: &str| {
@@ -785,18 +726,16 @@ fn check_carried(
             return refuse(c, "is in an assembly with configurations. Delete the configurations first.");
         }
     }
-    if let Some(paths) = settings {
-        for p in paths {
-            if doc
-                .settings()
-                .overrides
-                .iter()
-                .any(|o| o.path.parse::<OccurrencePath>().is_ok_and(|q| q.steps().starts_with(p.steps())))
-            {
-                let name = doc.listed_names([p]).remove(0);
-                let why = format!("{name} is shown at a quality of its own. Set it back to the assembly's first.");
-                return Err(unsupported(why).caused_by(p.to_string()));
-            }
+    for p in settings {
+        if doc
+            .settings()
+            .overrides
+            .iter()
+            .any(|o| o.path.parse::<OccurrencePath>().is_ok_and(|q| q.steps().starts_with(p.steps())))
+        {
+            let name = doc.listed_names([p]).remove(0);
+            let why = format!("{name} is shown at a quality of its own. Set it back to the assembly's first.");
+            return Err(unsupported(why).caused_by(p.to_string()));
         }
     }
     Ok(())
@@ -818,21 +757,36 @@ fn chain_refusal(error: ChainError) -> FormRefusal {
     }
 }
 
-/// Maps a root path through the moved occurrences.
-fn mapped_path(remaps: &[(OccurrencePath, OccurrencePath)], path: &OccurrencePath) -> OccurrencePath {
-    for (old, new) in remaps {
-        if path.steps().starts_with(old.steps()) {
-            let rest = &path.steps()[old.steps().len()..];
-            return OccurrencePath([new.steps(), rest].concat());
+/// A mate's id, name and endpoints' paths before and after.
+type Rewritten = (MateId, String, Vec<OccurrencePath>, Vec<OccurrencePath>);
+
+/// Maps the endpoints of every mate of `truth` through `map`.
+fn rewrite_mates(
+    truth: &mut Assembly,
+    map: &dyn Fn(&OccurrencePath) -> OccurrencePath,
+) -> Result<Vec<Rewritten>, FormRefusal> {
+    let mut out = Vec::new();
+    for entry in &mut truth.mates {
+        let MateEntry::Known(mate) = entry else {
+            return Err(unsupported("the assembly holds a mate this version cannot carry into a new file"));
+        };
+        let ends: Vec<OccurrencePath> = match mate {
+            Mate::Origin { .. } => Vec::new(),
+            _ => mate.ends().iter().map(|e| e.path.clone()).collect(),
+        };
+        let mut now = Vec::new();
+        for path in mate.paths_mut() {
+            *path = map(path);
+            now.push(path.clone());
         }
+        out.push((mate.id(), mate.name().to_owned(), ends, now));
     }
-    path.clone()
+    Ok(out)
 }
 
 /// Rewrites every occurrence path the truth keeps: overrides, colours, collision shapes,
 /// cuts, the exploded view, simulation values, configurations, display states and quality.
-fn rewrite_paths(truth: &mut Assembly, remaps: &[(OccurrencePath, OccurrencePath)]) {
-    let map = |p: &OccurrencePath| mapped_path(remaps, p);
+fn rewrite_paths(truth: &mut Assembly, map: &dyn Fn(&OccurrencePath) -> OccurrencePath) {
     for o in &mut truth.overrides {
         o.path = map(&o.path);
     }
@@ -884,22 +838,4 @@ fn rewrite_paths(truth: &mut Assembly, remaps: &[(OccurrencePath, OccurrencePath
         }
     }
     truth.settings.overrides.sort_by(|a, b| a.path.cmp(&b.path));
-}
-
-fn combine_remaps(
-    prefixes: &[ComponentId],
-    inner: &[(OccurrencePath, OccurrencePath)],
-) -> Vec<(OccurrencePath, OccurrencePath)> {
-    let mut out = Vec::new();
-    for component in prefixes {
-        for (old, new) in inner {
-            let head = OccurrencePath::root().child(Step::component(*component));
-            out.push((
-                OccurrencePath([head.steps(), old.steps()].concat()),
-                OccurrencePath([head.steps(), new.steps()].concat()),
-            ));
-        }
-    }
-    out.sort_by_key(|(old, _)| std::cmp::Reverse(old.steps().len()));
-    out
 }

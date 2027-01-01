@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::document::ChainError;
+use crate::subassembly::tree::Tree;
 use serde::Serialize;
 use soliddraft_document::resolve::Resolution;
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId, FolderIndex};
@@ -330,6 +331,7 @@ impl AssemblyDocument {
             return refuse("save the assembly before writing holes into its parts");
         }
         let truth = self.assembly().clone();
+        let own = self.own_files(&self.subassembly_tree(&truth));
         let mut plan: BTreeMap<DocumentId, SharedPart> = BTreeMap::new();
         for path in &new.parts {
             let home = home_from_path(self, path)?;
@@ -338,7 +340,7 @@ impl AssemblyDocument {
                 part.paths.push(path.clone());
                 continue;
             }
-            let (file, used_by) = self.file_and_users_at(&home.reference, &holder)?;
+            let (file, used_by) = self.file_and_users_at(&home.reference, &holder, &own)?;
             plan.insert(home.document, SharedPart { paths: vec![path.clone()], file, used_by });
         }
         Ok(WritePlan { parts: plan.into_values().collect() })
@@ -350,10 +352,22 @@ impl AssemblyDocument {
         self.plan_holes(&NewCut { name: Some(cut.name), start: cut.start, kind: cut.kind, parts: cut.parts })
     }
 
+    /// This assembly and the sub-assemblies of its tree: writing through them is no other use
+    /// of a part.
+    fn own_files(&self, tree: &Tree) -> BTreeSet<DocumentId> {
+        tree.files.iter().map(|f| f.id).chain([self.id()]).collect()
+    }
+
     /// Where a part's file is, and the other assemblies that use it: those where
     /// `soliddraft doc where-used` looks, the files' folders and the folders searched for
-    /// referenced documents. `holder` is the assembly file that holds the reference.
-    fn file_and_users_at(&self, reference: &DocRef, holder: &Path) -> Result<(PathBuf, Vec<PathBuf>), EditError> {
+    /// referenced documents, without `own`. `holder` is the assembly file that holds the
+    /// reference.
+    fn file_and_users_at(
+        &self,
+        reference: &DocRef,
+        holder: &Path,
+        own_files: &BTreeSet<DocumentId>,
+    ) -> Result<(PathBuf, Vec<PathBuf>), EditError> {
         let Some(own) = self.path().map(PathBuf::from) else {
             return refuse("save the assembly before writing holes into its parts");
         };
@@ -369,14 +383,19 @@ impl AssemblyDocument {
         let used_by = FolderIndex::scan(folders)
             .where_used(id)
             .into_iter()
-            .filter(|e| e.identity.kind == DocKind::Assembly && e.identity.id != self.id())
+            .filter(|e| e.identity.kind == DocKind::Assembly && !own_files.contains(&e.identity.id))
             .map(|e| e.path.clone())
             .collect();
         Ok((file, used_by))
     }
 
-    fn open_to_write_at(&self, reference: &DocRef, holder: &Path) -> Result<Opened, EditError> {
-        let (file, used_by) = self.file_and_users_at(reference, holder)?;
+    fn open_to_write_at(
+        &self,
+        reference: &DocRef,
+        holder: &Path,
+        own: &BTreeSet<DocumentId>,
+    ) -> Result<Opened, EditError> {
+        let (file, used_by) = self.file_and_users_at(reference, holder, own)?;
         // The part tab's own save would take the holes out again.
         if self.options.open.iter().any(|d| Some(d.id) == reference.id) {
             let name = file.file_name().unwrap_or_default().to_string_lossy();
@@ -436,24 +455,14 @@ impl AssemblyDocument {
             .as_deref()
             .and_then(|d| d.kernel_source())
             .ok_or_else(|| EditError::Invalid("writing holes needs the model engine".into()))?;
-        let owner_paths: BTreeMap<Owner, OccurrencePath> = wants
-            .stands
-            .iter()
-            .filter(|s| !s.owner.is_root())
-            .map(|s| (s.owner.clone(), s.owner_path.clone()))
-            .collect();
-        let owner_component_docs: BTreeMap<(Owner, ComponentId), DocumentId> = wants
-            .stands
-            .iter()
-            .filter(|s| !s.owner.is_root())
-            .map(|s| ((s.owner.clone(), s.component), s.document))
-            .collect();
+        let tree = self.subassembly_tree(&truth);
+        let own = self.own_files(&tree);
         let mut laid = Vec::new();
         let mut taken = Vec::new();
         for document in documents {
             let Some(stand) = wants.stands.iter().find(|s| s.document == document) else { continue };
             let holder = self.holder_file(&truth, &stand.owner, &stand.owner_path)?;
-            let opened = self.open_to_write_at(&stand.reference, &holder)?;
+            let opened = self.open_to_write_at(&stand.reference, &holder, &own)?;
             let one = self.lay(&truth, &wants, &previous, opened, shared, source, &mut taken)?;
             laid.push((document, one));
         }
@@ -466,20 +475,15 @@ impl AssemblyDocument {
         let mut done = PartsWrite { notes: wants.notes.clone(), ..Default::default() };
         let mut changes = Vec::new();
         let mut renamed = Vec::new();
-        let mut laid_refs: BTreeMap<DocumentId, DocRef> = BTreeMap::new();
-        let mut part_files: BTreeMap<DocumentId, PathBuf> = BTreeMap::new();
-        let mut copied_parts: BTreeSet<DocumentId> = BTreeSet::new();
+        let mut laid_refs: BTreeMap<DocumentId, (DocRef, PathBuf)> = BTreeMap::new();
+        // The parts written where they are, which everything that places them follows.
+        let mut rewritten: BTreeMap<DocumentId, ContentHash> = BTreeMap::new();
         let mut nested_shows: OwnerShows = BTreeMap::new();
         for (original, one) in laid {
-            if one.copied {
-                copied_parts.insert(original);
+            if let Some(id) = one.reference.id.filter(|_| !one.copied) {
+                rewritten.insert(id, one.reference.pinned.clone());
             }
-            laid_refs.insert(original, one.reference.clone());
-            part_files.insert(original, one.file.clone());
-            if let Some(id) = one.reference.id {
-                laid_refs.insert(id, one.reference.clone());
-                part_files.insert(id, one.file.clone());
-            }
+            laid_refs.insert(original, (one.reference.clone(), one.file.clone()));
             for (owner, component, state, configuration) in &one.shows {
                 if !owner.is_root() {
                     nested_shows.entry(owner.clone()).or_default().push((*component, *state, configuration.clone()));
@@ -500,91 +504,19 @@ impl AssemblyDocument {
         }
         truth.prune_sources();
         retarget(&mut truth, &renamed);
-        let mut packages: Vec<AssemblyPackage> = Vec::new();
-        for (owner, shows) in nested_shows {
-            let Some(owner_path) = owner_paths.get(&owner) else { continue };
-            let links = self.subassembly_chain(&truth, owner_path).map_err(chain_error)?;
-            let Some(last) = links.last() else { continue };
-            let mut container = last.truth.clone();
-            let mut chosen: BTreeMap<ComponentId, Option<ConfigurationId>> = BTreeMap::new();
-            for (component, state, configuration) in shows {
-                if state.is_none() {
-                    chosen.insert(component, configuration);
-                } else {
-                    chosen.entry(component).or_insert(configuration);
+        let followed = self.follow(&tree, &mut truth, &rewritten, Vec::new(), |index, held| {
+            let file = &tree.files[index];
+            for (owner, shows) in &nested_shows {
+                let Owner::Subassembly { document, configuration, .. } = owner else { continue };
+                if *document == file.id {
+                    show_in(held, &file.file, configuration.as_ref(), shows, &laid_refs)?;
                 }
             }
-            for (component, configuration) in chosen {
-                let Some(document) = owner_component_docs.get(&(owner.clone(), component)).copied() else { continue };
-                let Some(reference) = laid_refs.get(&document).cloned() else { continue };
-                let Some(old) = container.component(component).and_then(|c| container.source(c.source)) else {
-                    continue;
-                };
-                let mut document_ref = old.document.clone();
-                document_ref.pinned = reference.pinned.clone();
-                document_ref.configuration = configuration;
-                if let Some(file) = part_files.get(&document) {
-                    document_ref.set_path(&last.file, file);
-                }
-                let source_id = container.add_source(document_ref);
-                if let Some(placed) = container.component_mut(component) {
-                    placed.source = source_id;
-                }
-            }
-            for source in &mut container.sources {
-                let Some(id) = source.document.id else { continue };
-                if copied_parts.contains(&id) {
-                    continue;
-                }
-                let Some(reference) = laid_refs.get(&id) else { continue };
-                source.document.pinned = reference.pinned.clone();
-                if let Some(file) = part_files.get(&id) {
-                    source.document.set_path(&last.file, file);
-                }
-            }
-            container.prune_sources();
-            container.normalize();
-            container.validate().map_err(|e| EditError::Invalid(e.0))?;
-            let mut child_doc = last.id;
-            let mut child_revision = last.revision.clone();
-            for i in (0..links.len()).rev() {
-                let link = &links[i];
-                let truth_i = if i == links.len() - 1 {
-                    container.clone()
-                } else {
-                    let mut parent = link.truth.clone();
-                    for source in &mut parent.sources {
-                        if source.document.id == Some(child_doc) {
-                            source.document.pinned = child_revision.clone();
-                        }
-                    }
-                    parent
-                };
-                let (bytes, revision, package) = self
-                    .written_subassembly(&link.file, link.id, &truth_i, packages.clone(), link.called.clone())
-                    .map_err(|e| EditError::Invalid(e.to_string()))?;
-                if let Some(store) = &self.options.revisions {
-                    store.record(link.id, &revision, &bytes);
-                    store.record(link.id, &link.revision, &link.bytes);
-                }
-                done.files.push(link.file.clone());
-                changes.push(FileChange {
-                    document: link.id,
-                    path: link.file.clone(),
-                    before: Some(link.bytes.clone()),
-                    after: Some(bytes),
-                    on_disk: true,
-                });
-                packages.push(package);
-                child_doc = link.id;
-                child_revision = revision;
-            }
-            for source in &mut truth.sources {
-                if source.document.id == Some(child_doc) {
-                    source.document.pinned = child_revision.clone();
-                }
-            }
-        }
+            Ok(())
+        })?;
+        done.files.extend(followed.changes.iter().map(|c| c.path.clone()));
+        changes.extend(followed.changes);
+        let packages = followed.packages;
         truth.normalize();
         save_all(&changes)?;
         if let Err(refusal) = self.reshow_with_packages(label, truth, changes.clone(), packages) {
@@ -916,14 +848,8 @@ fn renamed(
         features.iter().enumerate().map(|(i, f)| feature_id(0, cut, body(f).unwrap_or(i), 0)).collect()
     };
     let mut out = Vec::new();
-    for stand in stands.iter().filter(|s| s.state.is_none()) {
-        let path = if stand.owner.is_root() {
-            OccurrencePath::from(stand.component)
-        } else if let Some(path) = stand.places.first() {
-            path.clone()
-        } else {
-            continue;
-        };
+    for (stand, path) in stands.iter().filter(|s| s.state.is_none()).flat_map(|s| s.places.iter().map(move |p| (s, p)))
+    {
         let Some(now) = shows
             .iter()
             .find(|(owner, c, state, _)| *owner == stand.owner && *c == stand.component && state.is_none())
@@ -933,7 +859,7 @@ fn renamed(
         };
         for cut in &truth.cuts {
             let on = |(id, w): &(u32, WrittenPart), shown: &Option<ConfigurationId>| {
-                (*id == cut.id && w.path == path && w.configuration == *shown).then(|| w.features.clone())
+                (*id == cut.id && w.path == *path && w.configuration == *shown).then(|| w.features.clone())
             };
             let was = previous.iter().find_map(|w| on(w, &stand.shown));
             let is = records.iter().find_map(|w| on(w, now));
@@ -947,6 +873,64 @@ fn renamed(
         }
     }
     out
+}
+
+/// Makes the sub-assembly `held`, in the file at `file`, show what was laid for its components
+/// in its `configuration`, the one the assembly places it in.
+fn show_in(
+    held: &mut Assembly,
+    file: &Path,
+    configuration: Option<&ConfigurationId>,
+    shows: &[OwnerShow],
+    laid: &BTreeMap<DocumentId, (DocRef, PathBuf)>,
+) -> Result<(), EditError> {
+    let row = configuration
+        .and_then(|c| c.0.parse::<u32>().ok())
+        .filter(|row| held.configurations.iter().any(|c| c.id == *row && !c.is_active()));
+    let mut chosen: BTreeMap<ComponentId, &Option<ConfigurationId>> = BTreeMap::new();
+    for (component, _, shown) in shows {
+        if *chosen.entry(*component).or_insert(shown) != shown {
+            return refuse(
+                "a part in a sub-assembly cannot have different holes in different configurations of this \
+                 assembly; keep the holes in this assembly",
+            );
+        }
+    }
+    for (component, shown) in chosen {
+        let now = match row {
+            Some(row) => {
+                let state = held.configurations.iter().find(|c| c.id == row).and_then(|c| c.state.as_ref());
+                state
+                    .and_then(|s| s.components.iter().find(|c| c.id == component))
+                    .and_then(|c| c.shows.as_ref())
+                    .map(|s| s.source)
+            }
+            None => None,
+        };
+        let Some(source) = now.or_else(|| held.component(component).map(|c| c.source)) else { continue };
+        let Some(old) = held.source(source).map(|s| s.document.clone()) else { continue };
+        let Some((reference, part)) = old.id.and_then(|id| laid.get(&id)) else { continue };
+        let mut document = DocRef { configuration: shown.clone(), ..old.clone() };
+        document.pinned = reference.pinned.clone();
+        // A copy is another document in another file.
+        if reference.id != old.id {
+            document.id = reference.id;
+            document.set_path(file, part);
+        }
+        let source = held.add_source(document);
+        match row {
+            Some(row) => {
+                let state = held.configurations.iter_mut().find(|c| c.id == row).and_then(|c| c.state.as_mut());
+                if let Some(state) = state.and_then(|s| s.components.iter_mut().find(|c| c.id == component)) {
+                    state.shows = Some(Shows { source, configuration: shown.clone() });
+                }
+            }
+            None => {
+                held.component_mut(component).ok_or(EditError::NoComponent(component))?.source = source;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// What root component `component` shows in a configuration of the assembly.

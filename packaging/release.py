@@ -40,6 +40,8 @@ def check_source(tag):
         raise ValueError("Release tag must match the workspace version")
     subprocess.run(["git", "merge-base", "--is-ancestor", "HEAD", f"origin/{branch}"],
                    cwd=ROOT, check=True)
+    if not user_notes():
+        raise ValueError(f"Write {user_notes_path().relative_to(ROOT)}, the release notes for users")
     return branch
 
 
@@ -160,9 +162,10 @@ def pull_request_notes(pulls, previous):
     merged.sort(key=lambda pr: pr["number"])
     if not merged:
         return "## Merged pull requests\n\nNo merged pull requests in this revision range.\n"
-    return "## Merged pull requests\n\n" + "\n".join(
+    # The titles are for developers, so the list is folded away.
+    return "## Merged pull requests\n\n<details>\n<summary>The changes, for developers</summary>\n\n" + "\n".join(
         f"- {pr['title']} by @{pr['user']['login']} in {pr['html_url']}" for pr in merged
-    )
+    ) + "\n\n</details>"
 
 
 def source_revisions():
@@ -187,15 +190,24 @@ def source_revisions():
     return revision, kernel
 
 
+# The words for each tool listed in ci/known-over-budget.json.
+SLOW_CHANGES = {"edit_extrude": "an extrusion", "edit_dimension": "a dimension"}
+
+
 def known_gap_notes():
     policy = json.loads((ROOT / "ci/known-over-budget.json").read_text())
     steps = {}
     for entry in policy["steps"]:
         steps.setdefault(entry["scenario"], []).append(f"{entry['step']} ({entry['tool']})")
-    lines = ["## Known limitations", "",
-             "These application steps took longer than the 1,000 ms feature click budget when measured; "
-             f"this is not a claim of meeting the budget. Follow-up: {policy['follow_up']}.", ""]
-    lines += [f"- {scenario}: steps {', '.join(numbers)}." for scenario, numbers in steps.items()] + [""]
+    lines = ["## Known limitations", ""]
+    slow = sorted({SLOW_CHANGES[entry["tool"]] for entry in policy["steps"]})
+    if slow:
+        lines += [f"Changing {' or '.join(slow)} can take more than a second on some parts.", "",
+                  "<details>", "<summary>The measured steps, for developers</summary>", "",
+                  "These application steps took longer than the 1,000 ms feature click budget when measured; "
+                  f"this is not a claim of meeting the budget. Follow-up: {policy['follow_up']}.", "",
+                  *[f"- {scenario}: steps {', '.join(numbers)}." for scenario, numbers in steps.items()],
+                  "", "</details>", ""]
     if version() == "0.7.0":
         lines += ["### Fillet selection and STEP re-import", "",
                   "Two curved sample-part edges, `Boss-Extrude3 · Edge 6` and "
@@ -250,6 +262,19 @@ def windows_notes(signed):
     return lines
 
 
+def user_notes_path():
+    return ROOT / f"docs/release-notes/{version()}.md"
+
+
+def user_notes():
+    """What the release means to the people who use it, written by hand. Comments are left out."""
+    path = user_notes_path()
+    if not path.is_file():
+        return []
+    text = re.sub(r"<!--.*?-->", "", path.read_text(), flags=re.DOTALL).strip()
+    return [text, ""] if text else []
+
+
 def notes(pulls, previous, windows, windows_signed=False):
     current = formats("HEAD")
     old = formats(previous) if previous else {}
@@ -257,6 +282,7 @@ def notes(pulls, previous, windows, windows_signed=False):
     lines = [f"# SolidDraft {version()}{' alpha' if version().startswith('0.') else ''}", "",
              "Alpha software. Keep backups of your documents before opening or saving them in a newer release.", "",
              "[SolidDraft website](https://soliddraft.zigrawbohnbawerick.org/)", "",
+             *user_notes(),
              "## Source revisions", "",
              f"- SolidDraft: `{revision}`.",
              f"- Catallax dependency and lockfile: `{kernel}`.", "",

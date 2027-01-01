@@ -359,6 +359,8 @@ fn a_hole_series_two_subassemblies_deep_asks_only_about_other_assemblies() {
     tool(&mut state, "open", json!({ "path": two }));
     tool(&mut state, "make_assembly", json!({}));
     tool(&mut state, "assembly_save", json!({ "path": dir.join("other.dwasm") }));
+    // The part tab lets go of p2, which is written.
+    tool(&mut state, "new_part", json!({}));
     tool(&mut state, "open", json!({ "path": root }));
     let before = [&two, &inner, &mid].map(|file| std::fs::read(file).unwrap());
     let made = tool(&mut state, "assembly_hole_series", series);

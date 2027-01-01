@@ -222,6 +222,7 @@ impl PmiOnBody {
             holes: self.holes.clone(),
             stated: self.stated.clone(),
             views: self.views.clone(),
+            faces_wanted: Vec::new(),
         }
     }
 }

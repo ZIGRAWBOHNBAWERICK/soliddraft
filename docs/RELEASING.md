@@ -105,7 +105,6 @@ The release branch sets these, and only it does. For 0.12.0 on Catallax 0.9.0:
 | `Cargo.toml`, `[workspace.package].version` | `0.12.0` |
 | `Cargo.lock` | the version of the workspace packages, and the source of every `catallax-*` package |
 | `crates/soliddraft-kernel-catallax/Cargo.toml` | the `rev` of every `catallax-*` line: the commit of the Catallax `v0.9.0` tag, not a commit of its `main` |
-| `crates/soliddraft-kernel-catallax/src/lib.rs` | `CATALLAX_REVISION`, the same commit |
 | `docs/needs-catallax.md` | the same commit, and the gaps it closes |
 | `docs/evidence/release-0.12.0.md` | every `TODO(0.12.0)` |
 

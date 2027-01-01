@@ -4,6 +4,7 @@
 import argparse
 import collections
 import hashlib
+import importlib.util
 import json
 import math
 import os
@@ -69,11 +70,11 @@ def phase(operation, default):
 
 def pinned_revision():
     """The Catallax commit the adapter is built against; the evidence must come from that sha."""
-    source = pathlib.Path(__file__).resolve().parent.parent / "crates/soliddraft-kernel-catallax/src/lib.rs"
-    found = re.search(r'^pub const CATALLAX_REVISION: &str = "([0-9a-f]{40})";', source.read_text(), re.M)
-    if found is None:
-        raise ValueError("CATALLAX_REVISION is not a full commit sha")
-    return found.group(1)
+    path = pathlib.Path(__file__).resolve().parent.parent / "packaging/release.py"
+    spec = importlib.util.spec_from_file_location("release", path)
+    release = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(release)
+    return release.catallax_revision()
 
 
 def backend_pinned(command, pin):

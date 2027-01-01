@@ -968,6 +968,8 @@ impl CatallaxKernel {
                     | OpKind::Fill
                     | OpKind::Bend
                     | OpKind::Twist
+                    | OpKind::Wrap
+                    | OpKind::Imprint
             );
         if !goes_on && let Some(body) = approximates().max_by_key(|a| a.opened_solid()) {
             return Err(if body.opened_solid() { body.needs_exact() } else { approximate::feature_after() });
@@ -3022,30 +3024,25 @@ impl Kernel for CatallaxKernel {
                             _ => None,
                         },
                     },
-                    FilletStyle::CurvatureContinuous => {
-                        if state.within_tolerance(body).is_some() {
-                            return Err(only_round());
-                        }
-                        Operation::FilletG2 {
-                            body: input,
-                            edges: EdgeSelection::Refs(refs),
-                            radius: radius.clone(),
-                            fullness: None,
-                        }
-                    }
+                    FilletStyle::CurvatureContinuous => Operation::FilletG2 {
+                        body: input,
+                        edges: EdgeSelection::Refs(refs),
+                        radius: radius.clone(),
+                        fullness: None,
+                    },
                     FilletStyle::Variable { end_radius, reverse } => {
                         let end = native::number(end_radius, "end radius")?;
-                        if state.within_tolerance(body).is_some() {
-                            return Err(only_round());
-                        }
-                        let solid = state.solid(body)?;
                         let edges = refs
                             .into_iter()
                             .zip(edges)
                             .map(|(edge, &id)| {
+                                let from = match state.within_tolerance(body) {
+                                    Some(approximate) => approximate.variable_start(&input, body, id, reverse)?,
+                                    None => state.solid(body)?.variable_start(body, id, reverse)?,
+                                };
                                 Ok(VariableFilletEdge {
                                     edge,
-                                    from: solid.variable_start(body, id, reverse)?,
+                                    from,
                                     radius: RadiusLaw::Linear { start: radius.clone(), end: end.clone() },
                                 })
                             })
@@ -3066,6 +3063,22 @@ impl Kernel for CatallaxKernel {
                     Err(KernelError::cannot(
                         "This fillet style cannot turn the corner where these edges meet",
                         "use a round fillet or pick fewer edges",
+                    ))
+                }
+                Err(KernelError::Failed { message, .. })
+                    if !style.is_circular() && message.contains("fillet.tolerant-support") =>
+                {
+                    Err(KernelError::cannot(
+                        "Changing the radius along this kind of edge is not available yet",
+                        "use one radius on this edge for now",
+                    ))
+                }
+                Err(KernelError::Failed { message, .. })
+                    if !style.is_circular() && message.contains("fillet.tolerant-g2") =>
+                {
+                    Err(KernelError::cannot(
+                        "Smooth rounds are not available on this shape yet",
+                        "use a round fillet for now",
                     ))
                 }
                 Err(KernelError::Failed { message, .. })

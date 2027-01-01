@@ -234,6 +234,58 @@ impl Approximate {
             .collect())
     }
 
+    /// The vertex a variable round starts from: the same end the exact side chooses, named by
+    /// the faces that meet there in the standing file.
+    pub(crate) fn variable_start(
+        &self,
+        step: &StepId,
+        body: BodyId,
+        edge: EdgeId,
+        reverse: bool,
+    ) -> KernelResult<catallax_recipe::VertexName> {
+        let topology = self.topology()?;
+        let info = topology.edge(edge).ok_or(KernelError::UnknownEdge { body, edge })?;
+        let [a, b] = match info.vertices.as_slice() {
+            [a, b] if a != b => [*a, *b],
+            _ => {
+                return Err(KernelError::cannot("A closed edge cannot take a variable radius", "use one radius on it"));
+            }
+        };
+        let (Some(first), Some(second)) = (topology.vertex(a), topology.vertex(b)) else {
+            return Err(KernelError::cannot("A closed edge cannot take a variable radius", "use one radius on it"));
+        };
+        let mut order = std::cmp::Ordering::Equal;
+        for (left, right) in [
+            (first.position.x, second.position.x),
+            (first.position.y, second.position.y),
+            (first.position.z, second.position.z),
+        ] {
+            let next = left.total_cmp(&right);
+            if !next.is_eq() {
+                order = next;
+                break;
+            }
+        }
+        let chosen = if order.is_gt() == reverse { first } else { second };
+        let (_, _, faces) = self.standing_file()?;
+        let mut origins: Vec<Named> = Vec::new();
+        for edge in &chosen.edges {
+            let Some(incident) = topology.edge(*edge) else { continue };
+            for face in &incident.faces {
+                for (key, own) in &faces {
+                    if own == face {
+                        let named = Named { step: step.clone(), role: Role::Imported { key: key.clone() } };
+                        if !origins.contains(&named) {
+                            origins.push(named);
+                        }
+                    }
+                }
+            }
+        }
+        catallax_recipe::VertexName::new(origins)
+            .map_err(|_| KernelError::InvalidInput("Pick an edge with two distinct ends".into()))
+    }
+
     /// The name of a picked edge for a step that goes on from the body as it stands.
     pub(crate) fn standing_edge(
         &self,

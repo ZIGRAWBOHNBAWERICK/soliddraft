@@ -57,8 +57,9 @@ pub(super) fn refusal(code: &str) -> KernelError {
         "deform.bend-overlap" => "Use a larger radius so the body bends less than one turn",
         "deform.definition" => "Check the axis, direction and dimensions",
         "deform.fit" => "Try a smaller deformation or a larger radius",
-        "boolean.imprint-off-body" => "Choose a tool or path that crosses the body's faces",
+        "boolean.imprint-off-body" | "imprint.no-contact" => "Choose a tool or path that crosses the body's faces",
         "boolean.imprint-open-end" => "The imprint must close or reach the edge of the face",
+        "imprint.path-end" => "The path must cross the face or close on itself",
         "boolean.imprint-slit" => "One cut from edge to edge of a closed band leaves it in one piece. Add a second cut",
         "boolean.split-sheet-open" => "The path must sweep a sheet that cuts all the way through the body",
         "boolean.split-sheet-joins" | "features.split-side" => {
@@ -121,19 +122,23 @@ pub(super) fn wrap(
         WrapMode::Scribe => None,
         WrapMode::Emboss | WrapMode::Deboss => Some(positive(params.height, "Height")?),
     };
-    let state = kernel.state()?;
-    let sketch = state.get(profile)?;
-    if sketch.solid.is_some() || sketch.approximate.is_some() {
-        return Err(KernelError::InvalidInput("Select a closed sketch to wrap".into()));
-    }
-    let solid = state.feature_solid(target)?;
+    let (profile_step, body_step) = {
+        let state = kernel.state()?;
+        let sketch = state.get(profile)?;
+        if sketch.solid.is_some() || sketch.approximate.is_some() {
+            return Err(KernelError::InvalidInput("Select a closed sketch to wrap".into()));
+        }
+        (state.step(profile)?, state.step(target)?)
+    };
+    let refs = kernel.face_edit_refs(target, &[face])?;
+    let Ok([face]) = <[_; 1]>::try_from(refs) else { return Err(face_in_pieces()) };
     // Catallax wraps onto the one face a pattern of origins matches.
-    let catallax_recipe::FaceRef { face: Some(face), near: None, .. } = solid.face_ref(face, target)? else {
+    let catallax_recipe::FaceRef { face: Some(face), near: None, .. } = face else {
         return Err(face_in_pieces());
     };
     let native = Operation::Wrap {
-        profile: state.step(profile)?,
-        body: state.step(target)?,
+        profile: profile_step,
+        body: body_step,
         face,
         mode: match params.mode {
             WrapMode::Emboss => catallax_recipe::WrapMode::Emboss,
@@ -142,6 +147,7 @@ pub(super) fn wrap(
         },
         height,
     };
+    let state = kernel.state()?;
     kernel.native(state, tag, OpKind::Wrap, target, &[target, profile], native, None, &[])
 }
 
@@ -296,16 +302,13 @@ pub(super) fn apply(
                     "Choose a direction to project the path onto chosen faces".into(),
                 ));
             }
-            let solid = state.feature_solid(target)?;
-            let faces = faces.into_iter().map(|face| solid.face_ref(face, target)).collect::<KernelResult<Vec<_>>>()?;
-            let native = Operation::Imprint {
-                target: body,
-                tool: None,
-                path: Some(path_placeholder()),
-                direction: along.map(direction).transpose()?,
-                faces,
-            };
+            let direction = along.map(direction).transpose()?;
             let stored = stored_path(&path)?;
+            drop(state);
+            let faces = kernel.face_edit_refs(target, &faces)?;
+            let state = kernel.state()?;
+            let native =
+                Operation::Imprint { target: body, tool: None, path: Some(path_placeholder()), direction, faces };
             return kernel.native(state, tag, op, target, &[target], native, Some(stored), &[]);
         }
         ShapeEdit::Bend { point, axis: vector, toward, radius } => Operation::Bend {

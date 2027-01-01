@@ -660,8 +660,7 @@ fn product_definition_of(text: &str, name: &str) -> String {
         .lines()
         .find_map(|line| {
             let (id, record) = line.split_once('=')?;
-            (record.starts_with("PRODUCT_DEFINITION_FORMATION") && record.contains(&product))
-                .then_some(id)
+            (record.starts_with("PRODUCT_DEFINITION_FORMATION") && record.contains(&product)).then_some(id)
         })
         .expect("the product definition formation");
     text.lines()
@@ -677,9 +676,8 @@ fn product_definition_of(text: &str, name: &str) -> String {
 fn with_root_pmi(source: Vec<u8>) -> Vec<u8> {
     let text = String::from_utf8(source).unwrap();
     let pd = product_definition_of(&text, "Root");
-    let unit = entity_with(&text, "LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.)")
-        .trim_start_matches('#')
-        .to_owned();
+    let unit =
+        entity_with(&text, "LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.)").trim_start_matches('#').to_owned();
     let context = entity_with(&text, "GEOMETRIC_REPRESENTATION_CONTEXT(3)").trim_start_matches('#').to_owned();
     let max = text
         .lines()
@@ -703,7 +701,11 @@ fn with_root_pmi(source: Vec<u8>) -> Vec<u8> {
          #{id}=ID_ATTRIBUTE('Mounting bore',#{d});\n\
          #{gm}=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.02),#{unit});\n\
          #{gt}=FLATNESS_TOLERANCE('Flatness.1','',#{gm},#{a});\n\
-         #{id2}=ID_ATTRIBUTE('Seat flatness',#{gt});\n",
+         #{id2}=ID_ATTRIBUTE('Seat flatness',#{gt});\n\
+         #{pm}=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.05),#{unit});\n\
+         #{ds}=DATUM_SYSTEM('A|B|C','',#{p},.F.,());\n\
+         #{pt}=(GEOMETRIC_TOLERANCE('Position.1','',#{pm},#{a})GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE((#{ds}))POSITION_TOLERANCE());\n\
+         #{id3}=ID_ATTRIBUTE('Bore position',#{pt});\n",
         p = n,
         a = n + 1,
         d = n + 2,
@@ -716,6 +718,10 @@ fn with_root_pmi(source: Vec<u8>) -> Vec<u8> {
         gm = n + 9,
         gt = n + 10,
         id2 = n + 11,
+        pm = n + 12,
+        ds = n + 13,
+        pt = n + 14,
+        id3 = n + 15,
     ));
     let base = n + 20;
     added.push_str(&format!(
@@ -772,10 +778,8 @@ fn a_step_assembly_imports_mirrored_and_scaled_copies() {
     assert_eq!(&opened["parts"], &json!(3), "{opened}");
     assert_eq!(&opened["occurrences"], &json!(3), "{opened}");
     let parts_dir = dir.join("mapped.parts");
-    let mut files: Vec<String> = std::fs::read_dir(&parts_dir)
-        .unwrap()
-        .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
+    let mut files: Vec<String> =
+        std::fs::read_dir(&parts_dir).unwrap().map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).collect();
     files.sort();
     assert_eq!(files, ["Part1 (mirrored).dwprt", "Part1 (scale 2).dwprt", "Part1.dwprt"], "{opened}");
 
@@ -810,7 +814,12 @@ fn a_step_assembly_imports_mirrored_and_scaled_copies() {
             .map(|c| {
                 let source = truth.source(c.source).expect("a source");
                 let file = source.document.path.rsplit('/').next().unwrap_or_default().to_owned();
-                (c.name.clone().unwrap_or_default(), file, c.placement.translation.to_array(), c.placement.rotation.to_array())
+                (
+                    c.name.clone().unwrap_or_default(),
+                    file,
+                    c.placement.translation.to_array(),
+                    c.placement.rotation.to_array(),
+                )
             })
             .collect();
         out.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
@@ -843,8 +852,7 @@ fn a_step_assembly_imports_mirrored_and_scaled_copies() {
     let structure = kernel().read_step_structure(&std::fs::read(&step).unwrap()).unwrap();
     let root = &structure.definitions[structure.root];
     let StepContent::Assembly(components) = &root.content else { panic!("the root is not an assembly") };
-    let mut names: Vec<String> =
-        components.iter().map(|c| structure.definitions[c.definition].name.clone()).collect();
+    let mut names: Vec<String> = components.iter().map(|c| structure.definitions[c.definition].name.clone()).collect();
     names.sort();
     assert_eq!(names, ["Part1", "Part1 (mirrored)", "Part1 (scale 2)"], "{names:?}");
     let mut placed: Vec<String> = components.iter().map(|c| c.name.clone()).collect();
@@ -886,11 +894,25 @@ fn assembly_level_pmi_is_read_shown_saved_and_exported() {
     assert_eq!(pmi["notes"]["material"], "Aluminium 6061-T6", "{pmi}");
     assert_eq!(pmi["notes"]["notes"], json!(["Assembly note: deburr all edges and check the fit"]), "{pmi}");
     let items = pmi["items"].as_array().unwrap();
-    assert_eq!(items.len(), 2, "{pmi}");
+    assert_eq!(items.len(), 3, "{pmi}");
     let bore = items.iter().find(|i| i["name"] == "Mounting bore").expect("the bore");
-    assert_eq!((bore["kind"].as_str(), bore["nominal_mm"].as_f64(), bore["tolerance"].as_str()), (Some("size"), Some(24.0), Some("H7")), "{bore}");
+    assert_eq!(
+        (bore["kind"].as_str(), bore["nominal_mm"].as_f64(), bore["tolerance"].as_str()),
+        (Some("size"), Some(24.0), Some("H7")),
+        "{bore}"
+    );
     let flat = items.iter().find(|i| i["name"] == "Seat flatness").expect("the flatness");
-    assert_eq!((flat["kind"].as_str(), flat["characteristic"].as_str(), flat["tolerance"].as_str()), (Some("tolerance"), Some("flatness"), Some("0.02")), "{flat}");
+    assert_eq!(
+        (flat["kind"].as_str(), flat["characteristic"].as_str(), flat["tolerance"].as_str()),
+        (Some("tolerance"), Some("flatness"), Some("0.02")),
+        "{flat}"
+    );
+    let position = items.iter().find(|i| i["name"] == "Bore position").expect("the position");
+    assert_eq!(
+        (position["characteristic"].as_str(), position["tolerance"].as_str(), &position["datums"]),
+        (Some("position"), Some("0.05"), &json!(["A", "B", "C"])),
+        "{position}"
+    );
 
     // The open assembly's PMI pane lists the same notes.
     call(&mut state, "show_assembly", json!({}));
@@ -903,7 +925,7 @@ fn assembly_level_pmi_is_read_shown_saved_and_exported() {
     let summary = call(&mut reopened, "model_summary", json!({}));
     let pmi = &summary["assembly"]["pmi"];
     assert_eq!(pmi["notes"]["notes"], json!(["Assembly note: deburr all edges and check the fit"]), "{summary}");
-    assert_eq!(pmi["items"].as_array().unwrap().len(), 2, "{summary}");
+    assert_eq!(pmi["items"].as_array().unwrap().len(), 3, "{summary}");
 
     // Export writes them back on the assembly product, and importing that file keeps them.
     let exported = dir.join("out.step");
@@ -921,6 +943,16 @@ fn assembly_level_pmi_is_read_shown_saved_and_exported() {
     let bore = back_items.iter().find(|i| i["name"] == "Mounting bore").expect("the bore comes back");
     assert_eq!((bore["nominal_mm"].as_f64(), bore["tolerance"].as_str()), (Some(24.0), Some("H7")), "{bore}");
     let flat = back_items.iter().find(|i| i["name"] == "Seat flatness").expect("the flatness comes back");
-    assert_eq!((flat["characteristic"].as_str(), flat["tolerance"].as_str()), (Some("flatness"), Some("0.02")), "{flat}");
+    assert_eq!(
+        (flat["characteristic"].as_str(), flat["tolerance"].as_str()),
+        (Some("flatness"), Some("0.02")),
+        "{flat}"
+    );
+    let position = back_items.iter().find(|i| i["name"] == "Bore position").expect("the position comes back");
+    assert_eq!(
+        (position["characteristic"].as_str(), position["tolerance"].as_str(), &position["datums"]),
+        (Some("position"), Some("0.05"), &json!(["A", "B", "C"])),
+        "{position}"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }

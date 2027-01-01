@@ -16,10 +16,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
+use crate::document::ChainError;
 use serde::Serialize;
 use soliddraft_document::resolve::Resolution;
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId, FolderIndex};
-use crate::document::ChainError;
 use soliddraft_model::configs::Edit;
 use soliddraft_model::{
     Command, Document as PartDocument, FaceRef, Feature, FeatureId, FeatureKind, FeatureStatus, HoleFeature,
@@ -224,7 +224,10 @@ fn home_from_path(doc: &AssemblyDocument, path: &OccurrencePath) -> Result<HomeI
     let owner_path = OccurrencePath(steps[..steps.len() - 1].to_vec());
     if owner_path.is_root() {
         let placed = doc.assembly().component(component).ok_or(EditError::NoComponent(component))?;
-        let source = doc.assembly().source(placed.source).ok_or_else(|| refuse::<()>("the component has no source").unwrap_err())?;
+        let source = doc
+            .assembly()
+            .source(placed.source)
+            .ok_or_else(|| refuse::<()>("the component has no source").unwrap_err())?;
         let reference = source.document.clone();
         let document = reference.id.ok_or_else(|| refuse::<()>("the part has no document").unwrap_err())?;
         if reference.kind != DocKind::Part {
@@ -239,7 +242,10 @@ fn home_from_path(doc: &AssemblyDocument, path: &OccurrencePath) -> Result<HomeI
             document,
         })
     } else {
-        let row = doc.table().find(&owner_path).ok_or_else(|| refuse::<()>(format!("no occurrence {owner_path}")).unwrap_err())?;
+        let row = doc
+            .table()
+            .find(&owner_path)
+            .ok_or_else(|| refuse::<()>(format!("no occurrence {owner_path}")).unwrap_err())?;
         let definition = doc.store().get(doc.table().definition(row));
         if definition.kind != DocKind::Assembly {
             return refuse(format!("{path} is not inside a sub-assembly"));
@@ -416,9 +422,10 @@ impl AssemblyDocument {
                     .is_some_and(|component| component.suppressed);
                 placed
                     || under_suppressed
-                    || self.resting_documents(&truth, &wants).iter().any(|(c, d)| {
-                        *d == w.document && written_component(&w.path) == *c
-                    })
+                    || self
+                        .resting_documents(&truth, &wants)
+                        .iter()
+                        .any(|(c, d)| *d == w.document && written_component(&w.path) == *c)
             })
             .collect();
         let mut documents: BTreeSet<DocumentId> = previous.iter().map(|(_, w)| w.document).collect();
@@ -475,10 +482,7 @@ impl AssemblyDocument {
             }
             for (owner, component, state, configuration) in &one.shows {
                 if !owner.is_root() {
-                    nested_shows
-                        .entry(owner.clone())
-                        .or_default()
-                        .push((*component, *state, configuration.clone()));
+                    nested_shows.entry(owner.clone()).or_default().push((*component, *state, configuration.clone()));
                 }
             }
             place(&mut truth, &one)?;

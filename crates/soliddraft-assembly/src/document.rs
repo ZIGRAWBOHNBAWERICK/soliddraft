@@ -3048,8 +3048,9 @@ impl AssemblyDocument {
             let component = current
                 .component(step.component)
                 .ok_or_else(|| ChainError::Invalid(format!("the assembly has no component {}", step.component)))?;
-            let source =
-                current.source(component.source).ok_or_else(|| ChainError::Invalid("the component has no source".into()))?;
+            let source = current
+                .source(component.source)
+                .ok_or_else(|| ChainError::Invalid("the component has no source".into()))?;
             let document = &source.document;
             if document.kind != DocKind::Assembly {
                 return Err(ChainError::NotAssembly(document.path.clone()));
@@ -3066,9 +3067,7 @@ impl AssemblyDocument {
                 .map_err(|e| ChainError::Invalid(format!("cannot read {}: {e}", file.display())))?;
             let package = AssemblyPackage::from_bytes(bytes.clone())
                 .map_err(|e| ChainError::Invalid(format!("{}: {e}", file.display())))?;
-            if document.id.is_some_and(|id| package.id() != id)
-                || package.manifest().semantic_hash != document.pinned
-            {
+            if document.id.is_some_and(|id| package.id() != id) || package.manifest().semantic_hash != document.pinned {
                 return Err(ChainError::Stale(file));
             }
             let truth = (**package.assembly()).clone();

@@ -263,12 +263,8 @@ fn a_hole_series_writes_into_parts_inside_a_subassembly() {
         "assembly_hole_series",
         json!({ "path": top, "point": [10, 5, 20], "parts": paths, "size": "M6", "into": "parts" }),
     );
-    let files: std::collections::BTreeSet<PathBuf> = made["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|v| PathBuf::from(v.as_str().unwrap()))
-        .collect();
+    let files: std::collections::BTreeSet<PathBuf> =
+        made["files"].as_array().unwrap().iter().map(|v| PathBuf::from(v.as_str().unwrap())).collect();
     assert_eq!(files, std::collections::BTreeSet::from([plate.clone(), sub.clone()]), "{made}");
     let after_plate = std::fs::read(&plate).unwrap();
     let after_sub = std::fs::read(&sub).unwrap();
@@ -296,12 +292,8 @@ fn a_hole_series_writes_into_parts_inside_a_subassembly() {
     let summary = tool(&mut state, "model_summary", json!({}));
     let cut_json = &summary["assembly"]["cuts"][0];
     assert_eq!(cut_json["into_parts"], true, "{summary}");
-    let result_paths: std::collections::BTreeSet<String> = cut_json["results"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|r| r["path"].as_str().map(str::to_owned))
-        .collect();
+    let result_paths: std::collections::BTreeSet<String> =
+        cut_json["results"].as_array().unwrap().iter().filter_map(|r| r["path"].as_str().map(str::to_owned)).collect();
     assert_eq!(result_paths, paths.iter().cloned().collect(), "{summary}");
     let _ = std::fs::remove_dir_all(dir);
 }

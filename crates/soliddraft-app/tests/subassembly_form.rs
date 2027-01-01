@@ -388,9 +388,9 @@ fn parts_inside_a_subassembly_form_into_one_inside_it() {
     let configurations = made["accepted_state"]["truth"]["configurations"].as_array().cloned().unwrap_or_default();
     assert!(
         configurations.iter().any(|c| {
-            c["state"]["overrides"].as_array().is_some_and(|list| {
-                list.iter().any(|o| o["path"] == json!(format!("{inner_path}/4")))
-            })
+            c["state"]["overrides"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|o| o["path"] == json!(format!("{inner_path}/4"))))
         }),
         "the other configuration's override follows too: {configurations:?}"
     );

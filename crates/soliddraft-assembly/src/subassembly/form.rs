@@ -100,7 +100,11 @@ fn file_name(path: &Path) -> String {
 impl AssemblyDocument {
     /// The revision `r`'s file has now and where it was found, or a refusal naming it
     /// when it cannot be found. `holder` is the file that holds the reference.
-    fn resolved(&self, r: &DocRef, holder: Option<&Path>) -> Result<(Option<ContentHash>, Option<PathBuf>), FormRefusal> {
+    fn resolved(
+        &self,
+        r: &DocRef,
+        holder: Option<&Path>,
+    ) -> Result<(Option<ContentHash>, Option<PathBuf>), FormRefusal> {
         match self.resolver_at(holder).resolve(r) {
             Resolution::Found(t) => {
                 let file = match &t.location {
@@ -147,9 +151,7 @@ impl AssemblyDocument {
         let destination_absolute = std::path::absolute(&destination).ok();
         if destination.exists()
             || destination_absolute == std::path::absolute(&root_path).ok()
-            || links
-                .iter()
-                .any(|link| destination_absolute.as_ref() == std::path::absolute(&link.file).ok().as_ref())
+            || links.iter().any(|link| destination_absolute.as_ref() == std::path::absolute(&link.file).ok().as_ref())
         {
             return Err(taken());
         }
@@ -173,10 +175,8 @@ impl AssemblyDocument {
             found.push(at.clone());
             sources.push((r, now, at));
         }
-        let names: BTreeMap<ComponentId, OccurrencePath> = paths
-            .iter()
-            .filter_map(|p| p.steps().last().map(|s| (s.component, p.clone())))
-            .collect();
+        let names: BTreeMap<ComponentId, OccurrencePath> =
+            paths.iter().filter_map(|p| p.steps().last().map(|s| (s.component, p.clone()))).collect();
         check_carried(self, &truth, &chosen, &names, container.is_none().then_some(request.paths.as_slice()))?;
 
         // The new file's frame and the parts' placements in it.
@@ -343,9 +343,7 @@ impl AssemblyDocument {
                     let placing: Vec<ComponentId> = parent
                         .components
                         .iter()
-                        .filter(|c| {
-                            parent.source(c.source).is_some_and(|s| s.document.id == Some(child_doc))
-                        })
+                        .filter(|c| parent.source(c.source).is_some_and(|s| s.document.id == Some(child_doc)))
                         .map(|c| c.id)
                         .collect();
                     let remaps = combine_remaps(&placing, &local_remaps);
@@ -427,8 +425,9 @@ impl AssemblyDocument {
                 packages.clone(),
             )
             .map_err(load_refusal)?;
-        let mut alone =
-            self.candidate(Some(destination.clone()), child_id, child.clone(), vec![child_package]).map_err(load_refusal)?;
+        let mut alone = self
+            .candidate(Some(destination.clone()), child_id, child.clone(), vec![child_package])
+            .map_err(load_refusal)?;
         let root_status = {
             let problem = self
                 .gather(&Scope::new(candidate.assembly(), candidate.table(), candidate.store()))
@@ -595,22 +594,13 @@ impl AssemblyDocument {
             Fault::Exit => std::process::exit(FAULT_EXIT),
             Fault::None | Fault::Staging => {}
         }
-        if nested
-            && let Err(error) = save_all(&file_changes)
-        {
+        if nested && let Err(error) = save_all(&file_changes) {
             withdraw(&destination, &child_bytes);
             return Err(FormRefusal::new(FormCode::Io, error.to_string()).caused_by(file_name(&destination)));
         }
-        let before = if nested {
-            self.whole_truth()
-        } else {
-            self.structural_image(&components, &changed_sources)
-        };
-        let edited = if nested {
-            Edited { files: file_changes.clone(), ..Edited::of(before) }
-        } else {
-            Edited::of(before)
-        };
+        let before = if nested { self.whole_truth() } else { self.structural_image(&components, &changed_sources) };
+        let edited =
+            if nested { Edited { files: file_changes.clone(), ..Edited::of(before) } } else { Edited::of(before) };
         if let Err(refusal) = self.adopt("Form subassembly", candidate, edited) {
             withdraw(&destination, &child_bytes);
             if nested {
@@ -820,11 +810,10 @@ fn chain_refusal(error: ChainError) -> FormRefusal {
             format!("{path} cannot be found; the copy the assembly shows cannot stand in for it"),
         )
         .caused_by(path),
-        ChainError::Stale(file) => FormRefusal::new(
-            FormCode::StaleRevision,
-            format!("{} changed; update the assembly first", file.display()),
-        )
-        .caused_by(file_name(&file)),
+        ChainError::Stale(file) => {
+            FormRefusal::new(FormCode::StaleRevision, format!("{} changed; update the assembly first", file.display()))
+                .caused_by(file_name(&file))
+        }
         ChainError::NotAssembly(path) => unsupported(format!("{path} is not a sub-assembly")),
     }
 }

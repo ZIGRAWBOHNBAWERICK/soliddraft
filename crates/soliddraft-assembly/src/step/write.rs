@@ -508,21 +508,14 @@ fn measure_item(added: &mut String, fresh: &mut Fresh, value: f64, unit: u64) ->
 
 fn measure_simple(added: &mut String, fresh: &mut Fresh, value: f64, unit: u64) -> u64 {
     let measure = fresh.next();
-    added.push_str(&format!(
-        "#{measure}=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{unit});\n",
-        step_real(value)
-    ));
+    added.push_str(&format!("#{measure}=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{unit});\n", step_real(value)));
     measure
 }
 
 fn push_size_tolerance(added: &mut String, fresh: &mut Fresh, dim: u64, tolerance: &str, unit: u64) {
     let text = tolerance.trim();
     let deviations = if let Some(value) = text.strip_prefix('±').or_else(|| text.strip_prefix("+-")) {
-        value
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .map(|value| (-value, value))
+        value.trim().parse::<f64>().ok().map(|value| (-value, value))
     } else if let Some((upper, lower)) = text.split_once('/') {
         let upper = upper.trim().trim_start_matches('+').parse::<f64>().ok();
         let lower = lower.trim().trim_start_matches('+').parse::<f64>().ok();
@@ -541,15 +534,14 @@ fn push_size_tolerance(added: &mut String, fresh: &mut Fresh, dim: u64, toleranc
     }
     let letters: String = text.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
     let digits: String = text.chars().skip_while(|c| c.is_ascii_alphabetic()).collect();
-    if !letters.is_empty() && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+    if !letters.is_empty()
+        && !digits.is_empty()
+        && digits.chars().all(|c| c.is_ascii_digit())
         && let Ok(number) = digits.parse::<u32>()
     {
         let kind = if letters.chars().next().is_some_and(|c| c.is_ascii_uppercase()) { "hole" } else { "shaft" };
         let fits = fresh.next();
-        added.push_str(&format!(
-            "#{fits}=LIMITS_AND_FITS({},'{kind}','{number}','');\n",
-            step_quote(&letters)
-        ));
+        added.push_str(&format!("#{fits}=LIMITS_AND_FITS({},'{kind}','{number}','');\n", step_quote(&letters)));
         let link = fresh.next();
         added.push_str(&format!("#{link}=PLUS_MINUS_TOLERANCE(#{fits},#{dim});\n"));
     }
@@ -561,16 +553,22 @@ fn tolerance_subtype(characteristic: &str) -> String {
         "straightness" => "STRAIGHTNESS_TOLERANCE".into(),
         "roundness" | "circularity" => "ROUNDNESS_TOLERANCE".into(),
         "cylindricity" => "CYLINDRICITY_TOLERANCE".into(),
-        "profile of a line" | "profile of line" | "line profile" => "PROFILE_OF_LINE_TOLERANCE".into(),
-        "profile of a surface" | "profile of surface" | "surface profile" => "SURFACE_PROFILE_TOLERANCE".into(),
+        "profile of a line" | "profile of line" | "line profile" | "profile_of_line" => {
+            "PROFILE_OF_LINE_TOLERANCE".into()
+        }
+        "profile of a surface"
+        | "profile of surface"
+        | "surface profile"
+        | "profile_of_surface"
+        | "surface_profile" => "SURFACE_PROFILE_TOLERANCE".into(),
         "angularity" => "ANGULARITY_TOLERANCE".into(),
         "parallelism" => "PARALLELISM_TOLERANCE".into(),
         "perpendicularity" => "PERPENDICULARITY_TOLERANCE".into(),
         "position" => "POSITION_TOLERANCE".into(),
         "concentricity" | "coaxiality" => "COAXIALITY_TOLERANCE".into(),
         "symmetry" => "SYMMETRY_TOLERANCE".into(),
-        "circular runout" => "CIRCULAR_RUNOUT_TOLERANCE".into(),
-        "total runout" => "TOTAL_RUNOUT_TOLERANCE".into(),
+        "circular runout" | "circular_runout" => "CIRCULAR_RUNOUT_TOLERANCE".into(),
+        "total runout" | "total_runout" => "TOTAL_RUNOUT_TOLERANCE".into(),
         other => {
             let words: Vec<String> = other.split_whitespace().map(str::to_uppercase).collect();
             format!("{}_TOLERANCE", if words.is_empty() { "GEOMETRIC".into() } else { words.join("_") })
@@ -663,9 +661,7 @@ fn attach_assembly_pmi(
         .map(|(id, _)| *id)
         .unwrap_or_else(|| {
             let id = fresh.next();
-            added.push_str(&format!(
-                "#{id}=(GEOMETRIC_REPRESENTATION_CONTEXT(3)REPRESENTATION_CONTEXT('',''));\n"
-            ));
+            added.push_str(&format!("#{id}=(GEOMETRIC_REPRESENTATION_CONTEXT(3)REPRESENTATION_CONTEXT('',''));\n"));
             id
         });
     let unit = bodies
@@ -719,10 +715,7 @@ fn attach_assembly_pmi(
                 } else {
                     let system = fresh.next();
                     let labels = item.datums.join("|");
-                    added.push_str(&format!(
-                        "#{system}=DATUM_SYSTEM({},'',#{pds},.F.,());\n",
-                        step_quote(&labels)
-                    ));
+                    added.push_str(&format!("#{system}=DATUM_SYSTEM({},'',#{pds},.F.,());\n", step_quote(&labels)));
                     added.push_str(&format!(
                         "#{tolerance}=(GEOMETRIC_TOLERANCE({},'',#{measure},#{aspect})\
                          GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE((#{system}))\
@@ -731,10 +724,7 @@ fn attach_assembly_pmi(
                     ));
                 }
                 let attribute = fresh.next();
-                added.push_str(&format!(
-                    "#{attribute}=ID_ATTRIBUTE({},#{tolerance});\n",
-                    step_quote(&item.name)
-                ));
+                added.push_str(&format!("#{attribute}=ID_ATTRIBUTE({},#{tolerance});\n", step_quote(&item.name)));
                 continue;
             }
             let dim = fresh.next();
@@ -749,17 +739,12 @@ fn attach_assembly_pmi(
                     step_quote(description)
                 ));
             } else {
-                added.push_str(&format!(
-                    "#{dim}=DIMENSIONAL_SIZE(#{aspect},{});\n",
-                    step_quote(description)
-                ));
+                added.push_str(&format!("#{dim}=DIMENSIONAL_SIZE(#{aspect},{});\n", step_quote(description)));
             }
             if let Some(nominal) = item.nominal {
                 let measure = measure_item(&mut added, &mut fresh, nominal, unit);
                 let rep = fresh.next();
-                added.push_str(&format!(
-                    "#{rep}=SHAPE_DIMENSION_REPRESENTATION('',(#{measure}),#{context});\n"
-                ));
+                added.push_str(&format!("#{rep}=SHAPE_DIMENSION_REPRESENTATION('',(#{measure}),#{context});\n"));
                 let dcr = fresh.next();
                 added.push_str(&format!("#{dcr}=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#{dim},#{rep});\n"));
             }

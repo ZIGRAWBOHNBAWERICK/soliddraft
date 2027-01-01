@@ -14,9 +14,9 @@ use crate::cuts::files::FileChange;
 use crate::document::{AssemblyDocument, Configured, EditError, Edited};
 use crate::file::AssemblyPackage;
 use crate::load::LoadError;
-use crate::occurrence::FlattenError;
 use crate::mates::MateId;
 use crate::mesh::{MeshBounds, SharedMesh};
+use crate::occurrence::FlattenError;
 use crate::occurrence::{Flags, OccurrenceIndex, label_of};
 use crate::part_ops::Recheck;
 use crate::path::{ComponentId, OccurrencePath, Step};
@@ -353,9 +353,8 @@ impl AssemblyDocument {
         let mates = std::mem::take(&mut truth.mates);
         let lost = std::mem::take(&mut truth.unresolved_mates);
         let motion = truth.timeline.motion.take();
-        let mut candidate = self
-            .candidate(self.path().map(Path::to_path_buf), self.id(), truth, packages)
-            .map_err(|e| match e {
+        let mut candidate =
+            self.candidate(self.path().map(Path::to_path_buf), self.id(), truth, packages).map_err(|e| match e {
                 LoadError::Flatten(FlattenError::Cycle(at)) => EditError::Cycle(at),
                 e => EditError::Invalid(e.to_string()),
             })?;

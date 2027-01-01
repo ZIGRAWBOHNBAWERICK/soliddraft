@@ -43,8 +43,8 @@ use soliddraft_document::{
     ConfigScope, ConfigurationId, ContentHash, DocKind, DocRef, DocumentId,
     display_state::{DisplayState, DisplayStates},
 };
-use soliddraft_materials::{Appearance, AppearanceId, Snapshots, scope};
 use soliddraft_kernel_api::pmi::PartNotes;
+use soliddraft_materials::{Appearance, AppearanceId, Snapshots, scope};
 use soliddraft_model::repeats::PlaceKey;
 use soliddraft_model::{Expression, ValueTable};
 use soliddraft_tessellation::Settings;

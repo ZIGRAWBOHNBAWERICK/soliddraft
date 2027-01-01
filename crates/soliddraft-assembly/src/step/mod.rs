@@ -410,11 +410,7 @@ fn parallel(a: [f64; 3], b: [f64; 3]) -> bool {
 
 /// The input frame, written or defaulted, that shows a point along its axes and scale:
 /// the same rule a STEP reader gives a transformation operator.
-fn moved_axes(
-    axis1: Option<[f64; 3]>,
-    axis2: Option<[f64; 3]>,
-    axis3: Option<[f64; 3]>,
-) -> Option<[[f64; 3]; 3]> {
+fn moved_axes(axis1: Option<[f64; 3]>, axis2: Option<[f64; 3]>, axis3: Option<[f64; 3]>) -> Option<[[f64; 3]; 3]> {
     let up = [0.0, 0.0, 1.0];
     let third = match (axis3, axis1, axis2) {
         (Some(third), ..) => third,
@@ -447,11 +443,7 @@ fn step_real(value: f64) -> String {
     while text.ends_with('0') {
         text.pop();
     }
-    if text.contains('.') {
-        text
-    } else {
-        format!("{text}.")
-    }
+    if text.contains('.') { text } else { format!("{text}.") }
 }
 
 /// Splits a STEP parameter list, keeping nested parentheses and strings together.
@@ -653,6 +645,18 @@ fn tolerance_text(bodies: &BTreeMap<u64, String>, tol: u64) -> Option<String> {
             Some(format!("±{}", trim_assembly_number(value)))
         }
         _ => None,
+    }
+}
+
+fn step_characteristic(name: &str) -> String {
+    match name {
+        "roundness" => "circularity".into(),
+        "coaxiality" => "concentricity".into(),
+        "surface_profile" | "profile_of_surface" => "profile_of_surface".into(),
+        "line_profile" | "profile_of_line" => "profile_of_line".into(),
+        "circular_runout" => "circular_runout".into(),
+        "total_runout" => "total_runout".into(),
+        other => other.replace(' ', "_"),
     }
 }
 
@@ -919,19 +923,21 @@ fn read_assembly_pmi(source: &[u8], structure: &StepStructure) -> BTreeMap<usize
             "DIMENSIONAL_LOCATION" if params.len() >= 4 => {
                 let from = step_ref(&params[2]);
                 let to = step_ref(&params[3]);
-                let owner = from.and_then(|a| owner_of(a, &pds_pd, &pd_assembly, &aspect_assembly)).or_else(|| {
-                    to.and_then(|a| owner_of(a, &pds_pd, &pd_assembly, &aspect_assembly))
-                });
+                let owner = from
+                    .and_then(|a| owner_of(a, &pds_pd, &pd_assembly, &aspect_assembly))
+                    .or_else(|| to.and_then(|a| owner_of(a, &pds_pd, &pd_assembly, &aspect_assembly)));
                 let Some(index) = owner else { continue };
-                let description = step_text(&params[1])
-                    .or_else(|| step_text(&params[0]))
-                    .unwrap_or_else(|| "linear distance".into());
+                let description =
+                    step_text(&params[1]).or_else(|| step_text(&params[0])).unwrap_or_else(|| "linear distance".into());
                 let nominal = dim_reps.get(&id).and_then(|rep| representation_measure(&bodies, *rep));
                 let tolerance = tolerance_by_dim.get(&id).cloned();
                 let count = item_counts.entry(index).or_default();
                 *count += 1;
-                let name =
-                    id_names.get(&id).cloned().or_else(|| step_text(&params[0])).unwrap_or_else(|| format!("Distance {count}"));
+                let name = id_names
+                    .get(&id)
+                    .cloned()
+                    .or_else(|| step_text(&params[0]))
+                    .unwrap_or_else(|| format!("Distance {count}"));
                 out.entry(index).or_default().items.push(AssemblyPmiItem {
                     name,
                     kind: "location".into(),
@@ -958,7 +964,10 @@ fn read_assembly_pmi(source: &[u8], structure: &StepStructure) -> BTreeMap<usize
             )
             && params.len() >= 4
         {
-            (params.clone(), kind.strip_suffix("_TOLERANCE").unwrap_or(kind).to_lowercase())
+            (
+                params.clone(),
+                step_characteristic(kind.strip_suffix("_TOLERANCE").unwrap_or(kind).to_lowercase().as_str()),
+            )
         } else if body.contains("GEOMETRIC_TOLERANCE(")
             && let Some(params) = find_params(body, "GEOMETRIC_TOLERANCE")
             && params.len() >= 4
@@ -972,15 +981,14 @@ fn read_assembly_pmi(source: &[u8], structure: &StepStructure) -> BTreeMap<usize
                 .and_then(|word| word.strip_suffix("_TOLERANCE"))
                 .unwrap_or("geometric")
                 .to_lowercase();
+            let characteristic = step_characteristic(&characteristic);
             (params, characteristic)
         } else {
             continue;
         };
         let Some(aspect) = step_ref(&params[3]) else { continue };
         let Some(index) = owner_of(aspect, &pds_pd, &pd_assembly, &aspect_assembly) else { continue };
-        let value = step_ref(&params[2])
-            .and_then(|measure| bodies.get(&measure))
-            .and_then(|body| measure_number(body));
+        let value = step_ref(&params[2]).and_then(|measure| bodies.get(&measure)).and_then(|body| measure_number(body));
         let mut datums = Vec::new();
         if let Some(list) = find_params(body, "GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE") {
             let mut systems = Vec::new();

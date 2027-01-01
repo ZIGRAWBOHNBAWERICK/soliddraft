@@ -800,3 +800,35 @@ fn explore_assembly_step_pmi() {
         read.skipped
     );
 }
+
+#[test]
+fn explore_bracket_assembly_pmi() {
+    let bracket = include_bytes!("../../../ci/fixtures/pmi/p1-bracket-pmi.step");
+    let single = kernel().read_step_pmi(bracket).unwrap();
+    let source = composed(vec![
+        part("Bracket", "BR-1", bracket.to_vec(), None),
+        assembly("Root", "R-1", vec![at("Bracket:1", 0, [0.0; 3], 0)]),
+    ]);
+    let whole = kernel().read_step_pmi(&source).unwrap();
+    let structure = kernel().read_step_structure(&source).unwrap();
+    let mut part_reads = Vec::new();
+    for definition in &structure.definitions {
+        if let StepContent::Part { step, .. } = &definition.content {
+            if let Ok(read) = kernel().read_step_pmi(step) {
+                part_reads.push((definition.name.clone(), read.pmi.items.len(), read.sources.clone(), read.pmi.part.clone()));
+            }
+        }
+    }
+    panic!(
+        "SINGLE items={} notes={:?} sources={} skipped={} | WHOLE items={} notes={:?} sources={:?} skipped={} | PARTS {:?}",
+        single.pmi.items.len(),
+        single.pmi.part,
+        single.sources.len(),
+        single.skipped.len(),
+        whole.pmi.items.len(),
+        whole.pmi.part,
+        whole.sources,
+        whole.skipped.len(),
+        part_reads
+    );
+}

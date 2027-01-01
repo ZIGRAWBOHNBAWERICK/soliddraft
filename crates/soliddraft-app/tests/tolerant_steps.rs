@@ -547,7 +547,7 @@ fn smooth_rounds_variable_rounds_wrap_and_imprint_build_on_held_parts() {
         let mut part = make();
         styled_fillet(
             &mut part,
-            &[Vec3::new(0.0, -8.0, 6.0), Vec3::new(-10.0, 0.0, 6.0), Vec3::new(-10.0, -8.0, 3.0)],
+            &[Vec3::new(0.0, 8.0, 6.0), Vec3::new(-10.0, 0.0, 6.0), Vec3::new(-10.0, 8.0, 3.0)],
             1.0,
             FilletStyle::CurvatureContinuousSetback { setback: 1.5, fit: SetbackFit::Keep },
         );

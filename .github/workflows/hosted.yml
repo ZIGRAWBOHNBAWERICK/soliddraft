@@ -1530,19 +1530,16 @@ jobs:
         if: matrix.lane == 'proof'
         run: |
           SOLIDDRAFT_RELEASE_PROOF_DIR="$RUNNER_TEMP/application-loop/release-geometry" cargo test --release --locked -p soliddraft-app --test suite release_geometry:: -- --nocapture --test-threads=1
-          .ci-ocp8/bin/python - "$RUNNER_TEMP/application-loop/release-geometry" <<'PYTHON'
-          import importlib.metadata, pathlib, sys
-          assert importlib.metadata.version("cadquery-ocp") == "8.0.1.1.0"
-          sys.path.insert(0, str(pathlib.Path(".ci-catallax/tools/checks").resolve()))
-          from raw_step import valid
+          python3 - "$RUNNER_TEMP/application-loop/release-geometry" <<'PYTHON'
+          import pathlib, subprocess, sys
           root = pathlib.Path(sys.argv[1])
           cases = {"loop", "curved-rim", "pocket-corners", "fillet-over-fillet",
                    "bore-mouth", "blind-floor", "bored-shell", "nonconvex-shell"}
           files = {root / case / f"{stage}.step" for case in cases for stage in ("build", "edit", "reopen")}
           assert set(root.glob("*/*.step")) == files, "missing release STEP evidence"
-          for path in sorted(files):
-              assert valid(str(path)), f"raw-invalid STEP: {path}"
-              print(f"raw-valid: {path.relative_to(root)}")
+          revision = subprocess.check_output(["python3", "packaging/release.py", "catallax"], text=True).strip()
+          subprocess.run([".ci-ocp8/bin/python", "ci/check-raw-step.py", ".ci-catallax", revision,
+                          *sorted(files)], check=True)
           PYTHON
       - name: Capture the live document without saved inputs
         if: matrix.lane == 'proof'

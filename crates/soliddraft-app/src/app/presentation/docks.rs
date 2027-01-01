@@ -387,7 +387,7 @@ impl Panels<'_> {
                 let section_mesh = section_allowed.then(|| st.section.mesh(&st.doc)).flatten();
                 st.viewport.section_plane =
                     if section_allowed && section_mesh.is_none() { st.section.gpu_plane(&st.doc) } else { None };
-                st.viewport.section_unpickable = section_mesh.is_some() && st.section.display_only(&st.doc);
+                st.viewport.section_unpickable = section_mesh.is_some();
                 let ghost = st.ghost();
                 let forming = st.refresh_form();
                 let preview = forming.clone().or(section_mesh).or_else(|| st.preview_body());

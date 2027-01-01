@@ -830,10 +830,6 @@ fn cylinder_axis(surface: &Surface) -> Result<Option<FaceAxis>, catallax_numbers
     }))
 }
 
-pub(super) fn surface_kind(surface: &Surface, within: f64) -> SurfaceKind {
-    plane_and_kind(surface, Sense::Same, within).map(|(_, _, kind)| kind).unwrap_or(SurfaceKind::Other)
-}
-
 /// Read the producer's bound, never infer accuracy from the display mesh or area.
 fn face_accuracy(surface: &Surface) -> FaceAccuracy {
     use catallax_shapes::SplineSupport;

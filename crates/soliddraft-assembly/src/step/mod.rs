@@ -447,7 +447,7 @@ fn step_real(value: f64) -> String {
     while text.ends_with('0') {
         text.pop();
     }
-    if text.ends_with('.') {
+    if text.contains('.') {
         text
     } else {
         format!("{text}.")
@@ -614,7 +614,7 @@ fn measure_number(body: &str) -> Option<f64> {
     let (at, len) = best?;
     let rest = &body[at + len..];
     let end = rest.find(')')?;
-    rest[..end].trim().parse().ok()
+    rest[..end].trim().trim_end_matches('.').parse().ok()
 }
 
 fn representation_measure(bodies: &BTreeMap<u64, String>, rep: u64) -> Option<f64> {

@@ -660,7 +660,7 @@ fn product_definition_of(text: &str, name: &str) -> String {
         .lines()
         .find_map(|line| {
             let (id, record) = line.split_once('=')?;
-            (record.starts_with("PRODUCT_DEFINITION_FORMATION") && record.contains(&product)).then_some(id)
+            (record.starts_with("PRODUCT_DEFINITION_FORMATION") && record.contains(product)).then_some(id)
         })
         .expect("the product definition formation");
     text.lines()

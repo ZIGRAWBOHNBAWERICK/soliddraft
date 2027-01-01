@@ -644,7 +644,7 @@ fn a_step_assembly_imports_mirrored_and_scaled_copies() {
         .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     files.sort();
-    assert_eq!(files, ["Pin (mirrored).dwprt", "Pin (scale 2).dwprt", "Pin.dwprt"], "{opened}");
+    assert_eq!(files, ["Part1 (mirrored).dwprt", "Part1 (scale 2).dwprt", "Part1.dwprt"], "{opened}");
 
     // Each copy is its own part: the mirror is the mirror of the pin, the scaled copy has
     // its true size, and each keeps the pin's colour.
@@ -658,9 +658,9 @@ fn a_step_assembly_imports_mirrored_and_scaled_copies() {
         ((mass.volume, [mass.centroid.x, mass.centroid.y, mass.centroid.z]), colour)
     };
     for (name, wanted_volume, wanted_middle) in [
-        ("Pin", volume, [10.0, 0.0, 20.0]),
-        ("Pin (mirrored)", volume, [-10.0, 0.0, 20.0]),
-        ("Pin (scale 2)", 8.0 * volume, [20.0, 0.0, 40.0]),
+        ("Part1", volume, [10.0, 0.0, 20.0]),
+        ("Part1 (mirrored)", volume, [-10.0, 0.0, 20.0]),
+        ("Part1 (scale 2)", 8.0 * volume, [20.0, 0.0, 40.0]),
     ] {
         let ((got_volume, middle), colour) = read_part(name);
         assert!((got_volume - wanted_volume).abs() < 1e-2, "{name}: {got_volume} not {wanted_volume}");
@@ -687,9 +687,9 @@ fn a_step_assembly_imports_mirrored_and_scaled_copies() {
     doc.finish_loading();
     let half = std::f64::consts::FRAC_1_SQRT_2;
     let expected: Vec<(String, String, [f64; 3], [f64; 4])> = vec![
-        ("mirrored".into(), "Pin (mirrored).dwprt".into(), [100.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]),
-        ("placed".into(), "Pin.dwprt".into(), [100.0, 0.0, 0.0], [half, 0.0, half, 0.0]),
-        ("scaled".into(), "Pin (scale 2).dwprt".into(), [100.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
+        ("mirrored".into(), "Part1 (mirrored).dwprt".into(), [100.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]),
+        ("placed".into(), "Part1.dwprt".into(), [100.0, 0.0, 0.0], [half, 0.0, half, 0.0]),
+        ("scaled".into(), "Part1 (scale 2).dwprt".into(), [100.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
     ];
     let got = places(&doc);
     assert_eq!(got.len(), expected.len(), "{got:?}");
@@ -713,7 +713,7 @@ fn a_step_assembly_imports_mirrored_and_scaled_copies() {
     let mut names: Vec<String> =
         components.iter().map(|c| structure.definitions[c.definition].name.clone()).collect();
     names.sort();
-    assert_eq!(names, ["Pin", "Pin (mirrored)", "Pin (scale 2)"], "{names:?}");
+    assert_eq!(names, ["Part1", "Part1 (mirrored)", "Part1 (scale 2)"], "{names:?}");
     let mut placed: Vec<String> = components.iter().map(|c| c.name.clone()).collect();
     placed.sort();
     assert_eq!(placed, ["mirrored", "placed", "scaled"], "{placed:?}");
@@ -755,10 +755,15 @@ fn explore_assembly_step_pmi() {
     for (i, definition) in definitions.iter().enumerate() {
         let n = 9000 + i * 10;
         notes.push_str(&format!(
-            "#{n}=PROPERTY_DEFINITION('note 1','user defined attribute',{definition});\n#{} =REPRESENTATION('',(#{}),{context});\n#{} =DESCRIPTIVE_REPRESENTATION_ITEM('note 1','Note {i}');\n",
+            "#{n}=PROPERTY_DEFINITION('note 1','user defined attribute',{definition});\n#{} =REPRESENTATION('',(#{}),{context});\n#{} =DESCRIPTIVE_REPRESENTATION_ITEM('note 1','Note {i}');\n#{} =GENERAL_PROPERTY('note 1','note 1','user defined attribute');\n#{} =GENERAL_PROPERTY_ASSOCIATION('','',#{},#{n});\n#{} =PROPERTY_DEFINITION_REPRESENTATION(#{n},#{});\n",
             n + 1,
             n + 2,
-            n + 2
+            n + 2,
+            n + 3,
+            n + 4,
+            n + 3,
+            n + 5,
+            n + 1
         ));
         notes = notes.replace(" =", "=");
     }

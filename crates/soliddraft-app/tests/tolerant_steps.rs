@@ -310,6 +310,7 @@ fn a_spline_and_a_form_box_draw_solid_outlines_in_each_view_fast() {
     for (label, part) in [("public spline", Part::opened("public-spline-b", PUBLIC_B)), ("form box", form)] {
         let expected = if label == "public spline" { [5usize, 207, 5, 12] } else { [12, 12, 12, 15] };
         let started = std::time::Instant::now();
+        let mut counts = Vec::new();
         for (view, expected) in [
             drawing::StandardView::Front,
             drawing::StandardView::Top,
@@ -321,9 +322,13 @@ fn a_spline_and_a_form_box_draw_solid_outlines_in_each_view_fast() {
         {
             let seen = part.doc.kernel().view_curves(part.body(), &drawing::ViewSpec::standard(view)).unwrap();
             let visible = seen.curves.iter().filter(|curve| curve.visible).count();
+            counts.push((view, visible, seen.curves.len()));
+            eprintln!("DBG VIEW {label} {view:?}: visible={visible} total={}", seen.curves.len());
             assert_eq!(
-                visible, expected,
-                "{label} {view:?}: {visible} visible curves, not {expected}: {:?}",
+                visible,
+                expected,
+                "{label} {view:?}: {visible} visible curves of {}, not {expected}: {:?}",
+                seen.curves.len(),
                 seen.curves
             );
             assert!(!seen.unproved, "{label} {view:?}: a drawing view is not a screen preview");
@@ -365,7 +370,7 @@ fn what_cannot_be_done_on_a_tolerant_part_says_so() {
     let depth = part.doc.undo_depth();
     for (tool, input, says) in [
         ("shell", json!({ "open_faces": [top], "thickness": 7 }), "too thick"),
-        ("fill", json!({ "face": top }), "known only within a tolerance"),
+        ("imprint", json!({ "path": { "start": [-5, -8, 6], "end": [-5, 8, 6] } }), "known only within a tolerance"),
         ("hole", json!({ "face": top, "points": [[40, 0, 6]], "diameter": 2 }), "does not meet the part"),
         ("fillet", json!({ "edges": [edge], "radius": 30 }), "radius"),
     ] {
@@ -957,6 +962,16 @@ fn an_opened_part_is_thickened_flat_and_extruded_up_to_next() {
     assert_eq!(reopened.names(), part.names());
 }
 
+/// A flat face of an opened part with four straight edges fills again and keeps the body.
+#[test]
+fn an_opened_part_fills_a_flat_face_again() {
+    let mut part = Part::opened("fill", BLOCK);
+    let side = part.face(Vec3::X);
+    part.ok("fill", json!({ "face": side }));
+    part.is("filled", WHOLE);
+    assert_eq!(part.reopened().names(), part.names());
+}
+
 /// One modelling command offered on a part: its setup, then the command itself.
 struct Offered {
     name: &'static str,
@@ -1390,11 +1405,13 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
             .map(String::as_str)
             .unwrap_or_else(|| panic!("{label}: {name}"))
     }
-    for name in ["loft from a face", "wrap", "fill face", "imprint body", "imprint path"] {
+    for name in ["loft from a face", "wrap", "imprint body", "imprint path"] {
         let said = refusal(&refusals, "opened", name);
         assert!(said.contains("known only within a tolerance"), "opened, {name}: wrong cause: {said}");
         assert!(!said.contains("add it before"), "opened, {name}: impossible next step: {said}");
     }
+    let said = refusal(&refusals, "opened", "fill face");
+    assert!(said.contains("four straight or arc edges"), "opened, fill face: wrong cause: {said}");
     for name in ["loft from a face", "wrap", "fill face", "imprint body", "imprint path"] {
         let said = refusal(&refusals, "fitted round", name);
         assert!(said.contains("known only within a tolerance"), "fitted round, {name}: wrong cause: {said}");

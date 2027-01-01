@@ -69,7 +69,6 @@ impl Approximate {
             topology: OnceLock::new(),
             reading: OnceLock::new(),
             mass: OnceLock::new(),
-            input: OnceLock::new(),
             file_mm,
             readings: OnceLock::new(),
             fit: OnceLock::new(),

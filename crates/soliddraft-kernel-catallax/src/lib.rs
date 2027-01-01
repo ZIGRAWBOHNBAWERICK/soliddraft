@@ -224,8 +224,6 @@ struct Solid {
     topology: OnceLock<KernelResult<Arc<Topology>>>,
     measured: OnceLock<KernelResult<Topology>>,
     mass: OnceLock<KernelResult<MassProperties>>,
-    /// The body as it would stand within a tolerance, for a step with no exact construction.
-    standing: OnceLock<Arc<approximate::Input>>,
 }
 
 /// A certified mesh as an early display.
@@ -360,15 +358,6 @@ fn screen_deviation(display: &catallax_mesh::DisplayMesh) -> Option<Rational> {
 }
 
 impl Solid {
-    /// The body as it would stand within a tolerance, made the first time a step asks.
-    fn standing(&self) -> KernelResult<Arc<approximate::Input>> {
-        if let Some(input) = self.standing.get() {
-            return Ok(input.clone());
-        }
-        let input = Arc::new(approximate::Input::of_exact(self)?);
-        Ok(self.standing.get_or_init(|| input).clone())
-    }
-
     /// The early display meshes another kernel handed over for this build.
     fn handed_previews(&self) -> MutexGuard<'_, handover::Previews> {
         self.handed_previews.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -945,7 +934,6 @@ impl CatallaxKernel {
             topology,
             measured: OnceLock::new(),
             mass: OnceLock::new(),
-            standing: OnceLock::new(),
         });
         // A build kept for a hand-over takes what adopting it unread needs, while the
         // body that made it is at hand: later features may release it.
@@ -1189,16 +1177,13 @@ impl CatallaxKernel {
     /// The names of picked faces for a step that builds this way.
     fn face_edit_refs(&self, body: BodyId, faces: &[FaceId]) -> KernelResult<Vec<catallax_recipe::FaceRef>> {
         let (approximate, step) = (self.approximate(body)?, self.state()?.step(body)?);
-        let input = match approximate {
-            Some(approximate) => approximate.input()?,
-            None => {
-                let solid = self.solid(body)?;
-                return faces.iter().map(|&face| solid.face_ref(face, body)).collect();
-            }
+        let Some(approximate) = approximate else {
+            let solid = self.solid(body)?;
+            return faces.iter().map(|&face| solid.face_ref(face, body)).collect();
         };
         let mut named = Vec::new();
         for &face in faces {
-            let names = input.face(&step, face);
+            let names = approximate.face_refs(&step, face)?;
             if names.is_empty() {
                 return Err(KernelError::UnknownFace { body, face });
             }
@@ -4015,27 +4000,6 @@ impl Kernel for CatallaxKernel {
                         catallax_numbers::Refusal::new("app.view-solid", "the body has no drawing solid"),
                     ));
                 }
-                if self.approximate(body)?.is_some() {
-                    let tolerance = 2e-4 * self.topology(body)?.bbox.diagonal().max(1.0);
-                    let view = drawing::ViewSpec { tolerance, ..spec.view };
-                    let mut section =
-                        drawing::section::by_mesh_slice(self, body, &drawing::SectionSpec { view, ..*spec })?;
-                    section.curves.unproved = false;
-                    section.curves.catallax = true;
-                    let code = drawing_queries::APPROXIMATE_BODY.to_owned();
-                    if !section.curves.approximate.contains(&code) {
-                        section.curves.approximate.push(code);
-                    }
-                    for curve in &mut section.curves.curves {
-                        curve.approximate = true;
-                    }
-                    for region in &mut section.regions {
-                        for curve in region.outer.iter_mut().chain(region.holes.iter_mut().flatten()) {
-                            curve.approximate = true;
-                        }
-                    }
-                    return Ok(section);
-                }
                 // A drawing view has no work limit of its own: the cut, its body's
                 // topology and its line work share one unlimited allowance, or the
                 // caller's when a request is already running.
@@ -4263,8 +4227,8 @@ mod tests {
             // The edges round the top of the file's own block and round that of the step after it.
             let faces: Vec<_> = edge.faces.iter().filter_map(|face| topology.face(*face)).collect();
             let Some(top) = faces.iter().find(|face| up(face) && face.centroid.z > 1.0) else { continue };
-            let bevelled = |way: Way| {
-                let refs = k.edge_edit_refs(body, &[edge.id], way)?;
+            let bevelled = || {
+                let refs = k.edge_edit_refs(body, &[edge.id])?;
                 let state = k.state()?;
                 let native = catallax_recipe::Operation::Chamfer {
                     body: state.step(body)?,
@@ -4272,17 +4236,15 @@ mod tests {
                     distance: native::number(0.25, "first")?,
                     other_distance: Some(native::number(0.75, "second")?),
                 };
-                let tag = OpTag::new(format!("{way:?} {}", edge.id));
-                let made = k.native(state, &tag, OpKind::Chamfer, body, &[body], native, None, &[edge.id], way)?;
+                let tag = OpTag::new(format!("chamfer {}", edge.id));
+                let made = k.native(state, &tag, OpKind::Chamfer, body, &[body], native, None, &[edge.id])?;
                 let level = |face: &&FaceInfo| up(face) && (face.centroid.z - top.centroid.z).abs() < 1e-6;
                 Ok::<_, KernelError>(
                     k.topology(made.body)?.faces.iter().filter(level).map(|face| face.area).sum::<f64>(),
                 )
             };
             // Not every edge has an exact construction.
-            let Ok(exact) = bevelled(Way::Recipe) else { continue };
-            let within = bevelled(Way::Within).unwrap();
-            assert!((exact - within).abs() < 1e-3, "{edge:?}: {exact} and {within}");
+            let Ok(exact) = bevelled() else { continue };
             let first = k.chamfer_first_face(body, edge.id).unwrap() == top.id;
             let wanted = top.area - edge.length * if first { 0.25 } else { 0.75 };
             assert!((exact - wanted).abs() < 1e-6, "{edge:?}: {exact} is not {wanted}");

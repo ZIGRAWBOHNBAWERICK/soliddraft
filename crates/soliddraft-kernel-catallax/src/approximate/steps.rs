@@ -135,70 +135,6 @@ impl Outline {
     }
 }
 
-/// A body as the next step reads it: an opened file, and whose each of its faces is.
-pub(crate) struct Input {
-    pub file: Arc<OpenedStep>,
-    /// The one solid of the file that is meant, where it holds others.
-    pub only: Option<String>,
-    /// The body's faces by their names in the file.
-    faces: BTreeMap<String, FaceId>,
-}
-
-impl Input {
-    /// An exact body that came from a file, as it would stand within a tolerance: for a step
-    /// that has no exact construction on it.
-    pub fn of_exact(solid: &crate::Solid) -> KernelResult<Self> {
-        let built = solid.app.checkpoint.built();
-        let written = on_request_allowance(RequestPolicy::Edit, "write_body", |dec| {
-            EditSolid::of_model(&built.model, built.result, dec)?.publish(dec)
-        })
-        .map_err(|refusal| crate::query_error("write_body", refusal))?;
-        // Faces that were made alike are listed in one order in the model and in the file.
-        let mut alike: BTreeMap<&[Named], Vec<FaceId>> = BTreeMap::new();
-        for face in built.model.faces_of_body(built.result) {
-            alike.entry(built.model.face_origins(face)).or_default().push(solid.ids.faces[&face]);
-        }
-        let mut there: Vec<_> = written.origins.iter().collect();
-        there.sort_by_key(|(name, _)| listed(name));
-        let mut met: BTreeMap<&[Named], usize> = BTreeMap::new();
-        let mut faces = BTreeMap::new();
-        for (name, origins) in there {
-            let Some(own) = alike.get(origins.as_slice()) else { continue };
-            let place = met.entry(origins.as_slice()).or_default();
-            faces.insert(name.clone(), *own.get(*place).unwrap_or(&own[0]));
-            *place += 1;
-        }
-        Ok(Input { file: written.opened, only: None, faces })
-    }
-
-    /// The names of a picked face for a step that goes on from the body as it stands, which the
-    /// recipe has as `step`. The file can hold one face in several pieces.
-    pub fn face(&self, step: &StepId, face: FaceId) -> Vec<catallax_recipe::FaceRef> {
-        let own = self.faces.iter().filter(|(_, own)| **own == face);
-        own.map(|(key, _)| {
-            let named = Named { step: step.clone(), role: Role::Imported { key: key.clone() } };
-            catallax_recipe::FaceRef { face: Some(crate::native::pattern(&named)), touching: vec![], near: None }
-        })
-        .collect()
-    }
-
-    /// The name of a picked edge for a step that goes on from the body as it stands, which the
-    /// recipe has as `step`: the two `faces` it joins, in the order two setbacks go by, and a
-    /// place on it.
-    pub fn edge(&self, step: &StepId, edge: &EdgeInfo, faces: &[FaceId]) -> KernelResult<catallax_recipe::EdgeRef> {
-        let name = |face: &FaceId| {
-            let key = self.faces.iter().find_map(|(key, own)| (own == face).then_some(key))?;
-            let named = Named { step: step.clone(), role: Role::Imported { key: key.clone() } };
-            Some(crate::native::pattern(&named))
-        };
-        let [Some(a), Some(b)] = [faces.first().and_then(name), faces.get(1).and_then(name)] else {
-            return Err(KernelError::InvalidInput("Pick an edge between two faces".into()));
-        };
-        let Vec3 { x, y, z } = edge.midpoint;
-        Ok(catallax_recipe::EdgeRef { between: [a, b], touching: vec![], near: crate::native::exact_point([x, y, z]) })
-    }
-}
-
 /// A body a step went on from as it stood, with the step that stands for it in the recipe.
 pub(crate) struct Before {
     pub step: String,
@@ -216,31 +152,16 @@ pub(crate) struct Before {
 
 impl Before {
     pub fn of(step: String, body: &Approximate) -> KernelResult<Self> {
-        let input = body.input()?;
+        let (file, only, faces) = body.standing_file()?;
         Ok(Before {
             step,
-            file: input.file.clone(),
-            only: input.only.clone(),
-            faces: input.faces.clone(),
+            file,
+            only,
+            faces,
             face_origins: body.face_origins.clone(),
             topology: body.topology()?,
             accuracy: body.accuracy(),
             file_mm: body.file_mm,
-        })
-    }
-
-    /// An exact body that came from a file, as it would stand within a tolerance.
-    pub fn of_exact(step: String, solid: &crate::Solid, topology: Arc<Topology>) -> KernelResult<Self> {
-        let input = solid.standing()?;
-        Ok(Before {
-            step,
-            file: input.file.clone(),
-            only: None,
-            faces: input.faces.clone(),
-            face_origins: solid.ids.face_origins.clone(),
-            topology,
-            accuracy: BodyAccuracy::Tolerant,
-            file_mm: None,
         })
     }
 }
@@ -253,23 +174,16 @@ fn listed(key: &str) -> (u64, usize) {
 }
 
 impl Approximate {
-    /// The body as a step goes on from it, made the first time one asks.
-    pub(crate) fn input(&self) -> KernelResult<Arc<Input>> {
-        if let Some(input) = self.input.get() {
-            return Ok(input.clone());
-        }
-        let input = Arc::new(self.as_input()?);
-        Ok(self.input.get_or_init(|| input).clone())
-    }
-
-    fn as_input(&self) -> KernelResult<Input> {
+    /// The body as a step goes on from it: its opened file, the solid meant where it holds
+    /// others, and its faces by their names in that file.
+    pub(crate) fn standing_file(&self) -> KernelResult<(Arc<OpenedStep>, Option<String>, BTreeMap<String, FaceId>)> {
         if self.kind() == BodyKind::Sheet {
             return Err(feature_after());
         }
         if let Geometry::Opened(opened) = &self.geometry {
             let others = opened.bodies.len() < opened.file.bodies().len();
             let only = others.then(|| opened.file.source().bodies()[opened.bodies[0]].name().to_owned());
-            return Ok(Input { file: opened.file.clone(), only, faces: self.faces.clone() });
+            return Ok((opened.file.clone(), only, self.faces.clone()));
         }
         let written = on_request_allowance(RequestPolicy::Edit, "write_body", |dec| {
             let step = StepId::new("part").expect("a step name");
@@ -278,8 +192,6 @@ impl Approximate {
             EditSolid::of_numerical(body, &origins, dec)?.publish(dec)
         })
         .map_err(|refusal| crate::query_error("write_body", refusal))?;
-        // The faces of the file by the face each is. A model gives the pieces of one face of
-        // its own file one name, and both list them in one order.
         let mut pieces: BTreeMap<String, Vec<&String>> = BTreeMap::new();
         for (face, origins) in &written.origins {
             let key = origins.iter().find_map(|origin| match &origin.role {
@@ -302,7 +214,20 @@ impl Approximate {
                 }
             }
         }
-        Ok(Input { file: written.opened, only: None, faces })
+        Ok((written.opened, None, faces))
+    }
+
+    /// The names of a picked face for a step that goes on from the body as it stands.
+    pub(crate) fn face_refs(&self, step: &StepId, face: FaceId) -> KernelResult<Vec<catallax_recipe::FaceRef>> {
+        let (_, _, faces) = self.standing_file()?;
+        Ok(faces
+            .iter()
+            .filter(|(_, own)| **own == face)
+            .map(|(key, _)| {
+                let named = Named { step: step.clone(), role: Role::Imported { key: key.clone() } };
+                catallax_recipe::FaceRef { face: Some(crate::native::pattern(&named)), touching: vec![], near: None }
+            })
+            .collect())
     }
 
     /// The name of a picked edge for a step that goes on from the body as it stands.
@@ -314,7 +239,18 @@ impl Approximate {
     ) -> KernelResult<catallax_recipe::EdgeRef> {
         let topology = self.topology()?;
         let info = topology.edge(edge).ok_or(KernelError::UnknownEdge { body, edge })?;
-        self.input()?.edge(step, info, &self.sides(info))
+        let (_, _, faces) = self.standing_file()?;
+        let name = |face: &FaceId| {
+            let key = faces.iter().find_map(|(key, own)| (own == face).then_some(key))?;
+            let named = Named { step: step.clone(), role: Role::Imported { key: key.clone() } };
+            Some(crate::native::pattern(&named))
+        };
+        let sides = self.sides(info);
+        let [Some(a), Some(b)] = [sides.first().and_then(name), sides.get(1).and_then(name)] else {
+            return Err(KernelError::InvalidInput("Pick an edge between two faces".into()));
+        };
+        let Vec3 { x, y, z } = info.midpoint;
+        Ok(catallax_recipe::EdgeRef { between: [a, b], touching: vec![], near: crate::native::exact_point([x, y, z]) })
     }
 
     /// The faces an edge joins, in the order two setbacks go by: by what the faces are, not by
@@ -707,7 +643,6 @@ impl Approximate {
             topology: OnceLock::new(),
             reading: OnceLock::new(),
             mass: OnceLock::new(),
-            input: OnceLock::new(),
             file_mm,
             readings: OnceLock::new(),
             fit: OnceLock::new(),
@@ -787,7 +722,6 @@ impl Approximate {
             topology: OnceLock::new(),
             reading: OnceLock::new(),
             mass: OnceLock::new(),
-            input: OnceLock::new(),
             file_mm: None,
             readings: OnceLock::new(),
             fit: OnceLock::new(),

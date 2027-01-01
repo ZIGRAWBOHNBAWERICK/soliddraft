@@ -133,8 +133,6 @@ pub(crate) struct Approximate {
     reading: OnceLock<Arc<reading::Reading>>,
     // What the body itself is the cause of is kept too: the next would be refused the same.
     mass: OnceLock<KernelResult<Arc<Weighed>>>,
-    /// The body as the next step reads it.
-    input: OnceLock<Arc<Input>>,
     /// How far off the file the body came from says its points may be, in millimetres.
     file_mm: Option<f64>,
     readings: OnceLock<Vec<gaps::Reading>>,
@@ -226,7 +224,6 @@ impl Approximate {
             topology: OnceLock::new(),
             reading: OnceLock::new(),
             mass: OnceLock::new(),
-            input: OnceLock::new(),
             file_mm: None,
             readings: OnceLock::new(),
             fit: OnceLock::new(),
@@ -420,7 +417,6 @@ impl Approximate {
             topology: OnceLock::new(),
             reading: OnceLock::new(),
             mass: OnceLock::new(),
-            input: OnceLock::new(),
             file_mm: None,
             readings: OnceLock::new(),
             fit: OnceLock::new(),

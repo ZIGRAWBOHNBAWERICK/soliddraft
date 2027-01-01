@@ -120,7 +120,7 @@ pub(crate) struct Approximate {
     /// The rounding of the body's written file, where it has one.
     rounding_mm: Option<Rational>,
     /// The engine origins of each face, for naming an edge in a replayed recipe.
-    recipe_origins: BTreeMap<FaceId, Vec<catallax_recipe::Origin>>,
+    pub(crate) recipe_origins: BTreeMap<FaceId, Vec<catallax_recipe::Origin>>,
     pub faces: BTreeMap<String, FaceId>,
     pub edges: BTreeMap<String, EdgeId>,
     pub vertices: BTreeMap<String, VertexId>,

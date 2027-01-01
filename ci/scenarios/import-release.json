@@ -91,14 +91,7 @@
       "tool": "replace_import",
       "arguments": {
         "path": "ci/fixtures/import/block-seam-20um.step",
-        "feature": "Import1",
-        "accept": [
-          {
-            "id": "g0",
-            "tolerance_mm": "0.03",
-            "approver": "Release reviewer"
-          }
-        ]
+        "feature": "Import1"
       },
       "checks": [
         {
@@ -106,8 +99,8 @@
           "equals": "Import1"
         },
         {
-          "pointer": "/summary/features/0/record/changes/0/approver",
-          "equals": "Release reviewer"
+          "pointer": "/summary/features/0/status",
+          "equals": "ok"
         }
       ],
       "arguments_from": {

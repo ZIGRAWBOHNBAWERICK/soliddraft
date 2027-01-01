@@ -67,6 +67,7 @@ jobs:
       - id: runner
         env:
           USE_BOAT: ${{ vars.USE_BOAT == 'true' || inputs.benchmark_boat }}
+          USE_LOCAL_RUNNERS: ${{ vars.USE_LOCAL_RUNNERS }}
           RUNNER_BLADE_OK_AT: ${{ vars.RUNNER_BLADE_OK_AT }}
           RUNNER_BOAT_OK_AT: ${{ vars.RUNNER_BOAT_OK_AT }}
           RUNNER_BOHN03_OK_AT: ${{ vars.RUNNER_BOHN03_OK_AT }}

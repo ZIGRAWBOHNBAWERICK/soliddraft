@@ -13,7 +13,8 @@ def fresh(value, now):
     return 0 <= now - stamp < 15 * 60
 
 
-def runners(event, actor, starter, repository, boat_enabled, boat_at, bohn_at, now, blade_at=None):
+def runners(event, actor, starter, repository, boat_enabled, boat_at, bohn_at, now, blade_at=None,
+            local_enabled=None):
     owner = 'BohnBawerick'
     pr = event.get('pull_request')
     trusted = (repository == 'ZIGRAWBOHNBAWERICK/soliddraft'
@@ -21,8 +22,10 @@ def runners(event, actor, starter, repository, boat_enabled, boat_at, bohn_at, n
                and (pr is None or (pr.get('user', {}).get('login') == owner
                     and (pr.get('head', {}).get('repo') or {}).get('full_name') == repository)))
     boat = trusted and boat_enabled == 'true' and fresh(boat_at, now)
-    bohn = trusted and fresh(bohn_at, now)
-    blade = trusted and fresh(blade_at, now)
+    # The owner's own machines, Blade and bohn-03, take a job only while the switch is on.
+    local = trusted and local_enabled == 'true'
+    bohn = local and fresh(bohn_at, now)
+    blade = local and fresh(blade_at, now)
     blade_runner = ['self-hosted', 'blade-sd'] if blade else ['ubuntu-latest']
     # Blade uses Ubuntu job containers. NixOS remains limited to plain Cargo jobs.
     return {'blade': blade_runner,
@@ -37,7 +40,7 @@ def main():
     result = runners(event, os.environ['GITHUB_ACTOR'], os.environ['GITHUB_TRIGGERING_ACTOR'],
                      os.environ['GITHUB_REPOSITORY'], os.environ.get('USE_BOAT'),
                      os.environ.get('RUNNER_BOAT_OK_AT'), os.environ.get('RUNNER_BOHN03_OK_AT'),
-                     int(time.time()), os.environ.get('RUNNER_BLADE_OK_AT'))
+                     int(time.time()), os.environ.get('RUNNER_BLADE_OK_AT'), os.environ.get('USE_LOCAL_RUNNERS'))
     with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
         for key, value in result.items():
             output.write(f'{key}={json.dumps(value) if isinstance(value, list) else value}\n')

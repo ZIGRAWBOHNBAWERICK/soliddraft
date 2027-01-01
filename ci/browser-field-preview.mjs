@@ -16,9 +16,9 @@
 //   reports a field preview and no mark. Its export is not run here: a certified gyroid mesh takes
 //   minutes in the browser's debug build.
 // - PIECES (ci/fixtures/field-preview/gyroid-refused-export.dwprt), a network gyroid at level
-//   1/2 in a box it leaves a separate corner piece in, at 2 mm. The screen shows its field
-//   preview, but Catallax cannot settle the boundary within the minimum detail, so the STL
-//   export is refused by name, offers no Save, and writes nothing.
+//   1/2 in a box it leaves a separate corner piece in, at 0.2 mm. The screen shows its field
+//   preview, but the print would be in pieces, so the STL export is refused by name, offers no
+//   Save, and writes nothing.
 // - GRADED (ci/fixtures/field-preview/gyroid-graded-refused.dwprt), a gyroid level graded
 //   past the range Catallax certifies. The tree marks the gyroid Refused with its reason, the
 //   viewport stops reporting a field preview, and the STL command opens no export.
@@ -372,7 +372,7 @@ async function main() {
   const refused = await withoutDownload('pieces', async () => {
     const outcome = await exportStl(v, 'pieces');
     check(outcome.state === 'refused' && outcome.route === 'distance field', `pieces: the STL export shows ${JSON.stringify(outcome)}, not a refusal`);
-    check(/could not be reached/.test(outcome.message), `pieces: the refusal reads "${outcome.message}"`);
+    check(/disconnected pieces/.test(outcome.message), `pieces: the refusal reads "${outcome.message}"`);
     const controls = await shown(v, 'shown_controls');
     check(!controls['Save export'], 'pieces: a refused export offers Save export');
     await v.shot('pieces-refused-export');

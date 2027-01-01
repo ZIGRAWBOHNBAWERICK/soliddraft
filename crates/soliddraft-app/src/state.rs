@@ -1864,6 +1864,13 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// For window tests: measurements wait until the returned sender is used or dropped.
+    #[doc(hidden)]
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn hold_measurements(&mut self) -> Result<std::sync::mpsc::Sender<()>, String> {
+        self.mass.hold()
+    }
+
     pub fn tree_shown(&self) -> bool {
         let doc_shown = if self.assembly.is_active() {
             self.layout.suite.assembly

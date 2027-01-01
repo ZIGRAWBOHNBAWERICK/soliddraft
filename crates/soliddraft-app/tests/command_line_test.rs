@@ -215,7 +215,7 @@ fn typed_commands_run_and_the_session_talks_to_the_assistant() {
     type_line(&mut harness, "zoom_fit", Key::Enter);
     let messages = &harness.state().state.chat.messages;
     assert!(messages.iter().any(|m| m.role == Role::Command && m.text == "zoom_fit"));
-    assert_eq!(messages.last().map(|m| m.text.as_str()), Some("Fit"));
+    assert_eq!(messages.last().map(|m| m.text.as_str()), Some("Zoom to fit"));
     assert_eq!(messages.iter().filter(|m| m.role == Role::User).count(), sent, "nothing went to the assistant");
     assert_eq!(recent(&harness).as_deref(), Some("zoom_fit"));
 

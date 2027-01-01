@@ -936,26 +936,28 @@ impl CatallaxKernel {
         let by_recipe = approximates().all(|a| a.numerical());
         // Every body known only within a tolerance goes on through the engine's own
         // construction for these steps, whether opened, fitted or a model body.
-        let goes_on = matches!(
-            op,
-            OpKind::Hole
-                | OpKind::Union
-                | OpKind::Subtract
-                | OpKind::Intersect
-                | OpKind::Fillet
-                | OpKind::Chamfer
-                | OpKind::Pattern
-                | OpKind::Mirror
-                | OpKind::Shell
-                | OpKind::Offset
-                | OpKind::Draft
-                | OpKind::Split
-                | OpKind::ExtrudeTo
-                | OpKind::Thicken
-                | OpKind::Fill
-                | OpKind::Bend
-                | OpKind::Twist
-        );
+        let on_face = step["native"]["op"] == "extrude_on_face";
+        let goes_on = on_face
+            || matches!(
+                op,
+                OpKind::Hole
+                    | OpKind::Union
+                    | OpKind::Subtract
+                    | OpKind::Intersect
+                    | OpKind::Fillet
+                    | OpKind::Chamfer
+                    | OpKind::Pattern
+                    | OpKind::Mirror
+                    | OpKind::Shell
+                    | OpKind::Offset
+                    | OpKind::Draft
+                    | OpKind::Split
+                    | OpKind::ExtrudeTo
+                    | OpKind::Thicken
+                    | OpKind::Fill
+                    | OpKind::Bend
+                    | OpKind::Twist
+            );
         if !goes_on && let Some(body) = approximates().max_by_key(|a| a.opened_solid()) {
             return Err(if body.opened_solid() { body.needs_exact() } else { approximate::feature_after() });
         }

@@ -61,6 +61,15 @@ fn a_trimmed_sphere_and_cylinder_open_weigh_and_reopen() {
         let body = doc.display_body().unwrap();
         let got = doc.kernel().mass_properties(body).unwrap().volume.without_mark();
         assert!((got - volume).abs() < 1e-3, "{name}: {got} not {volume}");
+        if name == "cylinder" {
+            let feature = doc.features.iter().find(|f| matches!(f.kind, FeatureKind::ImportStep(_))).unwrap();
+            let record =
+                doc.model().import_record(soliddraft_model::FeatureId(feature.id as u32)).expect("the import record");
+            assert!(record.was_repaired(), "the repair route is recorded");
+            assert!(record.largest_repair_mm().is_some(), "the largest repair has a size");
+            let note = soliddraft_app::import::report::repair_sentence(record).expect("a repair note");
+            assert!(note.contains("largest repair was about"), "{note}");
+        }
 
         let path = std::env::temp_dir().join(format!("sd-trimmed-{name}-{}.dwprt", std::process::id()));
         soliddraft_app::file::save(&mut doc, &path).unwrap();

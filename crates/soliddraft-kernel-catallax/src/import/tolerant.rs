@@ -318,6 +318,7 @@ impl CatallaxKernel {
             derivative: None,
             face_tolerances: Vec::new(),
             tolerant: Some(self.evidence(reading_key(request.sha256, pose), opened)?),
+            iges_repair: None,
         })
     }
 

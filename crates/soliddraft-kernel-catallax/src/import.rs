@@ -624,6 +624,7 @@ impl CatallaxKernel {
             derivative: None,
             face_tolerances: Vec::new(),
             tolerant: None,
+            iges_repair: None,
         };
         let built = self.build_imported_body(OpKind::ImportMesh, tag, request, record, request.name, None);
         // The build reads and checks the mesh itself. Only a refused one is read again, to say why.

@@ -32,7 +32,7 @@ pub(crate) use imported::{imported_tolerance, listed_faces};
 pub(crate) use reading::recognise_import;
 pub(crate) use shapes::drawn_support;
 use steps::Opened;
-pub(crate) use steps::{Before, Input, Step};
+pub(crate) use steps::{Before, Step};
 
 enum Geometry {
     Sheet(Box<Sheet>),

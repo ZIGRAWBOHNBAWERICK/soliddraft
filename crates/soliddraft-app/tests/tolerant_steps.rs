@@ -391,7 +391,7 @@ fn thicken_and_up_to_next_refusals_name_the_face() {
         why.contains("Thicken cannot add a wall to a curved face or a flat face written as a spline sheet"),
         "{why}"
     );
-    assert!(why.contains("use a flat face whose surface is an exact plane, or a part known exactly"), "{why}");
+    assert!(why.contains("use another feature, or a part whose flat faces are exact planes"), "{why}");
     assert!(
         !why.contains("pick a flat face") && !why.contains("smaller thickness") && !why.contains("one planar face"),
         "{why}"
@@ -413,7 +413,7 @@ fn thicken_and_up_to_next_refusals_name_the_face() {
             why.contains("Thicken cannot add a wall to a curved face or a flat face written as a spline sheet"),
             "{why}"
         );
-        assert!(why.contains("use a flat face whose surface is an exact plane, or a part known exactly"), "{why}");
+        assert!(why.contains("use another feature, or a part whose flat faces are exact planes"), "{why}");
         assert!(!why.contains("pick a flat face") && !why.contains("smaller thickness"), "{why}");
     }
 

@@ -294,7 +294,7 @@
         {
           "format": "step",
           "sentinel": "existing export sentinel\n",
-          "refused": "STEP export refused: the part is approximate"
+          "refused": "STEP export refused: the file's distance from the part is not known"
         }
       ]
     },

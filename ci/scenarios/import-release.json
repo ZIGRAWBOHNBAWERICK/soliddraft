@@ -115,9 +115,9 @@
           "pointer": "/result/token"
         }
       },
-      "failed": [
-        "Fillet1"
-      ]
+      "failed": {
+        "Fillet1": "The radius is too large for this edge"
+      }
     },
     {
       "tool": "undo",

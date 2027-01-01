@@ -638,19 +638,19 @@
             },
             {
               "pointer": "/report/vertices",
-              "equals": 263346
+              "equals": 64434
             },
             {
               "pointer": "/report/triangles",
-              "equals": 526896
+              "equals": 129072
             },
             {
               "pointer": "/bytes",
-              "equals": 26344884
+              "equals": 6453684
             },
             {
               "pointer": "/report/sha256",
-              "equals": "dedc73ca8eb8d1288b2658f1406296badbe06d202526b9b61985c968170cfe30"
+              "equals": "1552bf3d74ab0dccdb728da4eeebac29f817adbd515655718de58023645d6da2"
             }
           ],
           "oracle": {
@@ -865,7 +865,7 @@
           "checks": [
             {
               "pointer": "/report/sha256",
-              "equals": "dedc73ca8eb8d1288b2658f1406296badbe06d202526b9b61985c968170cfe30"
+              "equals": "1552bf3d74ab0dccdb728da4eeebac29f817adbd515655718de58023645d6da2"
             }
           ]
         }

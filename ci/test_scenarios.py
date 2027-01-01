@@ -434,8 +434,12 @@ class SavedGeometry(unittest.TestCase):
                 command = run.call_args_list[-1].args[0]
                 self.assertTrue(command[0].endswith("/.ci-ocp8/bin/python"))
                 self.assertEqual(command[-2:], [scenarios.pinned_revision(), str(directory / "part.step")])
-                self.assertIn('from raw_step import valid', command[2])
-                self.assertIn('8.0.1.1.0', command[2])
+                checker = pathlib.Path(command[1])
+                self.assertEqual(checker.name, "check-raw-step.py")
+                # The engine's own translator reads the file, with the analyser judging each solid.
+                for needed in ("from raw_step import raw_shapes", "BRepCheck_Analyzer(shape).IsValid()",
+                               "8.0.1.1.0"):
+                    self.assertIn(needed, checker.read_text())
 
 
     def test_checked_step_runs_on_the_scenarios_allowance(self):

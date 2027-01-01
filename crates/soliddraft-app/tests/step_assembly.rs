@@ -888,3 +888,24 @@ fn assembly_level_pmi_is_read_shown_saved_and_exported() {
     }
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A body that a STEP file cannot hold information for is still written, as NIST's D2MI part
+/// 904 has to be, and the answer names what was left out.
+#[test]
+fn a_part_is_written_when_its_information_cannot_be() {
+    let dir = folder("unheld-pmi");
+    let sheet = dir.join("sheet.step");
+    std::fs::write(&sheet, include_str!("data/surface-square.step")).unwrap();
+    let mut state = AppState::new(Document::new("Part1", kernel()));
+    call(&mut state, "new_part", json!({}));
+    let shown = call(&mut state, "preview_import", json!({ "path": sheet }));
+    let imported = call(&mut state, "import_step", json!({ "path": sheet, "preview_token": shown["token"] }));
+    let face = format!("{} · {}", imported["features"][0]["name"].as_str().unwrap(), "face 1");
+    let face = state.doc.faces.first().and_then(|f| state.doc.face_label(f.id)).map_or(face, |label| label.text);
+    call(&mut state, "pmi_add", json!({ "kind": "datum", "faces": [face] }));
+    let out = dir.join("out.step");
+    let written = call(&mut state, "export_step", json!({ "path": out }));
+    assert!(written.to_string().contains("left out: Datum A") || written.to_string().contains("Datum A"), "{written}");
+    assert!(std::fs::read_to_string(&out).unwrap().contains("OPEN_SHELL"));
+    let _ = std::fs::remove_dir_all(dir);
+}

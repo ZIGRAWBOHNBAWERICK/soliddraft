@@ -159,29 +159,6 @@ impl Stored {
             "steps":self.steps.values().collect::<Vec<_>>(), "result":self.result})
     }
 
-    /// Whether Catallax's sweep evaluator builds this body's whole recipe at once: a
-    /// helix, a guide, a twist or a loft with rails is in it. Joins and cuts with such a
-    /// body then go into that one recipe, as Catallax's thread and spring part does.
-    fn swept(&self) -> bool {
-        self.steps.values().any(|step| match step["op"].as_str() {
-            Some("path_sweep") => {
-                !step["guide"].is_null()
-                    || step["twist"].as_f64().is_some_and(|twist| twist != 0.0)
-                    || step["path"]["segments"]
-                        .as_array()
-                        .is_some_and(|segments| segments.iter().any(|segment| segment["kind"] == "helix"))
-            }
-            Some("loft") => step["rails"].as_array().is_some_and(|rails| !rails.is_empty()),
-            _ => false,
-        })
-    }
-
-    /// Whether a solid read from a CAD file is behind this body, whatever was done to it since.
-    fn came_from_file(&self) -> bool {
-        let read = [OpKind::ImportStep.name(), OpKind::ImportIges.name()];
-        self.steps.values().any(|step| step["op"].as_str().is_some_and(|op| read.contains(&op)))
-    }
-
     /// Whether the body is as its file left it, with no feature after the import.
     fn directly_from_file(&self) -> bool {
         let read = [OpKind::ImportStep.name(), OpKind::ImportIges.name()];
@@ -769,20 +746,8 @@ impl CatallaxKernel {
         step: Value,
     ) -> KernelResult<OpResult> {
         let (mut state, evaluated) = self.evaluate(state, op, inputs, context, step)?;
-        let Evaluated {
-            app,
-            key,
-            handed,
-            names,
-            steps,
-            mut history,
-            parents,
-            approximate_parent,
-            before,
-            area_prefix,
-            seq,
-            result,
-        } = evaluated;
+        let Evaluated { app, key, handed, names, steps, mut history, parents, before, area_prefix, seq, result } =
+            evaluated;
         // Catallax names faces by recipe step; the interface uses the caller's tag.
         let mut tags: BTreeMap<String, OpTag> = names
             .into_iter()
@@ -1129,23 +1094,7 @@ impl CatallaxKernel {
         }
         let (app, names, key, handed, continued) = built?;
         let area_prefix = if continued { prefix.as_ref().map(Arc::downgrade).unwrap_or_default() } else { Weak::new() };
-        Ok((
-            state,
-            Evaluated {
-                app,
-                key,
-                handed,
-                names,
-                steps,
-                history,
-                parents,
-                approximate_parent,
-                before,
-                area_prefix,
-                seq,
-                result,
-            },
-        ))
+        Ok((state, Evaluated { app, key, handed, names, steps, history, parents, before, area_prefix, seq, result }))
     }
 
     /// Stores a Catallax-native step that reads the solid `base` and builds the chain.
@@ -1336,7 +1285,6 @@ struct Evaluated {
     steps: BTreeMap<u64, Value>,
     history: BTreeMap<u64, HistoryRecord>,
     parents: Vec<Arc<Solid>>,
-    approximate_parent: Option<Arc<approximate::Approximate>>,
     /// The bodies the step went on from as they stood.
     before: Vec<approximate::Before>,
     area_prefix: Weak<Solid>,

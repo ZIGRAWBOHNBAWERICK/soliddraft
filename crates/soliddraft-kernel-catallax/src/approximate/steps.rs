@@ -145,7 +145,6 @@ pub(crate) struct Before {
     faces: BTreeMap<String, FaceId>,
     face_origins: BTreeMap<FaceId, Vec<Origin>>,
     topology: Arc<Topology>,
-    accuracy: BodyAccuracy,
     /// How far off the file the body came from says its points may be, in millimetres.
     file_mm: Option<f64>,
 }
@@ -160,7 +159,6 @@ impl Before {
             faces,
             face_origins: body.face_origins.clone(),
             topology: body.topology()?,
-            accuracy: body.accuracy(),
             file_mm: body.file_mm,
         })
     }

@@ -157,8 +157,10 @@ pub(super) fn straight(opened: &Opened, key: &str) -> bool {
 }
 
 /// Whether the edge of a numerical body is straight.
-pub(super) fn straight_edge(body: &Admission, key: &str) -> bool {
-    body.definition().edges.iter().find(|edge| edge.key == key).is_some_and(|edge| in_line(&edge.curve))
+pub(super) fn straight_edge(body: &FittedBody, key: &str) -> bool {
+    let (model, id) = (&body.model, body.body);
+    let found = model.edges_of_body(id).into_iter().find(|edge| model.edge_key(*edge) == Some(key));
+    found.is_some_and(|edge| in_line(model.geom().curve(model.edge(edge).curve)))
 }
 
 fn in_line(curve: &catallax_shapes::Curve) -> bool {

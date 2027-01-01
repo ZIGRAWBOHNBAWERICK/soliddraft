@@ -14,7 +14,7 @@ use std::sync::{Arc, OnceLock};
 use catallax_mesh::{PreviewMesh, PreviewOmission};
 use catallax_numbers::{Decider, Rational, Refusal};
 use catallax_shapes::CurveKind as CatCurve;
-use catallax_topology::numerical::Admission;
+use catallax_topology::numerical::FittedBody;
 use catallax_topology::{BodyId as CatBodyId, EdgeId as CatEdgeId, FaceId as CatFaceId, Model};
 use soliddraft_kernel_api::*;
 
@@ -53,25 +53,38 @@ pub(crate) struct ModelBody<'a> {
 }
 
 fn numerical_model_body<'a>(
-    body: &'a Admission,
+    body: &'a FittedBody,
     faces: &BTreeMap<String, FaceId>,
     edges: &BTreeMap<String, EdgeId>,
 ) -> ModelBody<'a> {
-    let (model, id) = body.solid();
-    let definition = body.definition();
+    let (model, id) = (&body.model, body.body);
     let face_ids = model
         .faces_of_body(id)
         .into_iter()
-        .zip(definition.faces.iter())
-        .filter_map(|(face, own)| faces.get(&own.key).map(|id| (face, *id)))
+        .filter_map(|face| Some((face, *faces.get(model.face_key(face)?)?)))
         .collect();
     let edge_ids = model
         .edges_of_body(id)
         .into_iter()
-        .zip(definition.edges.iter())
-        .filter_map(|(edge, own)| edges.get(&own.key).map(|id| (edge, *id)))
+        .filter_map(|edge| Some((edge, *edges.get(model.edge_key(edge)?)?)))
         .collect();
     ModelBody { model, body: id, faces: Cow::Owned(face_ids), edges: Cow::Owned(edge_ids) }
+}
+
+/// The names of a numerical body's faces, edges and vertices, each in the order they were made.
+fn names(body: &FittedBody) -> [Vec<String>; 3] {
+    let (model, id) = (&body.model, body.body);
+    let (mut faces, mut edges) = (model.faces_of_body(id), model.edges_of_body(id));
+    let mut vertices = model.vertices_of_body(id);
+    faces.sort_unstable();
+    edges.sort_unstable();
+    vertices.sort_unstable();
+    let name = |key: Option<&str>| key.unwrap_or_default().to_owned();
+    [
+        faces.into_iter().map(|face| name(model.face_key(face))).collect(),
+        edges.into_iter().map(|edge| name(model.edge_key(edge))).collect(),
+        vertices.into_iter().map(|vertex| name(model.vertex_key(vertex))).collect(),
+    ]
 }
 
 impl ModelBody<'_> {
@@ -204,15 +217,15 @@ impl Approximate {
     }
 
     pub(crate) fn from_sheet(sheet: Sheet, next: &mut u64) -> Self {
-        let definition = sheet.body().definition();
+        let [face_names, edge_names, vertex_names] = names(sheet.body());
         let mut id = || {
             *next += 1;
             *next
         };
         Self {
-            faces: entity_ids(definition.faces.iter().map(|f| &f.key), None, || FaceId::from_raw(id())),
-            edges: entity_ids(definition.edges.iter().map(|e| &e.key), None, || EdgeId::from_raw(id())),
-            vertices: entity_ids(definition.vertices.iter().map(|v| &v.key), None, || VertexId::from_raw(id())),
+            faces: entity_ids(face_names.iter(), None, || FaceId::from_raw(id())),
+            edges: entity_ids(edge_names.iter(), None, || EdgeId::from_raw(id())),
+            vertices: entity_ids(vertex_names.iter(), None, || VertexId::from_raw(id())),
             geometry: Geometry::Sheet(Box::new(sheet)),
             recipe_built: false,
             rounding_mm: None,
@@ -231,7 +244,7 @@ impl Approximate {
         if let Geometry::Sheet(sheet) = &self.geometry { Some(sheet) } else { None }
     }
 
-    pub(crate) fn body(&self) -> KernelResult<&Admission> {
+    pub(crate) fn body(&self) -> KernelResult<&FittedBody> {
         match &self.geometry {
             Geometry::Sheet(sheet) => Ok(sheet.body()),
             Geometry::Direct(solid) => match solid.admission() {
@@ -384,10 +397,10 @@ impl Approximate {
             *next += 1;
             *next
         };
-        let definition = body.definition();
-        let faces = entity_ids(definition.faces.iter().map(|f| &f.key), Some(previous), || FaceId::from_raw(id()));
-        let edges = entity_ids(definition.edges.iter().map(|e| &e.key), None, || EdgeId::from_raw(id()));
-        let vertices = entity_ids(definition.vertices.iter().map(|v| &v.key), None, || VertexId::from_raw(id()));
+        let [face_names, edge_names, vertex_names] = names(body);
+        let faces = entity_ids(face_names.iter(), Some(previous), || FaceId::from_raw(id()));
+        let edges = entity_ids(edge_names.iter(), None, || EdgeId::from_raw(id()));
+        let vertices = entity_ids(vertex_names.iter(), None, || VertexId::from_raw(id()));
         let face_origins =
             faces.values().map(|face| (*face, previous_origins.get(face).cloned().unwrap_or_default())).collect();
         let mut face_changes = changes(&faces, std::iter::empty(), Some(previous));
@@ -455,11 +468,14 @@ impl Approximate {
         if matches!(self.geometry, Geometry::Sheet(_)) {
             return Ok(None);
         }
-        let Ok(definition) = self.body().map(Admission::definition) else {
+        let Ok(body) = self.body() else {
             return self.stated_plane(face, key);
         };
-        let Some(face) = definition.faces.iter().find(|f| &f.key == key) else { return Ok(None) };
-        let catallax_shapes::Surface::Plane(plane) = &face.surface else { return Ok(None) };
+        let model = &body.model;
+        let mut own = model.faces_of_body(body.body).into_iter();
+        let Some(face) = own.find(|face| model.face_key(*face) == Some(key.as_str())) else { return Ok(None) };
+        let face = model.face(face);
+        let catallax_shapes::Surface::Plane(plane) = model.geom().surface(face.surface) else { return Ok(None) };
         let exact = |x: &catallax_numbers::Real, y: &catallax_numbers::Real, z: &catallax_numbers::Real| {
             Some([x.as_rational()?, y.as_rational()?, z.as_rational()?])
         };
@@ -672,20 +688,22 @@ impl Approximate {
         self.compute_numerical_topology(self.body()?)
     }
 
-    fn compute_numerical_topology(&self, body: &Admission) -> KernelResult<Topology> {
+    fn compute_numerical_topology(&self, body: &FittedBody) -> KernelResult<Topology> {
         let options = catallax_mesh::MeshOptions::default();
         let chord = options.chord_tolerance.to_f64_nearest();
         let sample = self.sample(&options)?;
-        let definition = body.definition();
-        let tolerance = body.options().tolerance_mm.to_f64_nearest();
+        let refused = |e| crate::query_error("topology", e);
+        let edit = body.edit().map_err(refused)?;
+        let tolerance = body.options.tolerance_mm.to_f64_nearest();
         let point = |i: usize| Vec3::from(sample.positions[i]);
         let mut adjacency: BTreeMap<usize, Vec<FaceId>> = BTreeMap::new();
         let mut faces = Vec::new();
         let drawn = drawn(&sample);
-        for face in &definition.faces {
-            let id = self.faces[&face.key];
+        for face in 0..edit.faces().len() {
+            let key = edit.face_key(face);
+            let id = self.faces[key];
             let triangles: Vec<_> = drawn
-                .get(face.key.as_str())
+                .get(key)
                 .into_iter()
                 .flatten()
                 .flat_map(|range| sample.triangles[range.clone()].iter())
@@ -696,15 +714,15 @@ impl Approximate {
                 return Err(KernelError::QueryFailed {
                     query: "topology".into(),
                     code: 0,
-                    message: format!("the approximate display of face {} has no area", face.key),
+                    message: format!("the approximate display of face {key} has no area"),
                 });
             }
             let mut edges = Vec::new();
-            for trim in face.loops.iter().flatten() {
-                edges.push(self.edges[&definition.edges[trim.edge].key]);
-                adjacency.entry(trim.edge).or_default().push(id);
+            for own in edit.uses(face).map_err(refused)?.iter().flatten() {
+                edges.push(self.edges[edit.edge_key(own.edge)]);
+                adjacency.entry(own.edge).or_default().push(id);
             }
-            let (_, normal, kind) = convert::plane_and_kind(&face.surface, face.sense, tolerance)
+            let (_, normal, kind) = convert::plane_and_kind(edit.surface(face), edit.sense(face), tolerance)
                 .map_err(|e| crate::query_error("face_plane", e))?;
             faces.push(FaceInfo {
                 id,
@@ -723,16 +741,18 @@ impl Approximate {
             .iter()
             .map(|edge| (edge.edge.as_str(), edge.vertices.iter().map(|v| point(*v)).collect()))
             .collect();
+        let mut places = Vec::with_capacity(edit.vertices().len());
+        for vertex in 0..edit.vertices().len() {
+            places.push(position(&edit.position(vertex).map_err(refused)?));
+        }
         let mut edges = Vec::new();
-        for (index, edge) in definition.edges.iter().enumerate() {
-            let points = polylines
-                .get(edge.key.as_str())
-                .cloned()
-                .unwrap_or_else(|| edge.vertices.iter().map(|v| position(&definition.vertices[*v].position)).collect());
+        for index in 0..edit.edges().len() {
+            let (key, ends) = (edit.edge_key(index), edit.edge_ends(index));
+            let points = polylines.get(key).cloned().unwrap_or_else(|| ends.iter().map(|v| places[*v]).collect());
             let length = points.windows(2).map(|p| p[0].distance(p[1])).sum();
             edges.push(EdgeInfo {
-                id: self.edges[&edge.key],
-                curve: match edge.curve.kind() {
+                id: self.edges[key],
+                curve: match edit.curve(index).kind() {
                     CatCurve::Line => CurveKind::Line,
                     CatCurve::Circle => CurveKind::Circle,
                     CatCurve::Ellipse => CurveKind::Ellipse,
@@ -743,22 +763,21 @@ impl Approximate {
                 bbox: bounds(points.iter().copied(), chord),
                 faces: adjacency.remove(&index).unwrap_or_default(),
                 construction_origins: None,
-                vertices: edge
-                    .vertices
+                vertices: ends
                     .iter()
-                    .map(|v| self.vertices[&definition.vertices[*v].key])
+                    .map(|v| self.vertices[edit.vertex_key(*v)])
                     .collect::<BTreeSet<_>>()
                     .into_iter()
                     .collect(),
             });
         }
         let mut ending = convert::ending_at(&edges);
-        let vertices: Vec<_> = definition
-            .vertices
-            .iter()
-            .map(|vertex| {
-                let id = self.vertices[&vertex.key];
-                VertexInfo { id, position: position(&vertex.position), edges: ending.remove(&id).unwrap_or_default() }
+        let vertices: Vec<_> = places
+            .into_iter()
+            .enumerate()
+            .map(|(vertex, position)| {
+                let id = self.vertices[edit.vertex_key(vertex)];
+                VertexInfo { id, position, edges: ending.remove(&id).unwrap_or_default() }
             })
             .collect();
         Ok(Topology {
@@ -808,12 +827,11 @@ impl Approximate {
         } else {
             let body =
                 self.body().map_err(|_| Refusal::new("measure.unread", "the body has no geometry of its own"))?;
-            let (model, id) = body.solid();
+            let (model, id) = (&body.model, body.body);
             let keys: Vec<String> = model
                 .faces_of_body(id)
                 .into_iter()
-                .zip(body.definition().faces.iter().map(|face| face.key.clone()))
-                .map(|(_, key)| key)
+                .map(|face| model.face_key(face).unwrap_or_default().to_owned())
                 .collect();
             add(catallax_measure::weigh::weigh_body(model, id, catallax_measure::weigh::WITHIN, dec)?, keys);
         }
@@ -914,7 +932,7 @@ impl Approximate {
             .ok_or_else(|| KernelError::InvalidInput("the STEP tolerance must be a positive number".into()))?;
         let body = self.body()?;
         let written = on_request_allowance(RequestPolicy::Export, "export_step", |dec| {
-            catallax_import::tolerant::edit::write_fitted(body, Some(&limit), dec)
+            catallax_import::tolerant::edit::write_fitted(&body.model, body.body, &limit, dec)
         })
         .map_err(|error| crate::query_error("export_step", error))?;
         let text = String::from_utf8(written.bytes).map_err(|e| KernelError::QueryFailed {
@@ -1166,8 +1184,8 @@ fn estimate(value: f64) -> Measurement {
 }
 
 /// The accuracy of a body built within its tolerance.
-fn within(body: &Admission) -> BodyAccuracy {
-    BodyAccuracy::Approximate { tolerance_mm: decimal(&body.options().tolerance_mm) }
+fn within(body: &FittedBody) -> BodyAccuracy {
+    BodyAccuracy::Approximate { tolerance_mm: decimal(&body.options.tolerance_mm) }
 }
 
 /// A decimal for `value`, exact when it terminates, else to 20 significant places.

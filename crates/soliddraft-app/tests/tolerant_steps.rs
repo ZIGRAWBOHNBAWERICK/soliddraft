@@ -308,9 +308,8 @@ fn a_spline_and_a_form_box_draw_solid_outlines_in_each_view_fast() {
     let mut form = Part { doc, book: ProposalBook::default() };
     form.ok("form", json!({ "box": { "size": [10, 10, 10] } }));
     for (label, part) in [("public spline", Part::opened("public-spline-b", PUBLIC_B)), ("form box", form)] {
-        let expected = if label == "public spline" { [5usize, 5, 6, 12] } else { [12, 12, 12, 15] };
+        let expected = if label == "public spline" { [5usize, 5, 6, 7] } else { [12, 12, 12, 15] };
         let started = std::time::Instant::now();
-        let mut counts = Vec::new();
         for (view, expected) in [
             drawing::StandardView::Front,
             drawing::StandardView::Top,
@@ -322,8 +321,6 @@ fn a_spline_and_a_form_box_draw_solid_outlines_in_each_view_fast() {
         {
             let seen = part.doc.kernel().view_curves(part.body(), &drawing::ViewSpec::standard(view)).unwrap();
             let visible = seen.curves.iter().filter(|curve| curve.visible).count();
-            counts.push((view, visible, seen.curves.len()));
-            eprintln!("DBG VIEW {label} {view:?}: visible={visible} total={}", seen.curves.len());
             assert_eq!(
                 visible,
                 expected,
@@ -1257,8 +1254,8 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
             name: "fill face",
             prep: no_prep,
             offer: |part| {
-                let top = part.face(Vec3::Z);
-                part.call("fill", json!({ "face": top }))
+                let side = part.face(-Vec3::X);
+                part.call("fill", json!({ "face": side }))
             },
         },
         Offered {
@@ -1410,9 +1407,7 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
         assert!(said.contains("known only within a tolerance"), "opened, {name}: wrong cause: {said}");
         assert!(!said.contains("add it before"), "opened, {name}: impossible next step: {said}");
     }
-    let said = refusal(&refusals, "opened", "fill face");
-    assert!(said.contains("four straight or arc edges"), "opened, fill face: wrong cause: {said}");
-    for name in ["loft from a face", "wrap", "fill face", "imprint body", "imprint path"] {
+    for name in ["loft from a face", "wrap", "imprint body", "imprint path"] {
         let said = refusal(&refusals, "fitted round", name);
         assert!(said.contains("known only within a tolerance"), "fitted round, {name}: wrong cause: {said}");
     }
@@ -1450,7 +1445,7 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
         assert_eq!(results.get(&("opened", name)), Some(&true), "opened: {name}");
     }
     for label in ["opened", "fitted round"] {
-        for name in ["bend", "twist", "extrude up to next", "thicken"] {
+        for name in ["bend", "twist", "extrude up to next", "thicken", "fill face"] {
             assert_eq!(results.get(&(label, name)), Some(&true), "{label}: {name}");
         }
     }

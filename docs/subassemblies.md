@@ -46,12 +46,14 @@ closed form of the loops, saves, reopens and checks interference across every pa
 
 ## What it takes
 
-An ordered list of distinct part occurrences placed directly in the root, the new file's
-path, and which of the parts gives the new file its frame. This version forms:
+An ordered list of distinct part occurrences, all placed directly by the root or all by one
+sub-assembly at any depth, the new file's path, and which of the parts gives the new file its
+frame. This version forms:
 
-- part components of the root, or parts placed directly inside one sub-assembly of the root,
-  not sub-assemblies or pattern members, and not parts from different sub-assemblies or levels;
-- in their default state: not hidden or suppressed, without an assembly colour, a display quality of their own, overrides, an explode step, a cut or a pattern seeded on them, in
+- part components, not sub-assemblies or pattern members, and not parts from different
+  sub-assemblies or levels;
+- in their default state: not hidden or suppressed, without an assembly colour, a display
+  quality of their own, overrides, an explode step, a cut or a pattern seeded on them, in
   an assembly without configurations of its own. A part placed in one of its configurations
   moves with that choice: its source keeps the configuration;
 - with mates the new file can hold whole: a Coincident between two chosen parts moves, and
@@ -60,6 +62,10 @@ path, and which of the parts gives the new file its frame. This version forms:
   dropped.
 
 Anything else is refused by name before anything is made.
+
+Forming inside a sub-assembly writes that sub-assembly's file, and every file of the tree that
+places it, at any depth, follows: its mates, colours and other references to the moved parts
+name them through the new sub-assembly, wherever else the changed one is placed.
 
 ## What it makes
 

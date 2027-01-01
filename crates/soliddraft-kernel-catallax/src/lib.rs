@@ -2105,21 +2105,9 @@ fn build_error(op: OpKind, error: Error) -> KernelError {
         return refused;
     }
     if matches!(op, OpKind::Bend | OpKind::Twist | OpKind::Split | OpKind::Imprint) {
-        if error.code() == "imprint.tool" && error.to_string().contains("Coming soon") {
-            return KernelError::cannot(
-                "Imprinting this way is not available yet on a part that is not exact",
-                "imprint a body or a straight path on a flat face for now",
-            );
-        }
         return shape::refusal(error.code());
     }
     if op == OpKind::Wrap && error.code().starts_with("wrap.") {
-        if error.code() == "wrap.face" && error.to_string().contains("Coming soon") {
-            return KernelError::cannot(
-                "Wrapping onto this kind of face is not available yet",
-                "use a flat face, or a whole round face along X, Y or Z for now",
-            );
-        }
         return shape::wrap_refusal(error.code());
     }
     if op == OpKind::Fill && (error.code().starts_with("fill.") || error.code() == "shapes.rational-patch-unproven") {

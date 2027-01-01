@@ -1120,11 +1120,18 @@ impl CatallaxKernel {
         )
         .map_err(|error| tolerance_refusal(op, approximate_parent.as_deref(), approximate_from_file, error));
         let mut exact_file_fallback = false;
+        eprintln!(
+            "DBG fallback err={:?} no_construction={} file_opened={} op={op:?}",
+            built.as_ref().err().map(ToString::to_string),
+            NO_CONSTRUCTION.get(),
+            file_opened.len()
+        );
         if built.is_err()
             && NO_CONSTRUCTION.get()
             && !file_opened.is_empty()
             && !matches!(op, OpKind::Bend | OpKind::Twist)
         {
+            eprintln!("DBG retrying with {} opened", file_opened.len());
             opened.extend(file_opened);
             NO_CONSTRUCTION.set(false);
             exact_file_fallback = true;
@@ -1142,6 +1149,7 @@ impl CatallaxKernel {
             )
             .map_err(|error| tolerance_refusal(op, approximate_parent.as_deref(), approximate_from_file, error));
         }
+        eprintln!("DBG after retry={:?}", built.as_ref().map(|_| "ok").map_err(ToString::to_string));
         // A build made here is kept for hand-over outside the lock; an offered one is not.
         let kept = match &built {
             Ok((Outcome::Exact(app), _, key, _, _)) if keeping && matches!(app.checkpoint, Exact::Checkpoint(_)) => {

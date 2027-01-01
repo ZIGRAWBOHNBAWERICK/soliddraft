@@ -4,7 +4,7 @@
 //! It is written in two halves, so a window can rebuild off its own thread: [`StepPlan::read`]
 //! takes what the open document holds, and [`StepPlan::write`] needs only that.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::Value;
@@ -13,11 +13,12 @@ use soliddraft_kernel_api::{ImportFormat, Kernel, StepComponent, StepContent, St
 use soliddraft_model::Feature;
 use soliddraft_model::{Document as PartDocument, StepHead};
 
-use super::{RECORD_FORMAT, file_stem, said};
+use super::{RECORD_FORMAT, entity, file_stem, said, simple_record, step_real, step_ref, step_statements, step_text};
 use crate::cuts::shape::apply_features;
 use crate::document::AssemblyDocument;
 use crate::file::AssemblyPackage;
 use crate::occurrence::{Flags, OccurrenceIndex};
+use crate::schema::{AssemblyPmi, AssemblyPmiItem};
 use crate::source::KernelSource;
 use crate::store::DefinitionIndex;
 
@@ -56,7 +57,7 @@ pub struct StepPlan {
 
 enum Node {
     Part(PartJob),
-    Assembly { name: String, part_number: String, components: Vec<Placed> },
+    Assembly { name: String, part_number: String, components: Vec<Placed>, pmi: AssemblyPmi },
 }
 
 /// A part's file, the configuration shown and what assembly cuts add to it.
@@ -104,6 +105,7 @@ impl StepPlan {
             Writer { source, kernel, definitions: Vec::new(), bodies: Vec::new(), parts: 0, notes: self.notes };
         // Each node's definition and the parts it places, or `None` when it wrote nothing.
         let mut made: Vec<Option<(usize, usize)>> = Vec::with_capacity(self.nodes.len());
+        let mut pmi_by_definition: BTreeMap<usize, AssemblyPmi> = BTreeMap::new();
         let mut done = 0;
         for node in self.nodes {
             made.push(match node {
@@ -114,7 +116,7 @@ impl StepPlan {
                     done += 1;
                     writer.part(job).map(|definition| (definition, 1))
                 }
-                Node::Assembly { name, part_number, components } => {
+                Node::Assembly { name, part_number, components, pmi } => {
                     let mut occurrences = 0;
                     let components: Vec<StepComponent> = components
                         .into_iter()
@@ -135,7 +137,11 @@ impl StepPlan {
                         // Two sub-assembly occurrences arranged alike are one definition; a
                         // flexible one posed differently is its own.
                         let found = writer.definitions.iter().position(|d| *d == definition);
-                        (found.unwrap_or_else(|| writer.add(definition)), occurrences)
+                        let index = found.unwrap_or_else(|| writer.add(definition));
+                        if !pmi.is_empty() {
+                            merge_pmi(pmi_by_definition.entry(index).or_default(), &pmi);
+                        }
+                        (index, occurrences)
                     })
                 }
             });
@@ -148,6 +154,11 @@ impl StepPlan {
         let parts = writer.parts;
         let structure = StepStructure { root, definitions: writer.definitions, problems: Vec::new() };
         let bytes = writer.kernel.write_step_structure(&structure).map_err(said)?;
+        let bytes = if pmi_by_definition.is_empty() {
+            bytes
+        } else {
+            attach_assembly_pmi(&bytes, &structure.definitions, &pmi_by_definition)
+        };
         Ok(StepWritten { bytes, parts, occurrences, notes: writer.notes })
     }
 }
@@ -213,7 +224,13 @@ impl Reader {
             });
         }
         let (name, part_number) = assembly_name(doc, row);
-        self.add(Node::Assembly { name, part_number, components })
+        let pmi = if row == OccurrenceIndex::ROOT {
+            doc.assembly().pmi.clone()
+        } else {
+            let def = doc.table().definition(row);
+            doc.store().get(def).assembly.as_ref().map(|a| a.pmi.clone()).unwrap_or_default()
+        };
+        self.add(Node::Assembly { name, part_number, components, pmi })
     }
 
     fn part(&mut self, doc: &mut AssemblyDocument, def: DefinitionIndex) -> usize {
@@ -404,6 +421,364 @@ impl Writer<'_> {
         let added = head.has_pmi && self.kernel.read_step_pmi(file).map_or(true, |read| read.pmi.is_empty());
         (own == colour && !added).then(|| file.to_vec())
     }
+}
+
+struct Fresh(u64);
+
+impl Fresh {
+    fn next(&mut self) -> u64 {
+        let id = self.0;
+        self.0 += 1;
+        id
+    }
+}
+
+fn merge_pmi(into: &mut AssemblyPmi, from: &AssemblyPmi) {
+    if into.notes.standard.is_none() {
+        into.notes.standard = from.notes.standard;
+    }
+    if into.notes.general_tolerance.is_none() {
+        into.notes.general_tolerance = from.notes.general_tolerance.clone();
+    }
+    if into.notes.material.is_none() {
+        into.notes.material = from.notes.material.clone();
+    }
+    for note in &from.notes.notes {
+        if !into.notes.notes.contains(note) {
+            into.notes.notes.push(note.clone());
+        }
+    }
+    for item in &from.items {
+        if !into.items.contains(item) {
+            into.items.push(item.clone());
+        }
+    }
+}
+
+fn step_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+fn push_note(added: &mut String, fresh: &mut Fresh, pd: u64, context: u64, label: &str, text: &str) {
+    let prop = fresh.next();
+    let rep = fresh.next();
+    let item = fresh.next();
+    let gp = fresh.next();
+    let gpa = fresh.next();
+    let pdr = fresh.next();
+    let quoted = step_quote(label);
+    let value = step_quote(text);
+    added.push_str(&format!(
+        "#{prop}=PROPERTY_DEFINITION({quoted},'user defined attribute',#{pd});\n\
+         #{rep}=REPRESENTATION('',(#{item}),#{context});\n\
+         #{item}=DESCRIPTIVE_REPRESENTATION_ITEM({quoted},{value});\n\
+         #{gp}=GENERAL_PROPERTY({quoted},{quoted},'user defined attribute');\n\
+         #{gpa}=GENERAL_PROPERTY_ASSOCIATION('','',#{gp},#{prop});\n\
+         #{pdr}=PROPERTY_DEFINITION_REPRESENTATION(#{prop},#{rep});\n"
+    ));
+}
+
+fn push_asme(added: &mut String, fresh: &mut Fresh, pd: u64) {
+    let context = fresh.next();
+    let app = fresh.next();
+    let role = fresh.next();
+    let assoc = fresh.next();
+    let document = fresh.next();
+    let document_type = fresh.next();
+    let reference = fresh.next();
+    added.push_str(&format!(
+        "#{document_type}=DOCUMENT_TYPE('configuration controlled document version');\n\
+         #{document}=DOCUMENT('ASME Y14.5-2018','Geometrical tolerancing','',#{document_type});\n\
+         #{app}=APPLICATION_CONTEXT('geometrical dimensioning and tolerancing representation');\n\
+         #{role}=PRODUCT_DEFINITION_CONTEXT_ROLE('additional context','');\n\
+         #{context}=PRODUCT_DEFINITION_CONTEXT('',#{app},'design');\n\
+         #{assoc}=PRODUCT_DEFINITION_CONTEXT_ASSOCIATION(#{pd},#{context},#{role});\n\
+         #{reference}=APPLIED_DOCUMENT_REFERENCE(#{document},'',(#{context}));\n"
+    ));
+}
+
+fn measure_item(added: &mut String, fresh: &mut Fresh, value: f64, unit: u64) -> u64 {
+    let measure = fresh.next();
+    added.push_str(&format!(
+        "#{measure}=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(POSITIVE_LENGTH_MEASURE({}),#{unit})REPRESENTATION_ITEM('nominal value'));\n",
+        step_real(value)
+    ));
+    measure
+}
+
+fn measure_simple(added: &mut String, fresh: &mut Fresh, value: f64, unit: u64) -> u64 {
+    let measure = fresh.next();
+    added.push_str(&format!(
+        "#{measure}=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{unit});\n",
+        step_real(value)
+    ));
+    measure
+}
+
+fn push_size_tolerance(added: &mut String, fresh: &mut Fresh, dim: u64, tolerance: &str, unit: u64) {
+    let text = tolerance.trim();
+    let deviations = if let Some(value) = text.strip_prefix('±').or_else(|| text.strip_prefix("+-")) {
+        value
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .map(|value| (-value, value))
+    } else if let Some((upper, lower)) = text.split_once('/') {
+        let upper = upper.trim().trim_start_matches('+').parse::<f64>().ok();
+        let lower = lower.trim().trim_start_matches('+').parse::<f64>().ok();
+        upper.zip(lower).map(|(upper, lower)| (lower, upper))
+    } else {
+        None
+    };
+    if let Some((lower, upper)) = deviations {
+        let low = measure_simple(added, fresh, lower, unit);
+        let high = measure_simple(added, fresh, upper, unit);
+        let value = fresh.next();
+        added.push_str(&format!("#{value}=TOLERANCE_VALUE(#{low},#{high});\n"));
+        let link = fresh.next();
+        added.push_str(&format!("#{link}=PLUS_MINUS_TOLERANCE(#{value},#{dim});\n"));
+        return;
+    }
+    let letters: String = text.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+    let digits: String = text.chars().skip_while(|c| c.is_ascii_alphabetic()).collect();
+    if !letters.is_empty() && !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+        && let Ok(number) = digits.parse::<u32>()
+    {
+        let kind = if letters.chars().next().is_some_and(|c| c.is_ascii_uppercase()) { "hole" } else { "shaft" };
+        let fits = fresh.next();
+        added.push_str(&format!(
+            "#{fits}=LIMITS_AND_FITS({},'{kind}','{number}','');\n",
+            step_quote(&letters)
+        ));
+        let link = fresh.next();
+        added.push_str(&format!("#{link}=PLUS_MINUS_TOLERANCE(#{fits},#{dim});\n"));
+    }
+}
+
+fn tolerance_subtype(characteristic: &str) -> String {
+    match characteristic.trim().to_lowercase().as_str() {
+        "flatness" => "FLATNESS_TOLERANCE".into(),
+        "straightness" => "STRAIGHTNESS_TOLERANCE".into(),
+        "roundness" | "circularity" => "ROUNDNESS_TOLERANCE".into(),
+        "cylindricity" => "CYLINDRICITY_TOLERANCE".into(),
+        "profile of a line" | "profile of line" | "line profile" => "PROFILE_OF_LINE_TOLERANCE".into(),
+        "profile of a surface" | "profile of surface" | "surface profile" => "SURFACE_PROFILE_TOLERANCE".into(),
+        "angularity" => "ANGULARITY_TOLERANCE".into(),
+        "parallelism" => "PARALLELISM_TOLERANCE".into(),
+        "perpendicularity" => "PERPENDICULARITY_TOLERANCE".into(),
+        "position" => "POSITION_TOLERANCE".into(),
+        "concentricity" | "coaxiality" => "COAXIALITY_TOLERANCE".into(),
+        "symmetry" => "SYMMETRY_TOLERANCE".into(),
+        "circular runout" => "CIRCULAR_RUNOUT_TOLERANCE".into(),
+        "total runout" => "TOTAL_RUNOUT_TOLERANCE".into(),
+        other => {
+            let words: Vec<String> = other.split_whitespace().map(str::to_uppercase).collect();
+            format!("{}_TOLERANCE", if words.is_empty() { "GEOMETRIC".into() } else { words.join("_") })
+        }
+    }
+}
+
+/// Appends the assembly-level notes, sizes and tolerances to the STEP file the kernel
+/// wrote, each on the product definition of the assembly it belongs to.
+fn attach_assembly_pmi(
+    bytes: &[u8],
+    definitions: &[StepDefinition],
+    pmi_by_definition: &BTreeMap<usize, AssemblyPmi>,
+) -> Vec<u8> {
+    let Ok(text) = std::str::from_utf8(bytes) else { return bytes.to_vec() };
+    let statements = step_statements(text);
+    if statements.is_empty() {
+        return bytes.to_vec();
+    }
+    let mut bodies: BTreeMap<u64, String> = BTreeMap::new();
+    let mut simple: BTreeMap<u64, (String, Vec<String>)> = BTreeMap::new();
+    let mut max_id = 0u64;
+    for (start, end) in statements {
+        let Some((id, body)) = entity(&text[start..end]) else { continue };
+        max_id = max_id.max(id);
+        if let Some((kind, params)) = simple_record(body) {
+            simple.insert(id, (kind.to_owned(), params));
+        }
+        bodies.insert(id, body.to_owned());
+    }
+    let mut products: BTreeMap<u64, (String, String)> = BTreeMap::new();
+    let mut formation_product: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut pd_product: BTreeMap<u64, u64> = BTreeMap::new();
+    let mut pds_by_pd: BTreeMap<u64, Vec<u64>> = BTreeMap::new();
+    for (&id, (kind, params)) in &simple {
+        match kind.as_str() {
+            "PRODUCT" if params.len() >= 2 => {
+                if let (Some(number), Some(name)) = (step_text(&params[0]), step_text(&params[1])) {
+                    products.insert(id, (number, name));
+                }
+            }
+            k if k.starts_with("PRODUCT_DEFINITION_FORMATION") && params.len() >= 3 => {
+                if let Some(product) = step_ref(&params[2]) {
+                    formation_product.insert(id, product);
+                }
+            }
+            "PRODUCT_DEFINITION" if params.len() >= 3 => {
+                if let Some(formation) = step_ref(&params[2]) {
+                    pd_product.insert(id, formation);
+                }
+            }
+            "PRODUCT_DEFINITION_SHAPE" if params.len() >= 3 => {
+                if let Some(pd) = step_ref(&params[2]) {
+                    pds_by_pd.entry(pd).or_default().push(id);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut products_in_file: Vec<(u64, String, String)> = Vec::new();
+    for (&pd, &formation) in &pd_product {
+        let Some(&product) = formation_product.get(&formation) else { continue };
+        let Some((number, name)) = products.get(&product) else { continue };
+        products_in_file.push((pd, number.clone(), name.clone()));
+    }
+    products_in_file.sort_by_key(|(pd, ..)| *pd);
+    let mut used: HashSet<u64> = HashSet::new();
+    let mut targets: Vec<(u64, AssemblyPmi)> = Vec::new();
+    for (&def_index, pmi) in pmi_by_definition {
+        let Some(definition) = definitions.get(def_index) else { continue };
+        let pick = products_in_file
+            .iter()
+            .find(|(pd, n, p)| !used.contains(pd) && *p == definition.name && *n == definition.part_number)
+            .or_else(|| products_in_file.iter().find(|(pd, _, p)| !used.contains(pd) && *p == definition.name))
+            .or_else(|| products_in_file.iter().find(|(pd, n, _)| !used.contains(pd) && *n == definition.part_number));
+        if let Some((pd, ..)) = pick {
+            used.insert(*pd);
+            targets.push((*pd, pmi.clone()));
+        }
+    }
+    if targets.is_empty() {
+        return bytes.to_vec();
+    }
+    let mut fresh = Fresh(max_id + 1);
+    let mut added = String::new();
+    let context = bodies
+        .iter()
+        .find(|(_, body)| body.contains("GEOMETRIC_REPRESENTATION_CONTEXT(3)"))
+        .or_else(|| bodies.iter().find(|(_, body)| body.contains("GEOMETRIC_REPRESENTATION_CONTEXT")))
+        .map(|(id, _)| *id)
+        .unwrap_or_else(|| {
+            let id = fresh.next();
+            added.push_str(&format!(
+                "#{id}=(GEOMETRIC_REPRESENTATION_CONTEXT(3)REPRESENTATION_CONTEXT('',''));\n"
+            ));
+            id
+        });
+    let unit = bodies
+        .iter()
+        .find(|(_, body)| body.contains("LENGTH_UNIT") && body.contains("SI_UNIT"))
+        .or_else(|| {
+            bodies.iter().find(|(_, body)| body.contains("LENGTH_UNIT") && body.contains("CONVERSION_BASED_UNIT"))
+        })
+        .map(|(id, _)| *id)
+        .unwrap_or_else(|| {
+            let id = fresh.next();
+            added.push_str(&format!("#{id}=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n"));
+            id
+        });
+    for (pd, pmi) in targets {
+        let pds = pds_by_pd.get(&pd).and_then(|list| list.first().copied()).unwrap_or_else(|| {
+            let id = fresh.next();
+            added.push_str(&format!("#{id}=PRODUCT_DEFINITION_SHAPE('','',#{pd});\n"));
+            id
+        });
+        if pmi.notes.standard.is_some() {
+            push_asme(&mut added, &mut fresh, pd);
+        }
+        if let Some(text) = &pmi.notes.general_tolerance {
+            push_note(&mut added, &mut fresh, pd, context, "general tolerance", text);
+        }
+        if let Some(text) = &pmi.notes.material {
+            push_note(&mut added, &mut fresh, pd, context, "material", text);
+        }
+        for (index, note) in pmi.notes.notes.iter().enumerate() {
+            push_note(&mut added, &mut fresh, pd, context, &format!("note {}", index + 1), note);
+        }
+        for item in &pmi.items {
+            let aspect = fresh.next();
+            added.push_str(&format!("#{aspect}=SHAPE_ASPECT('','',#{pds},.T.);\n"));
+            if item.kind == "tolerance" {
+                let value = item.tolerance.as_deref().and_then(|v| v.trim().parse::<f64>().ok()).unwrap_or(0.0);
+                let measure = fresh.next();
+                added.push_str(&format!(
+                    "#{measure}=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE({}),#{unit});\n",
+                    step_real(value)
+                ));
+                let subtype = tolerance_subtype(item.characteristic.as_deref().unwrap_or("geometric"));
+                let tolerance = fresh.next();
+                if item.datums.is_empty() {
+                    added.push_str(&format!(
+                        "#{tolerance}={subtype}({},{},#{measure},#{aspect});\n",
+                        step_quote(&item.name),
+                        "''"
+                    ));
+                } else {
+                    let system = fresh.next();
+                    let labels = item.datums.join("|");
+                    added.push_str(&format!(
+                        "#{system}=DATUM_SYSTEM({},'',#{pds},.F.,());\n",
+                        step_quote(&labels)
+                    ));
+                    added.push_str(&format!(
+                        "#{tolerance}=(GEOMETRIC_TOLERANCE({},'',#{measure},#{aspect})\
+                         GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE((#{system}))\
+                         {subtype}());\n",
+                        step_quote(&item.name)
+                    ));
+                }
+                let attribute = fresh.next();
+                added.push_str(&format!(
+                    "#{attribute}=ID_ATTRIBUTE({},#{tolerance});\n",
+                    step_quote(&item.name)
+                ));
+                continue;
+            }
+            let dim = fresh.next();
+            let description = item.description.as_deref().unwrap_or(if item.kind == "location" {
+                "linear distance"
+            } else {
+                "diameter"
+            });
+            if item.kind == "location" {
+                added.push_str(&format!(
+                    "#{dim}=DIMENSIONAL_LOCATION({},'',#{aspect},#{aspect});\n",
+                    step_quote(description)
+                ));
+            } else {
+                added.push_str(&format!(
+                    "#{dim}=DIMENSIONAL_SIZE(#{aspect},{});\n",
+                    step_quote(description)
+                ));
+            }
+            if let Some(nominal) = item.nominal {
+                let measure = measure_item(&mut added, &mut fresh, nominal, unit);
+                let rep = fresh.next();
+                added.push_str(&format!(
+                    "#{rep}=SHAPE_DIMENSION_REPRESENTATION('',(#{measure}),#{context});\n"
+                ));
+                let dcr = fresh.next();
+                added.push_str(&format!("#{dcr}=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#{dim},#{rep});\n"));
+            }
+            if let Some(tolerance) = &item.tolerance {
+                push_size_tolerance(&mut added, &mut fresh, dim, tolerance, unit);
+            }
+            let attribute = fresh.next();
+            added.push_str(&format!("#{attribute}=ID_ATTRIBUTE({},#{dim});\n", step_quote(&item.name)));
+        }
+    }
+    let at = text.rfind("ENDSEC;").unwrap_or(text.len());
+    let mut out = String::with_capacity(text.len() + added.len() + 8);
+    out.push_str(&text[..at]);
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out.push_str(&added);
+    out.push_str(&text[at..]);
+    out.into_bytes()
 }
 
 /// Whether `stem` is what a STEP import calls the file of the part `name`. An imported

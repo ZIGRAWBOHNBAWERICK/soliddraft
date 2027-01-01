@@ -342,6 +342,14 @@ impl AppTools<'_> {
         if let Some(result) = crate::assembly_report::tools::run(self.state, name, input) {
             return Some(result);
         }
+        if name == "pmi_list"
+            && self.state.assembly.is_active()
+            && let Some(session) = self.state.assembly.session.as_ref()
+        {
+            let mut out = crate::assembly::tools::pmi_view(&session.doc.assembly().pmi);
+            out["assembly"] = json!(true);
+            return Some(Ok(out));
+        }
         if let Some(result) = crate::pmi::views::run(self.state, name, input) {
             return Some(result);
         }

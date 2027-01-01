@@ -311,12 +311,11 @@ impl AssemblyDocument {
         let child_package = AssemblyPackage::from_bytes(child_bytes.clone()).map_err(|e| invalid(e.to_string()))?;
 
         let mut file_changes = Vec::new();
-        let mut packages: Vec<AssemblyPackage> = Vec::new();
+        let mut packages: Vec<AssemblyPackage> = vec![child_package.clone()];
         let mut root_truth = root_truth.clone();
         let mut root_remaps: Vec<(OccurrencePath, OccurrencePath)> = Vec::new();
         let mut root_mate_records: Vec<MovedMate> = Vec::new();
         if container.is_some() {
-            packages.push(child_package.clone());
             let mut local_remaps: Vec<(OccurrencePath, OccurrencePath)> = selected
                 .iter()
                 .map(|c| {

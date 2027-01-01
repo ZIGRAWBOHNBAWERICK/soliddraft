@@ -44,6 +44,7 @@ use soliddraft_document::{
     display_state::{DisplayState, DisplayStates},
 };
 use soliddraft_materials::{Appearance, AppearanceId, Snapshots, scope};
+use soliddraft_kernel_api::pmi::PartNotes;
 use soliddraft_model::repeats::PlaceKey;
 use soliddraft_model::{Expression, ValueTable};
 use soliddraft_tessellation::Settings;
@@ -87,11 +88,92 @@ pub const TIMELINE_FORMAT: &str = "soliddraft-assembly/11";
 /// Assembly truth with a display state that draws hidden edges, which earlier versions do not
 /// know. It holds anything the versions before it hold.
 pub const HIDDEN_EDGES_FORMAT: &str = "soliddraft-assembly/12";
+/// Assembly truth with manufacturing information that belongs to the assembly itself, which
+/// earlier versions do not know. It holds anything the versions before it hold.
+pub const ASSEMBLY_PMI_FORMAT: &str = "soliddraft-assembly/13";
 /// The newest assembly major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = 12;
+pub const NEWEST_FORMAT: u32 = 13;
 /// The number below it kept for what this version does not have: references between its
 /// parts in the assembly's own truth. It does not read it.
 pub const RESERVED_FORMAT: u32 = 9;
+
+/// Manufacturing information that belongs to an assembly itself rather than to any one
+/// part it places: the notes, sizes and tolerances a STEP file attaches to the assembly's
+/// product definition.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssemblyPmi {
+    /// The notes that apply to the whole assembly.
+    #[serde(default, skip_serializing_if = "PartNotes::is_empty")]
+    pub notes: PartNotes,
+    /// Sizes and tolerances attached to the assembly itself.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<AssemblyPmiItem>,
+}
+
+impl AssemblyPmi {
+    /// True when the assembly carries no manufacturing information of its own.
+    pub fn is_empty(&self) -> bool {
+        self.notes.is_empty() && self.items.is_empty()
+    }
+}
+
+/// One size, location or tolerance an assembly itself states.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssemblyPmiItem {
+    /// Its name in the file, such as `Overall length`.
+    pub name: String,
+    /// `size`, `location` or `tolerance`.
+    pub kind: String,
+    /// The size kind or distance kind, such as `diameter` or `linear distance`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The stated nominal in millimetres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nominal: Option<f64>,
+    /// The stated tolerance, such as `H7`, `±0.1` or `+0.1/-0.2`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance: Option<String>,
+    /// A geometric tolerance's characteristic, such as `position` or `flatness`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub characteristic: Option<String>,
+    /// Datum letters a geometric tolerance names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub datums: Vec<String>,
+}
+
+impl AssemblyPmiItem {
+    /// What the item says, in a drawing's words.
+    pub fn callout(&self) -> String {
+        let tolerance = self.tolerance.as_deref().map_or(String::new(), |t| format!(" {t}"));
+        match self.kind.as_str() {
+            "tolerance" => {
+                let characteristic = self.characteristic.as_deref().unwrap_or("tolerance");
+                match self.tolerance.as_deref() {
+                    Some(value) if !value.is_empty() => format!("{characteristic} {value}"),
+                    _ => characteristic.to_owned(),
+                }
+            }
+            _ => {
+                let description = self.description.as_deref().unwrap_or("size");
+                match self.nominal {
+                    Some(value) => format!("{description} {}{tolerance}", trim_number(value)),
+                    None => format!("{description}{tolerance}"),
+                }
+            }
+        }
+    }
+}
+
+fn trim_number(value: f64) -> String {
+    if value.fract() == 0.0 {
+        format!("{value:.0}")
+    } else {
+        let text = format!("{value:.6}");
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    }
+}
 
 /// The collision shape robot export gives a part, in place of the one it picks itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -203,6 +285,9 @@ pub struct Assembly {
     /// Simulator values of robot export's links and joints.
     #[serde(default, skip_serializing_if = "Simulation::is_empty")]
     pub simulation: Simulation,
+    /// Manufacturing information that belongs to this assembly itself.
+    #[serde(default, skip_serializing_if = "AssemblyPmi::is_empty")]
+    pub pmi: AssemblyPmi,
     /// The next free id for a component, pattern, source, mate or value. Ids are never
     /// reused.
     pub next_id: u32,
@@ -755,6 +840,7 @@ impl Assembly {
             collision: Vec::new(),
             cuts: Vec::new(),
             simulation: Simulation::default(),
+            pmi: AssemblyPmi::default(),
             viewport_states: DisplayStates::default(),
             mates: Vec::new(),
             values: ValueTable::default(),
@@ -773,7 +859,9 @@ impl Assembly {
     }
 
     pub(crate) fn written_format(&self) -> &'static str {
-        if self.viewport_states.draws_hidden_edges() {
+        if !self.pmi.is_empty() {
+            ASSEMBLY_PMI_FORMAT
+        } else if self.viewport_states.draws_hidden_edges() {
             HIDDEN_EDGES_FORMAT
         } else if !self.timeline.is_empty() && self.timeline.controller_only().is_none() {
             TIMELINE_FORMAT

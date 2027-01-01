@@ -80,7 +80,7 @@ pub enum FileError {
     #[error("{0}")]
     Invalid(#[from] Invalid),
     /// The format tag is not one this version reads.
-    #[error("the file {}, this version reads soliddraft-assembly/1 through /8 and /10 through /12", found_tag(.found))]
+    #[error("the file {}, this version reads soliddraft-assembly/1 through /8 and /10 through /13", found_tag(.found))]
     Format {
         /// The tag in the file.
         found: String,

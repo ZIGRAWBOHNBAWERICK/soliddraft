@@ -75,12 +75,35 @@ pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
         "configured": crate::configurations::tools::describe(&s.doc),
         "accepted_state": accepted_state(s),
         "import": imported(s),
+        "pmi": pmi_view(&s.doc.assembly().pmi),
     });
     // What the last command buried, or moved clear, for whoever asked for it.
     if let Some(said) = state.assembly.session.as_ref().and_then(|s| crate::mates::reached(&s.doc)) {
         out["note"] = json!(said);
     }
     Some(out)
+}
+
+/// The assembly's own manufacturing information as a person reads it: its notes and each
+/// size or tolerance the file attaches to the assembly itself.
+pub(crate) fn pmi_view(pmi: &soliddraft_assembly::AssemblyPmi) -> Value {
+    let items: Vec<Value> = pmi
+        .items
+        .iter()
+        .map(|item| {
+            json!({
+                "name": item.name,
+                "kind": item.kind,
+                "callout": item.callout(),
+                "description": item.description,
+                "nominal_mm": item.nominal,
+                "tolerance": item.tolerance,
+                "characteristic": item.characteristic,
+                "datums": item.datums,
+            })
+        })
+        .collect();
+    json!({ "notes": pmi.notes, "items": items })
 }
 
 /// The names of the mates a replaced part left without their face or edge.

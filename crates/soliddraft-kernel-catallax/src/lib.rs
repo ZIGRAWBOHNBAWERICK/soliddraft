@@ -1049,6 +1049,7 @@ impl CatallaxKernel {
         let mut read = BTreeMap::new();
         let mut standing: Vec<(String, BodyId)> = Vec::new();
         let copies = step["op"] == "feature_pattern";
+        let tolerant_cut = step["op"] == "tolerant_cut_pattern";
         let mut history = BTreeMap::new();
         let mut parents = Vec::new();
         let from_file = |body: &&BodyId| state.bodies.get(body).is_some_and(Stored::came_from_file);
@@ -1062,9 +1063,11 @@ impl CatallaxKernel {
                 continue;
             }
             // A feature pattern copies the steps that made its source, which can be the body it
-            // adds the copies to. That one goes by a name of its own there.
-            let named = |key: &str| copies && step[key] == stored.result.as_str();
-            let name = match (named("base"), named("source")) {
+            // adds the copies to. That one goes by a name of its own there. A tolerant cut
+            // pattern only builds its tool from those steps and goes on from the standing base.
+            let named_base = copies && step["base"] == stored.result.as_str();
+            let named_source = (copies || tolerant_cut) && step["source"] == stored.result.as_str();
+            let name = match (named_base, named_source) {
                 (true, _) => format!("{}{}", stored.result, feature_pattern::STANDING),
                 (false, true) => continue,
                 _ => stored.result.clone(),
@@ -1098,6 +1101,13 @@ impl CatallaxKernel {
             standing["base"] =
                 format!("{}{}", step["base"].as_str().unwrap_or_default(), feature_pattern::STANDING).into();
             last.push(standing);
+        } else if tolerant_cut && !by_recipe {
+            let graph: Vec<&str> = step["graph"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let own = |step: &Value| step["id"].as_str().is_some_and(|id| graph.contains(&id));
+            last.extend(
+                steps.iter().filter(|(seq, step)| own(step) && !read.contains_key(seq)).map(|(_, s)| s.clone()),
+            );
+            last.push(step.clone());
         } else {
             last.push(step.clone());
         }
@@ -3319,23 +3329,36 @@ impl Kernel for CatallaxKernel {
                 let state = self.state()?;
                 let source_body = state.get(source)?;
                 let before_body = before.map(|id| state.get(id)).transpose()?;
-                if way == Way::Recipe && state.within_tolerance(body).is_some() {
+                if state.within_tolerance(body).is_some() {
                     // Pattern the exact tool and subtract the whole set from the input of
                     // the original cut. Replaying the exact-feature expander would apply
                     // each cut separately and then self-union two numerical operands.
-                    let cut = source_body.steps.last_key_value().map(|(_, step)| step);
-                    let (Some(cut), Some(base)) = (cut, before) else { return Err(approximate::feature_after()) };
-                    let target = &before_body.expect("a body before the feature").result;
-                    if body != source
-                        || cut["op"] != "boolean"
-                        || cut["kind"] != "subtract"
-                        || cut["target"] != target.as_str()
-                    {
+                    let cut = source_body.steps.last_key_value().map(|(seq, step)| (seq, step));
+                    let target = before_body.as_ref().map(|before| before.result.as_str());
+                    let valid = body == source
+                        && before.is_some()
+                        && cut.as_ref().is_some_and(|(_, cut)| {
+                            cut["op"] == "boolean"
+                                && cut["kind"] == "subtract"
+                                && Some(cut["target"].as_str().unwrap_or_default()) == target
+                        });
+                    if valid {
+                        let (cut_seq, cut) = cut.expect("a validated cut step");
+                        let base = before.expect("a validated base body");
+                        let graph: Vec<String> = source_body
+                            .steps
+                            .iter()
+                            .filter(|(seq, _)| **seq != *cut_seq)
+                            .filter(|(seq, _)| before_body.as_ref().is_none_or(|b| !b.steps.contains_key(seq)))
+                            .map(|(seq, _)| format!("op_{seq}"))
+                            .collect();
+                        let step = json!({"op":"tolerant_cut_pattern", "base":cut["target"],
+                            "source":source_body.result, "tool":cut["tool"], "graph":graph, "layout":layout});
+                        return self.operation_reading(state, tag, kind, &[body], &[base], &[], step, way);
+                    }
+                    if way == Way::Recipe {
                         return Err(approximate::feature_after());
                     }
-                    let step = json!({"op":"tolerant_cut_pattern", "base":cut["target"],
-                        "tool":cut["tool"], "layout":layout});
-                    return self.operation_reading(state, tag, kind, &[body], &[base], &[], step, way);
                 }
                 let graph = source_body
                     .steps

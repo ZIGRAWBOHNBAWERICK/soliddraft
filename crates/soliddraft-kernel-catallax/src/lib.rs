@@ -978,6 +978,7 @@ impl CatallaxKernel {
         let mut read = BTreeMap::new();
         let mut standing: Vec<(String, BodyId)> = Vec::new();
         let copies = step["op"] == "feature_pattern";
+        let tolerant_cut = step["op"] == "tolerant_cut_pattern";
         let mut history = BTreeMap::new();
         let mut parents = Vec::new();
         let mut file_fallbacks: Vec<(String, Option<Arc<Solid>>)> = Vec::new();
@@ -992,9 +993,11 @@ impl CatallaxKernel {
                 continue;
             }
             // A feature pattern copies the steps that made its source, which can be the body it
-            // adds the copies to. That one goes by a name of its own there.
-            let named = |key: &str| copies && step[key] == stored.result.as_str();
-            let name = match (named("base"), named("source")) {
+            // adds the copies to. That one goes by a name of its own there. A tolerant cut
+            // pattern only builds its tool from those steps and goes on from the standing base.
+            let named_base = copies && step["base"] == stored.result.as_str();
+            let named_source = (copies || tolerant_cut) && step["source"] == stored.result.as_str();
+            let name = match (named_base, named_source) {
                 (true, _) => format!("{}{}", stored.result, feature_pattern::STANDING),
                 (false, true) => continue,
                 _ => stored.result.clone(),
@@ -1028,6 +1031,13 @@ impl CatallaxKernel {
             standing["base"] =
                 format!("{}{}", step["base"].as_str().unwrap_or_default(), feature_pattern::STANDING).into();
             last.push(standing);
+        } else if tolerant_cut {
+            let graph: Vec<&str> = step["graph"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+            let own = |step: &Value| step["id"].as_str().is_some_and(|id| graph.contains(&id));
+            last.extend(
+                steps.iter().filter(|(seq, step)| own(step) && !read.contains_key(seq)).map(|(_, s)| s.clone()),
+            );
+            last.push(step.clone());
         } else {
             last.push(step.clone());
         }
@@ -3308,8 +3318,16 @@ impl Kernel for CatallaxKernel {
                     {
                         return Err(approximate::feature_after());
                     }
+                    let cut_seq = source_body.steps.last_key_value().map(|(seq, _)| *seq);
+                    let graph: Vec<String> = source_body
+                        .steps
+                        .iter()
+                        .filter(|(seq, _)| Some(**seq) != cut_seq)
+                        .filter(|(seq, _)| before_body.is_none_or(|before| !before.steps.contains_key(seq)))
+                        .map(|(seq, _)| format!("op_{seq}"))
+                        .collect();
                     let step = json!({"op":"tolerant_cut_pattern", "base":cut["target"],
-                        "tool":cut["tool"], "layout":layout});
+                        "source":source_body.result, "tool":cut["tool"], "graph":graph, "layout":layout});
                     return self.operation_reading(state, tag, kind, &[body], &[base], &[], step);
                 }
                 let graph = source_body

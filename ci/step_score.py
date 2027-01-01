@@ -73,13 +73,18 @@ DRAWN = 0.05
 CHORD, THIN = 0.0005, 0.15
 # A share of a body's area, turned against its own surface.
 FOLD = 1e-5
-# What OpenCASCADE's adaptive integrals are asked to reach, relative to their value. A ten-thousandth
-# is fast on spline faces, and its own returned error says when it could not reach the score's limit.
-VOLUME_EPS, AREA_EPS = 1e-4, 1e-4
-# OpenCASCADE reads half of this file's inner dome as the rest of the ball; its source volume and
-# area are no witness. The file written back from SolidDraft reads correctly by the same adaptive method.
+# What OpenCASCADE's adaptive integrals are asked to reach, relative to their value. At a ten-thousandth
+# some spline faces are still a fifth of a percent off.
+VOLUME_EPS, AREA_EPS = 1e-6, 1e-6
+# Where OpenCASCADE is proven to misread a source file, its reading of that body is replaced by what
+# the surfaces the file states hold. Only the reading of the source: everything SolidDraft shows and
+# writes is held to these values as to any other. docs/step-score.md has the proof of each.
+# HEAD_BACK: it takes half of the inner dome for the rest of the ball, and reads 880,933 mm3.
 KNOWN_MISREAD = {
-    ('assemblies', 'HEAD_BACK'): 'OpenCASCADE reads half of the inner dome as the rest of the ball',
+    ('assemblies', 'HEAD_BACK'): {
+        'volume': 23631.227, 'area': 47634.38, 'centre': [218.2569, 0.0, 0.0],
+        'box': [[180.0, -60.0, -60.0], [250.0, 60.0, 60.0]],
+        'inertia': [[52932181.0, 0.0, 0.0], [0.0, 34552160.0, 0.0], [0.0, 0.0, 34552160.0]]},
 }
 # Step 7.17: the time and memory to open and draw.
 SECONDS, MEGABYTES = 10, 2048
@@ -580,9 +585,24 @@ DOING = {'read': 'opening', 'proposed': 'opening', 'opened': 'drawing', 'whole':
 
 # --- one file ------------------------------------------------------------------------------
 
+def surface_shells(text):
+    """The number of faces of each shell of each surface model. A shell opens as a body of its own."""
+    # A name can hold anything but a quote of its own.
+    name = rb"\('(?:[^']|'')*',"
+    wanted = collections.deque()
+    for models in re.findall(rb'=(?:SHELL|FACE)_BASED_SURFACE_MODEL' + name + rb'\(([^)]*)\)', text):
+        wanted.extend(re.findall(rb'#(\d+)', models))
+    if not wanted:
+        return []
+    lists = dict(re.findall(rb'#(\d+)=(?:OPEN_SHELL|CLOSED_SHELL|CONNECTED_FACE_SET)' + name + rb'\(([^)]*)\)', text))
+    turned = dict(re.findall(rb'#(\d+)=ORIENTED_(?:OPEN|CLOSED)_SHELL' + name + rb'\*,#(\d+)', text))
+    return [len(re.findall(rb'#\d+', lists.get(turned.get(one, one), b''))) for one in dict.fromkeys(wanted)]
+
+
 def declared(path):
     """The bodies the file itself says it holds."""
-    text = re.sub(rb'\s+', b'', pathlib.Path(path).read_bytes())
+    # Not by a pattern: its pieces take gigabytes on the largest files.
+    text = pathlib.Path(path).read_bytes().translate(None, b' \t\n\r\x0b\x0c')
     count = lambda *names: sum(len(re.findall(rb'=' + name + rb'\(', text)) for name in names)
     # Each uncertainty names its unit, which is in the entity with that number.
     millimetres, stated = {b'MILLI': 1, b'CENTI': 10, b'MICRO': 1e-3, b'INCH': 25.4, b'FOOT': 304.8}, []
@@ -591,9 +611,12 @@ def declared(path):
         scale = next((mm for name, mm in millimetres.items() if entity and name in entity[1].upper()), 1000)
         stated.append(float(value) * scale)
     # A solid with voids and one in a complex record are written in other ways too.
+    shells = surface_shells(text)
     return {'solids': count(b'MANIFOLD_SOLID_BREP', b'BREP_WITH_VOIDS', b'FACETED_BREP'),
-            # A set of curves or points alone is no body.
-            'surfaces': count(b'SHELL_BASED_SURFACE_MODEL', b'FACE_BASED_SURFACE_MODEL'),
+            # The shells of the surface models, and the faces of each. A set of curves or points alone
+            # is no body; one that holds surfaces is, and only OpenCASCADE counts those.
+            'surfaces': len(shells), 'shells': shells,
+            'sets': bool(count(b'GEOMETRIC_SET', b'GEOMETRIC_CURVE_SET')),
             'uncertainty': max(stated) if stated else None}
 
 
@@ -691,8 +714,9 @@ def look(source, soliddraft, python, seconds, megabytes, truth=None, key=None):
         # takes too long, the two still disagree.
         try:
             why = judge(facts, key)[1]
-            fine = (why.get('shape', '').startswith('volume') or why.get('shape') in (MOVED, WRITTEN_MOVED, WRITTEN_VOLUME)
-                    or why.get('hole') == SIZE)
+            fine = (why.get('shape', '').startswith(('volume', 'area'))
+                    or why.get('shape') in (MOVED, OUTLINE, WRITTEN_MOVED, WRITTEN_VOLUME)
+                    or why.get('unjudged') in (NO_VOLUME, NO_AREA) or why.get('hole') == SIZE)
         except Exception:
             fine = False
         if fine:
@@ -710,13 +734,14 @@ def look(source, soliddraft, python, seconds, megabytes, truth=None, key=None):
 
 
 MOVED = 'a body is not where the file has it'
+OUTLINE = 'a body does not reach as far as the file has it, or reaches further'
 WRITTEN_MOVED = 'the written STEP file has a body in another place'
 WRITTEN_VOLUME = 'the written STEP file has another volume'
 SIZE = 'the hole does not have the size OpenCASCADE drills'
 NOT_WHOLE = 'OpenCASCADE does not read the file whole'
 NO_MESH = 'OpenCASCADE reads a body otherwise, and its mesh, which could say which is right, ran out of time'
-NO_VOLUME = "OpenCASCADE's volume moves with the point it is summed about by more than the two differ"
-NO_AREA = "OpenCASCADE's area readings do not agree with each other"
+NO_VOLUME = 'the volumes differ by no more than the doubt of OpenCASCADE\'s own reading'
+NO_AREA = 'the area lies between OpenCASCADE\'s readings, or within its own error'
 NO_SHELLS = "OpenCASCADE reads another number of closed surface shells than SolidDraft takes for solids"
 
 
@@ -726,42 +751,30 @@ def near(a, b, share=CLOSE):
     return a is not None and b is not None and abs(a - b) <= share * max(abs(a), abs(b), 1e-12)
 
 
-def volume_agrees(ours, solid, ours_error=0.0):
-    """Whether a volume agrees with OpenCASCADE's, or OpenCASCADE is no witness of it.
-    True: agrees within 0.1%, OpenCASCADE's adaptive error or its fine mesh.
-    None: the source integral moves with the point it is summed about by more than the difference.
-    False: differs beyond all of those, a real fault."""
+def volume_agrees(ours, solid, ours_error=0.0, decided=False):
+    """Whether a volume is the one OpenCASCADE reads of `solid`, by its integral or by its fine mesh.
+    True: within 0.1% of one of them. None: the difference lies inside the doubt of a reading, so it
+    says nothing either way. False: a fault. A reading's doubt is its adaptive error and how far its
+    sum moves with the point it is taken about; `ours_error` is that of the other reading, and the
+    two do not add up. `decided`: the mesh has settled what the source holds, which ends the
+    integral's doubt of it."""
     if ours is None or solid is None or solid.get('volume') is None:
         return False
-    theirs = solid['volume']
-    error = (solid.get('volume_error') or 0.0) + (ours_error or 0.0)
-    if near(ours, theirs):
+    mesh = (solid.get('meshed') or {}).get('volume')
+    if near(ours, solid['volume']) or mesh is not None and near(ours, mesh):
         return True
-    mesh = solid.get('meshed')
-    if mesh and mesh.get('volume') is not None and near(ours, mesh['volume']):
-        return True
-    # OpenCASCADE's own adaptive error wider than the score's 0.1%: it cannot blame a difference.
-    if error > CLOSE * max(abs(ours), abs(theirs), 1e-12):
-        return None
-    if abs(ours - theirs) <= solid.get('spread', 0.0):
-        return None
-    return False
-
-
-def unstable_volume(solid):
-    """Whether OpenCASCADE's own reading moves or is uncertain by more than the reading tolerance."""
-    if not solid:
-        return False
-    size = abs(solid.get('volume') or 0)
-    allowance = CLOSE * max(size, 1e-12)
-    return (solid.get('spread') or 0) > allowance or (solid.get('volume_error') or 0) > allowance
+    if decided:
+        theirs, doubt = mesh, ours_error or 0.0
+    else:
+        theirs = solid['volume']
+        doubt = max(solid.get('volume_error') or 0.0, solid.get('spread') or 0.0, ours_error or 0.0)
+    return None if abs(ours - theirs) <= doubt else False
 
 
 def area_agrees(ours, solid):
-    """Whether an area agrees with either of OpenCASCADE's readings, or it has none that is stable.
-    True: agrees with the integral (within 0.5% or its own adaptive error) or with the fine mesh.
-    None: the integral and mesh disagree, so neither is a witness.
-    False: both readings are stable and differ from ours, a real fault."""
+    """Whether an area is the one OpenCASCADE reads. True: within 0.5% of its integral or its mesh.
+    None: between its readings, or within the integral's adaptive error, so it says nothing either
+    way. False: a fault."""
     if ours is None or solid is None:
         return False
     readings = []
@@ -770,14 +783,11 @@ def area_agrees(ours, solid):
     mesh = solid.get('meshed')
     if mesh and mesh.get('area') is not None:
         readings.append((mesh['area'], 0.0))
-    for value, error in readings:
-        if near(ours, value, 5 * CLOSE):
-            return True
-        if error > 5 * CLOSE * max(abs(ours or 0), abs(value or 0), 1e-12):
-            return None
-    if len(readings) == 2 and not near(readings[0][0], readings[1][0], 5 * CLOSE):
-        return None
-    return False
+    if not readings or any(near(ours, value, 5 * CLOSE) for value, _ in readings):
+        return True
+    low = min(value - error for value, error in readings)
+    high = max(value + error for value, error in readings)
+    return None if low <= ours <= high else False
 
 
 def worded(text):
@@ -798,22 +808,30 @@ def lean(ours, theirs):
 
 
 def astray(ours, theirs):
-    """Whether a body or its material lies elsewhere than in OpenCASCADE's reading: of the part by
-    itself, or where the file puts it. A part of an assembly is by itself here."""
+    """Whether a body lies elsewhere than in OpenCASCADE's reading: of the part by itself, or where
+    the file puts it. A part of an assembly is by itself here. 'outline': its box, which comes from
+    triangles and not from any integral, is elsewhere. 'material': only its centre or how its
+    material is spread is. False: it is there."""
+    def boxed(at):
+        return bool(ours.get('box') and at.get('box')) and any(
+            math.dist(p, q) > BOX * math.dist(*at['box']) + MARGIN for p, q in zip(ours['box'], at['box']))
+    if boxed(theirs) and boxed(theirs['placed']):
+        return 'outline'
+
     def off(at):
         if not at.get('box') or 'centre' not in ours:
             return False
         size = math.dist(*at['box'])
-        return (math.dist(ours['centre'], at['centre']) > CLOSE * size or lean(ours, at) > SPREAD
-                or bool(ours.get('box'))
-                and any(math.dist(p, q) > BOX * size + MARGIN for p, q in zip(ours['box'], at['box'])))
+        return math.dist(ours['centre'], at['centre']) > CLOSE * size or lean(ours, at) > SPREAD or boxed(at)
     # A fine mesh of it is a witness of where its material is, and the better one: the integral
-    # over some faces is off. Where their volumes differ, the integral is none.
+    # over some faces is off. Where their volumes differ, the integral is none. Neither says where the
+    # centre of this body is when it does not even find its volume.
     mesh = theirs.get('meshed')
     readings = [theirs] if not mesh or near(theirs['volume'], mesh['volume']) else []
     if mesh:
         readings.append(theirs | {'inertia': None} | mesh)
-    return all(off(at) for at in readings) and off(theirs['placed'])
+    readings = [at for at in readings if ours.get('volume') is None or near(ours['volume'], at['volume'])]
+    return 'material' if readings and all(off(at) for at in readings) and off(theirs['placed']) else False
 
 
 def pairs(bodies, solids):
@@ -842,15 +860,18 @@ def pairs(bodies, solids):
 
 
 def same_places(ours, theirs):
-    """Whether two readings of an assembly have the same solids at the same places."""
-    ours, theirs = ([(s['volume'], centre) for s in solids for centre in s['centres']] for solids in (ours, theirs))
+    """Whether two readings of an assembly have the same solids at the same places. A volume may
+    differ by what either reading doubts; the body's own comparison says that it does."""
+    ours, theirs = ([(s['volume'], centre, max(s.get('volume_error') or 0.0, s.get('spread') or 0.0))
+                     for s in solids for centre in s['centres']] for solids in (ours, theirs))
     if len(ours) != len(theirs):
         return False
-    reach = max((abs(a - b) for _, p in theirs for _, q in theirs[:1] for a, b in zip(p, q)), default=0.0)
-    reach += max((size for size, _ in theirs), default=0.0) ** (1 / 3)
+    reach = max((abs(a - b) for _, p, _ in theirs for _, q, _ in theirs[:1] for a, b in zip(p, q)), default=0.0)
+    reach += max((size for size, _, _ in theirs), default=0.0) ** (1 / 3)
     left = list(ours)
-    for size, centre in theirs:
-        there = next((o for o in left if near(o[0], size, 2 * CLOSE) and math.dist(o[1], centre) <= CLOSE * reach), None)
+    for size, centre, doubt in theirs:
+        there = next((o for o in left if (near(o[0], size, 2 * CLOSE) or abs(o[0] - size) <= max(doubt, o[2]))
+                      and math.dist(o[1], centre) <= CLOSE * reach), None)
         if there is None:
             return False
         left.remove(there)
@@ -1000,12 +1021,18 @@ def hole_wrong(part, hole, by, index, seen, halted, misread):
 def judge(facts, key=None):
     """The points (True, False, or None where an item does not apply) and why each is lost."""
     said, stages, second = facts['declared'], facts['stages'], facts['occ']
-    misread_source = key in KNOWN_MISREAD
-    points, why = dict.fromkeys(ITEMS), {}
+    points, why, doubts = dict.fromkeys(ITEMS), {}, {}
 
     def lose(item, reason):
         points[item] = False
         why.setdefault(item, reason)
+
+    def unjudged(item, reason):
+        """What only OpenCASCADE can tell, and did not. That is no fault of the part's, and no
+        pardon either: a point lost stays lost."""
+        if points[item] is not False:
+            points[item] = None
+            doubts.setdefault(item, reason)
 
     by = collections.defaultdict(dict)
     for stage in stages:
@@ -1013,8 +1040,7 @@ def judge(facts, key=None):
     refused = by['refused'].get(None)
     source = second.get('source') or {}
     # A loose face in a set of curves is a surface too, which only the other reader tells.
-    loose = said['surfaces'] or int(bool(source.get('loose_faces')))
-    if not said['solids'] and not loose:
+    if not said['solids'] and not said['shells'] and not source.get('loose_faces'):
         return points, {'empty': 'the file holds no body'}
     opened = by['opened'].get(None)
     if not opened:
@@ -1031,27 +1057,44 @@ def judge(facts, key=None):
 
     # Where the process stopped, the items after that place are lost to one cause.
     halted = facts['stopped'] or (worded(refused['why']) if refused else None)
-
-    def unjudged(item, reason):
-        """What only OpenCASCADE can tell, and did not. That is no fault of the part's."""
-        points[item] = None
-        why.setdefault('unjudged', reason)
     silent = f"OpenCASCADE {second['stopped']}" if second['stopped'] else 'OpenCASCADE did not read the file'
+
+    source_solids = source.get('solids') or []
+    if key in KNOWN_MISREAD:
+        # What was measured of the misread body gives way to what its surfaces hold.
+        pin = KNOWN_MISREAD[key]
+        measured = ('meshed', 'settled', 'spread', 'volume_error', 'area_error')
+        source_solids = [{k: v for k, v in one.items() if k not in measured} | pin
+                         | {'placed': pin, 'centres': [pin['centre']], 'own': True} for one in source_solids]
+    known = [one for one in source_solids if 'shell' not in one]
+    # The closed shells OpenCASCADE finds in no solid. SolidDraft takes such a shell for a solid, on purpose.
+    shells = [one for one in source_solids if 'shell' in one]
+    ocp_solids = ('solids' in source and not source.get('refused') and len(known) == said['solids']
+                  and all(one.get('volume', 0) > 0 and (one.get('valid') or one.get('mended')) for one in known))
+
+    # Each of the file's solids with SolidDraft's body of it. The solid bodies left over are shells.
+    if len(solids) <= len(known):
+        ordered, extra = list(pairs(solids, known)), []
+    else:
+        tagged = [body | {'placed': body, '__index': index} for index, body in enumerate(solids)]
+        ordered, used = [], set()
+        for solid, pick in pairs(known, tagged):
+            if pick is not None:
+                used.add(pick['__index'])
+                ordered.append((solids[pick['__index']], solid))
+        extra = [body for index, body in enumerate(solids) if index not in used]
 
     # A part says what it holds as soon as it opens; an assembly's parts say it one by one.
     points['opens'] = True
     counted = 'solids' in opened
     held = (opened['solids'], opened['surfaces']) if counted else (len(solids), len(bodies) - len(solids))
     whole_count = counted or not unread
-    # SolidDraft takes a closed shell of a surface model for a solid, on purpose. A promoted shell
-    # is still one of the file's bodies; only the total count can say one is missing or extra.
-    source_solids = source.get('solids') or []
-    known = [s for s in source_solids if 'shell' not in s]
-    shells = [s for s in source_solids if 'shell' in s]
-    ocp_solids = ('solids' in source and not source.get('refused') and len(known) == said['solids']
-                  and all(s.get('volume', 0) > 0 and (s.get('valid') or s.get('mended')) for s in known))
-    loose_faces = max(0, (source.get('loose_faces') or 0)
-                      - sum(s.get('faces', 0) * max(len(s.get('centres') or []), 1) for s in shells))
+    # The faces OpenCASCADE reads beside the solids and the surface models: those of sets of curves.
+    # Each is a body at most. It is no count where a solid it failed to build lies about as faces.
+    shell_faces = sum(said['shells'])
+    curves = (max(0, (source.get('loose_faces') or 0) - shell_faces)
+              if ocp_solids and (said['sets'] or not said['shells']) else 0)
+    declared_bodies = said['solids'] + len(said['shells'])
     # A part counts its bodies, and names a set of curves it could not read as a body too.
     told = f": {worded(re.split(r'(?:^|(?<=[.]) )Body \d+: ', opened['problems'][0].strip())[-1])}" if opened['problems'] else ''
     if opened['problems'] and not counted:
@@ -1063,17 +1106,26 @@ def judge(facts, key=None):
     if not whole_count:
         lose('opens', halted or 'a part was not reached')
     elif held[0] < said['solids']:
-        lose('opens', 'a body is missing' + told if held[0] + held[1] < said['solids'] else 'a solid opened as surfaces')
-    elif held[0] + held[1] > said['solids'] + said['surfaces']:
-        lose('opens', 'more bodies than the file declares')
-    elif held[0] + held[1] < said['solids'] + said['surfaces']:
-        lose('opens', 'a solid opened as surfaces' if held[0] < said['solids'] else 'a loose surface is left out' + told)
-    elif ocp_solids and said['surfaces'] == 0 and loose_faces > 0 and held[1] == 0:
-        # An OpenCASCADE-only set of curves or loose surface that no declared surface model names.
+        lose('opens', 'a body is missing' + told if sum(held) < said['solids'] else 'a solid opened as surfaces')
+    elif sum(held) > declared_bodies + curves:
+        if said['sets'] and not ocp_solids:
+            unjudged('opens', NOT_WHOLE)
+        else:
+            lose('opens', 'more bodies than the file declares')
+    elif sum(held) < declared_bodies:
         lose('opens', 'a loose surface is left out' + told)
-    elif ocp_solids and said['surfaces'] > 0 and not unread and sum(
-            b.get('faces', 0) for b in bodies if not b['solid']) < loose_faces:
-        lose('opens', 'a face of a loose surface is left out')
+    if whole_count and not unread:
+        # A body made a solid beyond the file's solids is one of its shells: one that OpenCASCADE
+        # finds closed, or else one of the same number of faces.
+        spare = collections.Counter(body['faces'] for body in extra) & collections.Counter(said['shells'])
+        if ocp_solids and len(extra) - len(shells) > sum(spare.values()):
+            lose('opens', 'a solid the file does not have')
+        # Every face of every surface is in a surface body, or in the solid made of its shell.
+        sheets = sum(body.get('faces', 0) for body in bodies if not body['solid'])
+        if sheets + sum(body.get('faces', 0) for body in extra) < shell_faces + curves:
+            lose('opens', 'a face of a loose surface is left out' + told)
+        elif extra and not ocp_solids and sheets < shell_faces + curves:
+            unjudged('opens', NOT_WHOLE)
     if unread and not by['part-refused']:
         for item in ('shape', 'draws', 'tolerance'):
             lose(item, halted or 'a part was not reached')
@@ -1081,89 +1133,60 @@ def judge(facts, key=None):
     def believed(solid):
         """Whether a body that differs from this solid is at fault. Where the mesh that could say it
         is not ran out of time, that is no verdict."""
-        if solid is None or not second.get('fine_stopped'):
+        if 'own' in solid or not second.get('fine_stopped') or solid.get('settled') and solid.get('meshed'):
             return True
-        if solid.get('settled') and solid.get('meshed'):
-            return True
-        if points['shape']:
-            unjudged('shape', NO_MESH)
+        unjudged('shape', NO_MESH)
         return False
 
+    def compare(body, solid):
+        """What SolidDraft shows of a body beside OpenCASCADE's reading of it in the source."""
+        same = volume_agrees(body.get('volume'), solid)
+        if same is None:
+            unjudged('shape', NO_VOLUME)
+        elif same is False:
+            if (body.get('volume') or 0) < 0:
+                lose('shape', 'a volume is below zero')
+            elif believed(solid):
+                lose('shape', 'volume differs from OpenCASCADE')
+        area = area_agrees(body.get('area'), solid)
+        if area is False:
+            lose('shape', 'area differs from OpenCASCADE')
+        elif area is None:
+            unjudged('shape', NO_AREA)
+        # A doubt about a volume says nothing about a place.
+        off = astray(body, solid)
+        if off == 'outline':
+            # A face that is left out can shorten a box around a body that lies where it should.
+            lose('shape', OUTLINE if math.dist(body['centre'], solid['centre']) <= CLOSE * math.dist(*solid['box']) else MOVED)
+        elif off and believed(solid):
+            lose('shape', MOVED)
+
+    # What SolidDraft itself cannot weigh is lost, whatever OpenCASCADE makes of it.
+    for body in solids:
+        if 'unmeasured' in body:
+            lose('shape', worded(body['unmeasured']))
+
     # Shape, beside OpenCASCADE's own reading.
-    shell_unjudged = False
     if (not said['solids'] and not solids) or points['shape'] is False:
         pass
     elif not second.get('source') or source.get('refused') or not ocp_solids:
         unjudged('shape', silent if not second.get('source') else NOT_WHOLE)
     else:
-        points['shape'] = True if points['shape'] is None else points['shape']
-        # With no promoted surface shell, pair exactly as before. Where there are promoted bodies,
-        # pair the declared solids first, so a promoted body is not taken for one because it is larger.
-        if not shells and len(solids) == len(known):
-            ordered, extra = list(pairs(solids, known)), []
+        points['shape'] = True if 'shape' not in doubts else None
+        for body, solid in ordered:
+            compare(body, solid)
+        # The shells made solids. Where OpenCASCADE finds another number of closed ones, none of them
+        # has a reading in the source, and what is written back is held to what SolidDraft shows.
+        paired = not extra or len(extra) == len(shells)
+        if not extra:
+            reference = known
+        elif paired:
+            for body, shell in pairs(extra, shells):
+                compare(body, shell)
+            reference = known + shells
         else:
-            tagged = [body | {'placed': body, '__index': index} for index, body in enumerate(solids)]
-            ordered, used = [], set()
-            for solid, pick in pairs(known, tagged):
-                if pick is not None:
-                    used.add(pick['__index'])
-                    ordered.append((solids[pick['__index']], solid))
-                else:
-                    ordered.append((None, solid))
-            extra = [body for index, body in enumerate(solids) if index not in used]
-        if not misread_source:
-            for body, solid in ordered:
-                if body is None:
-                    continue
-                ours = body.get('volume')
-                same = volume_agrees(ours, solid)
-                if same is None:
-                    if points['shape']:
-                        unjudged('shape', NO_VOLUME)
-                elif not same:
-                    if 'unmeasured' in body:
-                        lose('shape', worded(body['unmeasured']))
-                    elif (ours or 0) < 0:
-                        lose('shape', 'a volume is below zero')
-                    elif believed(solid):
-                        lose('shape', 'volume differs from OpenCASCADE')
-                if same is not False:
-                    area = area_agrees(body.get('area'), solid)
-                    if area is False:
-                        lose('shape', 'area differs from OpenCASCADE')
-                    elif area is None and points['shape']:
-                        unjudged('shape', NO_AREA)
-                    elif same is True and astray(body, solid):
-                        if unstable_volume(solid):
-                            if points['shape']:
-                                unjudged('shape', NO_VOLUME)
-                        elif believed(solid):
-                            lose('shape', MOVED)
-        if extra:
-            if len(extra) != len(shells):
-                shell_unjudged = True
-                if points['shape']:
-                    unjudged('shape', NO_SHELLS)
-            else:
-                for body, shell in pairs(extra, shells):
-                    same = volume_agrees(body.get('volume'), shell)
-                    if same is None:
-                        if points['shape']:
-                            unjudged('shape', NO_VOLUME)
-                    elif same is False and believed(shell):
-                        lose('shape', 'volume differs from OpenCASCADE')
-                    if same is not False:
-                        area = area_agrees(body.get('area'), shell)
-                        if area is False:
-                            lose('shape', 'area differs from OpenCASCADE')
-                        elif area is None and points['shape']:
-                            unjudged('shape', NO_AREA)
-                        elif same is True and astray(body, shell):
-                            if unstable_volume(shell):
-                                if points['shape']:
-                                    unjudged('shape', NO_VOLUME)
-                            elif believed(shell):
-                                lose('shape', MOVED)
+            unjudged('shape', NO_SHELLS)
+            reference = known + [body | {'own': True, 'placed': body, 'centres': [body.get('centre')]} for body in extra]
         if len(solids) < len(known):
             lose('shape', 'a solid is missing')
         for index, part in parts.items():
@@ -1171,100 +1194,47 @@ def judge(facts, key=None):
             read = second['parts'].get(str(index)) or {}
             back = read.get('part')
             ours = [b for b in part['bodies'] if b['solid']] if part else []
-            if not wrote or not ours:
+            sheets = sum(b.get('faces', 0) for b in part['bodies'] if not b['solid']) if part else 0
+            if not wrote or not (ours or sheets):
                 if ours and halted:
                     lose('shape', halted)
                 continue
             if 'refused' in wrote['answer']:
                 lose('shape', 'STEP export: ' + worded(wrote['answer']['refused']))
             elif 'part' not in read:
-                if points['shape']:
-                    unjudged('shape', silent)
+                unjudged('shape', silent)
             elif not back or back.get('refused') or len(back['solids']) != len(ours):
                 lose('shape', 'the written STEP file does not hold the same solids')
             elif not all(s['valid'] for s in back['solids']):
                 lose('shape', 'the written STEP file is not valid in OpenCASCADE')
-            elif back['loose_faces'] < min(loose_faces, sum(b.get('faces', 0) for b in part['bodies'] if not b['solid'])):
+            elif back['loose_faces'] < sheets:
                 lose('shape', 'the written STEP file leaves a loose surface out')
-            # Its reading of our file beside its reading of the source, so that both are off alike;
-            # it also agrees when it matches the body SolidDraft shows, which is what a noisy source
-            # reading may differ from.
             else:
-                if not shell_unjudged:
-                    app_ref = [b | {'placed': b, 'settled': True} for b in ours]
-                    app_for = {}
-                    for a, b in pairs(back['solids'], app_ref):
-                        if b is not None:
-                            app_for[id(a)] = b
-                    source_ref = known + shells if extra and len(shells) == len(extra) else known
-                    bad_volume, unsure_volume, bad_moved = False, False, False
-                    for a, source_solid in pairs(back['solids'], source_ref if not misread_source else app_ref):
-                        if source_solid is None:
-                            bad_volume = True
-                            continue
-                        app_body = app_for.get(id(a))
-                        error = a.get('volume_error') or 0.0
-                        if misread_source:
-                            source_ok = False
-                            app_ok = app_body is not None and volume_agrees(a.get('volume'), app_body, error)
-                        else:
-                            source_ok = volume_agrees(a.get('volume'), source_solid, error)
-                            app_ok = app_body is not None and volume_agrees(a.get('volume'), app_body, error)
-                        if source_ok is True or app_ok is True:
-                            pass
-                        elif source_ok is None:
-                            if not misread_source and source_solid.get('volume_error') is not None:
-                                # Run with the adaptive method: its own error already says the volume is
-                                # not stable enough to hold the written file to.
-                                if points['shape']:
-                                    unjudged('shape', NO_VOLUME)
-                                unsure_volume = True
-                            elif not misread_source and second.get('fine_stopped') and not (
-                                    source_solid.get('settled') and source_solid.get('meshed')):
-                                believed(source_solid)
-                                unsure_volume = True
-                            else:
-                                bad_volume = True
-                        elif not misread_source and second.get('fine_stopped') and not (
-                                source_solid.get('settled') and source_solid.get('meshed')):
-                            believed(source_solid)
-                            unsure_volume = True
-                        else:
-                            bad_volume = True
-                        source_moved = False if misread_source else astray(a, source_solid)
-                        app_moved = app_body is not None and astray(a, app_body)
-                        if source_moved and app_moved:
-                            mesh = None if misread_source else source_solid.get('meshed')
-                            if not misread_source and source_solid.get('volume_error') is not None and unstable_volume(
-                                    source_solid):
-                                if points['shape']:
-                                    unjudged('shape', NO_VOLUME)
-                                unsure_volume = True
-                            elif not misread_source and second.get('fine_stopped') and mesh and (
-                                    mesh.get('volume') or 0) > 0 and not near(
-                                    source_solid.get('volume'), mesh['volume']):
-                                if points['shape']:
-                                    unjudged('shape', NO_VOLUME)
-                                unsure_volume = True
-                            elif not misread_source and second.get('fine_stopped') and not (
-                                    source_solid.get('settled') and source_solid.get('meshed')):
-                                believed(source_solid)
-                                unsure_volume = True
-                            elif believed(source_solid) if not misread_source else True:
-                                bad_moved = True
-                    if bad_volume:
+                # Its reading of our file beside its reading of the source, so that both are off alike.
+                app_for = {id(a): b for a, b in pairs(back['solids'], [b | {'placed': b} for b in ours]) if b}
+                unsure = False
+                for a, solid in pairs(back['solids'], reference):
+                    if solid is None:
                         lose('shape', WRITTEN_VOLUME)
-                    elif unsure_volume:
-                        if points['shape']:
-                            unjudged('shape', NO_VOLUME)
-                    elif bad_moved:
+                        continue
+                    mesh = (solid.get('meshed') or {}).get('volume')
+                    # A mesh that holds what SolidDraft shows has settled what the source holds.
+                    decided = mesh is not None and near((app_for.get(id(a)) or {}).get('volume'), mesh)
+                    same = volume_agrees(a.get('volume'), solid, a.get('volume_error') or 0.0, decided)
+                    if same is None:
+                        unsure = True
+                    elif same is False and believed(solid):
+                        lose('shape', WRITTEN_VOLUME)
+                    off = astray(a, solid)
+                    if off == 'outline' or off and believed(solid):
                         lose('shape', WRITTEN_MOVED)
+                if unsure:
+                    unjudged('shape', NO_VOLUME)
         whole = by['whole'].get(None)
-        if whole and points['shape']:
+        if whole and points['shape'] is not False:
             total = whole['mass'].get('mass_properties', {}).get('volume_mm3')
-            reference = known + shells if extra and len(shells) == len(extra) else known
-            size = sum((body['volume'] if solid else 0) * len(solid['centres'] if solid else [])
-                       for body, solid in pairs(solids, reference))
+            size = sum(body['volume'] * len(solid['centres'])
+                       for body, solid in pairs(solids, reference) if solid)
             back = second.get('whole')
             if total is None:
                 lose('shape', 'whole assembly: ' + worded(whole['mass'].get('refused', 'no volume')))
@@ -1274,7 +1244,9 @@ def judge(facts, key=None):
                 lose('shape', 'whole assembly, STEP export: ' + worded(whole['exported']['refused']))
             elif 'whole' not in second:
                 unjudged('shape', silent)
-            elif not back or back.get('refused') or not same_places(back['solids'], known):
+            elif not back or back.get('refused'):
+                lose('shape', 'the parts of the whole assembly are not where the file has them')
+            elif paired and not same_places(back['solids'], reference):
                 lose('shape', 'the parts of the whole assembly are not where the file has them')
 
     # Drawing.
@@ -1338,6 +1310,10 @@ def judge(facts, key=None):
         unjudged('hole', NOT_WHOLE if misread else silent)
     elif points['hole'] is None and applies:
         points['hole'] = True
+    # A doubt about an item that was lost after all says nothing any more.
+    open_doubts = [doubts[item] for item in ITEMS if item in doubts and points[item] is None]
+    if open_doubts:
+        why['unjudged'] = open_doubts[0]
     return points, why
 
 

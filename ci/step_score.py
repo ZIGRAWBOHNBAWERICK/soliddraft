@@ -283,16 +283,14 @@ def occ(request, say):
         return found
 
     def weighed(shape):
-        """Its volume by OpenCASCADE's adaptive Gauss-Kronrod method, and that method's own absolute error.
-        The adaptive integral is the witness where the plain integral of a spline face drifts."""
+        """Its volume, centre and inertia by OpenCASCADE's adaptive Gauss-Kronrod method, and that
+        method's own absolute error of the volume. The adaptive integral is the witness where the
+        plain integral of a spline face drifts: its volume, and the centre with it."""
         found = GProp_GProps()
-        error = BRepGProp.VolumePropertiesGK_s(shape, found, VOLUME_EPS, True, True, False, False, False)
+        error = BRepGProp.VolumePropertiesGK_s(shape, found, VOLUME_EPS, True, True, True, True, False)
         if error < 0 or not math.isfinite(error) or not math.isfinite(found.Mass()):
             return plain_volume(shape), None
         return found, abs(error * found.Mass())
-
-    def volume(shape):
-        return weighed(shape)[0]
 
     def surfaced(shape):
         """Its area by adaptive integration, and that method's own absolute error."""
@@ -375,9 +373,9 @@ def occ(request, say):
         return BRepAdaptor_Surface(face).GetType() == GeomAbs_Plane or GeomLib_IsPlanarSurface(
             BRep_Tool.Surface_s(face), 1e-6).IsPlanar()
 
-    def place(shape):
+    def place(shape, found=None):
         """Where a body and its material lie."""
-        found = plain_volume(shape)
+        found = found or weighed(shape)[0]
         at, spread = found.CentreOfMass(), found.MatrixOfInertia()
         sign = -1 if found.Mass() < 0 else 1
         return {'centre': [at.X(), at.Y(), at.Z()],
@@ -399,8 +397,11 @@ def occ(request, say):
         return [[p.X(), p.Y(), p.Z()] for p in (found.CornerMin(), found.CornerMax())]
 
     def solid(shape):
+        # Each integral of a large body can take minutes, and one that is done says it goes on.
         inside, volume_error = weighed(shape)
+        say('reading', 'volume')
         skin, area_error = surfaced(shape)
+        say('reading', 'area')
         valid = BRepCheck_Analyzer(shape).IsValid()
         facts = {'volume': abs(inside.Mass()), 'area': skin.Mass(), 'valid': valid,
                  'faces': sum(1 for _ in each(shape, TopAbs_FACE)),
@@ -413,7 +414,7 @@ def occ(request, say):
             fixed = ShapeFix_Shape(shape)
             fixed.Perform()
             facts['mended'] = BRepCheck_Analyzer(fixed.Shape()).IsValid()
-        return facts | place(shape)
+        return facts | place(shape, inside)
 
     def read(path, shells=False):
         if not pathlib.Path(path).exists():
@@ -438,7 +439,8 @@ def occ(request, say):
             if one.Location().IsIdentity():
                 at = solids[index]['centre']
             else:
-                spot = plain_volume(one).CentreOfMass()
+                # Where the file puts this one of alike solids.
+                spot = gp_Pnt(*solids[index]['centre']).Transformed(one.Location().Transformation())
                 at = [spot.X(), spot.Y(), spot.Z()]
             solids[index]['centres'].append(at)
         loose = sum(1 for _ in each(whole, TopAbs_FACE, TopAbs_SOLID))
@@ -1128,14 +1130,15 @@ def judge(facts, key=None):
     if whole_count and not unread:
         # A body made a solid beyond the file's solids is one of its shells: one that OpenCASCADE
         # finds closed, or else one of the same number of faces.
-        spare = collections.Counter(body['faces'] for body in extra) & collections.Counter(said['shells'])
-        if ocp_solids and len(extra) - len(shells) > sum(spare.values()):
+        made = extra if held[0] > said['solids'] else []
+        spare = collections.Counter(body['faces'] for body in made) & collections.Counter(said['shells'])
+        if ocp_solids and len(made) - len(shells) > sum(spare.values()):
             lose('opens', 'a solid the file does not have')
         # Every face of every surface is in a surface body, or in the solid made of its shell.
         sheets = sum(body.get('faces', 0) for body in bodies if not body['solid'])
-        if sheets + sum(body.get('faces', 0) for body in extra) < shell_faces + curves:
+        if sheets + sum(body.get('faces', 0) for body in made) < shell_faces + curves:
             lose('opens', 'a face of a loose surface is left out' + told)
-        elif extra and not ocp_solids and sheets < shell_faces + curves:
+        elif made and not ocp_solids and sheets < shell_faces + curves:
             unjudged('opens', NOT_WHOLE)
     if unread and not by['part-refused']:
         for item in ('shape', 'draws', 'tolerance'):
@@ -1437,55 +1440,113 @@ def report(document, results, engine):
 # --- planted faults ------------------------------------------------------------------------
 
 def planted_files(folder):
-    """A good file of two bodies, and copies with one fault each."""
-    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    """Good files, and copies with one fault each."""
+    from OCP.BRep import BRep_Builder
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse
+    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace, BRepBuilderAPI_Sewing
     from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
-    from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
+    from OCP.gp import gp_Ax2, gp_Dir, gp_Pln, gp_Pnt
     from OCP.STEPControl import STEPControl_AsIs, STEPControl_Writer
-    from OCP.BRepBuilderAPI import BRepBuilderAPI_MakeFace
-    from OCP.gp import gp_Pln
+    from OCP.TopAbs import TopAbs_FACE
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopoDS import TopoDS_Compound
+    folder = pathlib.Path(folder)
     drill = lambda radius, x: BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, 10, 0), gp_Dir(0, 0, 1)), radius, 20).Shape()
-    plate = lambda radius, x=12: BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(40, 20, 8).Shape(), drill(radius, x)).Shape()
-    post = lambda x: BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, 10, 0), gp_Dir(0, 0, 1)), 6, 15).Shape()
-    loose = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 60, 0), gp_Dir(0, 0, 1)), 0, 30, 0, 10).Face()
+    plate = lambda radius=5, x=12: BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(40, 20, 8).Shape(), drill(radius, x)).Shape()
+    post = lambda x=60: BRepPrimAPI_MakeCylinder(gp_Ax2(gp_Pnt(x, 10, 0), gp_Dir(0, 0, 1)), 6, 15).Shape()
+    box = lambda x, y=0: BRepPrimAPI_MakeBox(gp_Pnt(x, y, 0), 10, 10, 10)
+    sheet = BRepBuilderAPI_MakeFace(gp_Pln(gp_Pnt(0, 60, 0), gp_Dir(0, 0, 1)), 0, 30, 0, 10).Face()
+
+    def faces(shape):
+        explorer = TopExp_Explorer(shape, TopAbs_FACE)
+        while explorer.More():
+            yield explorer.Current()
+            explorer.Next()
+
+    def sewn(some):
+        sewing = BRepBuilderAPI_Sewing()
+        for face in some:
+            sewing.Add(face)
+        sewing.Perform()
+        return sewing.SewedShape()
 
     def write(name, *shapes):
         writer = STEPControl_Writer()
         for shape in shapes:
             writer.Transfer(shape, STEPControl_AsIs)
-        writer.Write(str(pathlib.Path(folder) / f'{name}.step'))
-    write('good', plate(5), post(60))
-    write('missing-body', plate(5))
-    # About 1% of the plate: a wrong volume that nobody sees in a picture.
-    write('wrong-volume', plate(5.225), post(60))
+        writer.Write(str(folder / f'{name}.step'))
+
+    def less(source, name, kind, which=0, count=1):
+        """The file with faces left out of its `which`th shell of this kind."""
+        text = (folder / f'{source}.step').read_text()
+        found = list(re.finditer(kind + r"\s*\(\s*'[^']*'\s*,\s*\(([^)]*)\)", text))[which]
+        left = found[1].split(',')[count:]
+        (folder / f'{name}.step').write_text(text[:found.start(1)] + ','.join(left) + text[found.end(1):])
+
+    write('good', plate(), post())
+    write('missing-body', plate())
+    less('good', 'missing-face', 'CLOSED_SHELL')
+    # About 0.4% and 0.3% of the plate: wrong volumes that nobody sees in a picture.
+    write('wrong-volume', plate(5.1), post())
+    write('volume-03', plate(5.0685), post())
     # The same bodies by every size they have.
-    write('moved-body', plate(5), post(90))
-    write('moved-bore', plate(5, 28), post(60))
-    write('with-surface', plate(5), post(60), loose)
-    text = (pathlib.Path(folder) / 'good.step').read_text()
-    shell = re.search(r"CLOSED_SHELL\s*\(\s*'[^']*'\s*,\s*\(([^)]*)\)", text)
-    faces = shell[1].split(',')
-    (pathlib.Path(folder) / 'missing-face.step').write_text(
-        text[:shell.start(1)] + ','.join(faces[1:]) + text[shell.end(1):])
+    write('moved-body', plate(), post(90))
+    write('moved-1mm', plate(), post(61))
+    write('moved-bore', plate(5, 28), post())
+    write('with-surface', plate(), post(), sheet)
+    write('touching', box(0).Shape(), box(10).Shape())
+    write('fused', BRepAlgoAPI_Fuse(box(0).Shape(), box(10).Shape()).Shape())
+    write('solid-as-loose', plate(), *faces(post()))
+    write('solid-one-face-only', plate(), next(faces(post())))
+    # Surface models: a closed box shell, an open one of three faces, and one of two pieces.
+    open_shell = sewn(list(faces(box(100).Shape()))[:3])
+    write('sheet-only-closed', box(80).Shell())
+    write('mixed', plate(), box(80).Shell())
+    write('mixed-open', plate(), box(80).Shell(), open_shell)
+    write('solid-and-sheet', plate(), sheet)
+    pair, builder = TopoDS_Compound(), BRep_Builder()
+    builder.MakeCompound(pair)
+    for at in (100, 130):
+        builder.Add(pair, sewn(list(faces(box(at).Shape()))[:3]))
+    write('two-sheets', plate(), pair)
+    less('sheet-only-closed', 'surface-face-less', 'CLOSED_SHELL')
+    less('mixed', 'mixed-surface-face-less', 'CLOSED_SHELL', which=1)
+    less('mixed-open', 'open-face-less', 'OPEN_SHELL')
+    less('mixed-open', 'open-two-faces-less', 'OPEN_SHELL', count=2)
+    write('sheet-gone-solid-twice', plate(), plate())
+    write('sheet-became-solid', plate(), box(0, 60).Shape())
+
+
+# Each planted file, the good file OpenCASCADE reads, and the item it must lose. None: full marks.
+PLANTED = (
+    ('good', 'good', None), ('missing-body', 'good', 'opens'), ('missing-face', 'good', 'opens'),
+    ('wrong-volume', 'good', 'shape'), ('volume-03', 'good', 'shape'), ('moved-body', 'good', 'shape'),
+    ('moved-1mm', 'good', 'shape'), ('moved-bore', 'good', 'shape'), ('fused', 'touching', 'opens'),
+    ('solid-as-loose', 'good', 'opens'), ('solid-one-face-only', 'good', 'opens'),
+    # A good file that lost its surface, beside the file that has it.
+    ('good', 'with-surface', 'opens'),
+    ('sheet-only-closed', 'sheet-only-closed', None), ('mixed', 'mixed', None), ('mixed-open', 'mixed-open', None),
+    ('solid-and-sheet', 'solid-and-sheet', None), ('two-sheets', 'two-sheets', None),
+    ('surface-face-less', 'sheet-only-closed', 'opens'), ('mixed-surface-face-less', 'mixed', 'opens'),
+    ('open-face-less', 'mixed-open', 'opens'), ('open-two-faces-less', 'mixed-open', 'opens'),
+    ('sheet-gone-solid-twice', 'solid-and-sheet', 'opens'), ('sheet-became-solid', 'solid-and-sheet', 'opens'),
+)
 
 
 def planted(soliddraft, python):
-    """Breaks a good file and asks whether the score sees it. OpenCASCADE reads the good one."""
-    wanted = {'good': None, 'missing-body': 'opens', 'missing-face': 'opens', 'wrong-volume': 'shape',
-              'moved-body': 'shape', 'moved-bore': 'shape', 'missing-surface': 'opens'}
+    """Breaks good files and asks whether the score sees it, and whether the good ones keep it."""
     passed = True
     with tempfile.TemporaryDirectory(prefix='step-planted-') as folder:
         subprocess.run([str(python), __file__, 'planted-files', folder], check=True)
-        for name, item in wanted.items():
-            # The good file is the one that lost a surface, beside the file that has it.
-            file, truth = ('good', 'with-surface') if name == 'missing-surface' else (name, 'good')
-            facts = look(pathlib.Path(folder) / f'{file}.step', soliddraft, python, 300, 4096,
+        for name, truth, item in PLANTED:
+            facts = look(pathlib.Path(folder) / f'{name}.step', soliddraft, python, 300, 4096,
                          truth=pathlib.Path(folder) / f'{truth}.step')
             points, why = judge(facts)
             seen = [i for i in ITEMS if points[i] is False]
-            fine = not seen and points['hole'] is True if item is None else item in seen
+            fine = not seen and 'unjudged' not in why if item is None else item in seen
             passed &= fine
-            print(f"{'ok' if fine else 'NOT SEEN'}: {name}: {json.dumps(why) if why else 'full marks'}", flush=True)
+            print(f"{'ok' if fine else 'WRONG'}: {name} beside {truth}, {'keeps every point' if item is None else 'loses ' + item}: "
+                  f"{json.dumps(why) if why else 'full marks'}", flush=True)
             if not fine:
                 print(json.dumps(facts))
     return passed

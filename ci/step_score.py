@@ -716,7 +716,7 @@ def look(source, soliddraft, python, seconds, megabytes, truth=None, key=None):
             why = judge(facts, key)[1]
             fine = (why.get('shape', '').startswith(('volume', 'area'))
                     or why.get('shape') in (MOVED, OUTLINE, WRITTEN_MOVED, WRITTEN_VOLUME)
-                    or why.get('unjudged') in (NO_VOLUME, NO_AREA) or why.get('hole') == SIZE)
+                    or why.get('unjudged') in (NO_VOLUME, NO_AREA, NO_PLACE) or why.get('hole') == SIZE)
         except Exception:
             fine = False
         if fine:
@@ -742,6 +742,7 @@ NOT_WHOLE = 'OpenCASCADE does not read the file whole'
 NO_MESH = 'OpenCASCADE reads a body otherwise, and its mesh, which could say which is right, ran out of time'
 NO_VOLUME = 'the volumes differ by no more than the doubt of OpenCASCADE\'s own reading'
 NO_AREA = 'the area lies between OpenCASCADE\'s readings, or within its own error'
+NO_PLACE = 'a centre differs where OpenCASCADE does not find the volume well enough to say where the centre is'
 NO_SHELLS = "OpenCASCADE reads another number of closed surface shells than SolidDraft takes for solids"
 
 
@@ -811,7 +812,8 @@ def astray(ours, theirs):
     """Whether a body lies elsewhere than in OpenCASCADE's reading: of the part by itself, or where
     the file puts it. A part of an assembly is by itself here. 'outline': its box, which comes from
     triangles and not from any integral, is elsewhere. 'material': only its centre or how its
-    material is spread is. False: it is there."""
+    material is spread is. None: its centre differs, and no reading of it finds its volume well enough
+    to say where its centre is. False: it is there."""
     def boxed(at):
         return bool(ours.get('box') and at.get('box')) and any(
             math.dist(p, q) > BOX * math.dist(*at['box']) + MARGIN for p, q in zip(ours['box'], at['box']))
@@ -830,28 +832,37 @@ def astray(ours, theirs):
     readings = [theirs] if not mesh or near(theirs['volume'], mesh['volume']) else []
     if mesh:
         readings.append(theirs | {'inertia': None} | mesh)
-    readings = [at for at in readings if ours.get('volume') is None or near(ours['volume'], at['volume'])]
-    return 'material' if readings and all(off(at) for at in readings) and off(theirs['placed']) else False
+    witnesses = [at for at in readings if ours.get('volume') is None or near(ours['volume'], at['volume'])]
+    if not all(off(at) for at in witnesses or [theirs]) or not off(theirs['placed']):
+        return False
+    return 'material' if witnesses else None
 
 
 def pairs(bodies, solids):
-    """Each of our bodies with the solid nearest to it in place and size; each solid used once. How
-    far off a place is counts beside the body's reach, so a body elsewhere is never taken for the
-    nearer size. Mirror images share both, and only how their material is spread tells them apart."""
+    """Each of our bodies with the solid nearest to it in box, place and size; each solid used once.
+    The box counts first: it comes from triangles, and where an integral is broken, volume and centre
+    can point at another body. How far off a place is counts beside the body's reach, so a body
+    elsewhere is never taken for the nearer size. Mirror images share all of these, and only how their
+    material is spread tells them apart."""
     left = list(solids)
+    # By its integral and by its fine mesh, whichever is nearer.
+    readings = lambda one: [one, one | one['meshed']] if one.get('meshed') else [one]
 
     def off(body, solid):
-        size = sum(abs((body.get(what) or 0) - (solid.get(what) or 0))
-                   / max(solid.get(what) or 0, 1e-12) for what in ('volume', 'area'))
+        size = min(sum(abs((a.get(what) or 0) - (b.get(what) or 0))
+                       / max(b.get(what) or 0, 1e-12) for what in ('volume', 'area'))
+                   for a in readings(body) for b in readings(solid))
         if 'centre' not in body or 'centre' not in solid:
-            return round(size / CLOSE), 0.0
+            return 0, round(size / CLOSE), 0.0
 
-        def away(at):
+        def apart(at):
             reach = math.dist(*at['box']) if at.get('box') else 1.0
-            return sum(math.dist(p, q) for p, q in zip(
-                [body['centre'], *(body.get('box') or [])], [at['centre'], *(at.get('box') or [])])) / (reach or 1.0)
-        at = min((solid, solid['placed']), key=away)
-        return round((away(at) + size) / CLOSE), lean(body, at)
+            box = sum(math.dist(p, q) for p, q in zip(body.get('box') or [], at.get('box') or [])) / (reach or 1.0)
+            centre = min(math.dist(a['centre'], b['centre']) for a in readings(body) for b in readings(at))
+            return round(box / BOX), box + centre / (reach or 1.0)
+        at = min((solid, solid['placed']), key=apart)
+        box, away = apart(at)
+        return box, round((away + size) / CLOSE), lean(body, at)
     for body in sorted(bodies, key=lambda b: -(b.get('volume') or 0)):
         best = min(left, key=lambda solid: off(body, solid), default=None)
         if best is not None:
@@ -1160,6 +1171,8 @@ def judge(facts, key=None):
             lose('shape', OUTLINE if math.dist(body['centre'], solid['centre']) <= CLOSE * math.dist(*solid['box']) else MOVED)
         elif off and believed(solid):
             lose('shape', MOVED)
+        elif off is None:
+            unjudged('shape', NO_PLACE)
 
     # What SolidDraft itself cannot weigh is lost, whatever OpenCASCADE makes of it.
     for body in solids:
@@ -1228,6 +1241,8 @@ def judge(facts, key=None):
                     off = astray(a, solid)
                     if off == 'outline' or off and believed(solid):
                         lose('shape', WRITTEN_MOVED)
+                    elif off is None:
+                        unjudged('shape', NO_PLACE)
                 if unsure:
                     unjudged('shape', NO_VOLUME)
         whole = by['whole'].get(None)

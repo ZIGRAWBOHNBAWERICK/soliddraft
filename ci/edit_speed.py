@@ -35,8 +35,6 @@ CALIBRATION_ROUNDS = 7
 # and it lost all pairs but one: a shared machine stalls now and then. In 18 runs before this
 # was written no median rose by more than 3.3 percent.
 LONGER, NOTICED_MS, LUCKY_PAIRS = 1.1, 20, 1
-PIN = re.compile(r'pub const CATALLAX_REVISION: &str = "([0-9a-f]{40})";')
-PIN_SOURCE = "crates/soliddraft-kernel-catallax/src/lib.rs"
 
 
 def load(path, name):
@@ -53,10 +51,12 @@ def checkout(root, sha):
 def build(args):
     """Builds both revisions in one checkout and target, so only their difference recompiles."""
     root, kernels = args.app, {}
+    # Read from this revision of the script; the manifest it reads is the checked out one.
+    release = load(pathlib.Path(__file__).resolve().parent.parent / "packaging/release.py", "release")
     args.binaries.mkdir(parents=True)
     for revision, sha in (("baseline", os.environ["BASE_SHA"]), ("candidate", os.environ["HEAD_SHA"])):
         checkout(root, sha)
-        kernels[revision] = PIN.search((root / PIN_SOURCE).read_text())[1]
+        kernels[revision] = release.catallax_revision(root)
         subprocess.run(["cargo", "build", "--release", "--locked", "-p", "soliddraft-cli"], cwd=root, check=True)
         (args.binaries / revision).write_bytes((root / "target/release/soliddraft").read_bytes())
         (args.binaries / revision).chmod(0o755)

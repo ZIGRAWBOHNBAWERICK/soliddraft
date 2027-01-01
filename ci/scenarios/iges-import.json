@@ -29,8 +29,8 @@
           "equals": "e96ef5fee3823c917e0b504586ea4c9598323207b86c9697081bb76b28408996"
         },
         {
-          "pointer": "/result/proposals",
-          "equals": []
+          "pointer": "/result/bodies",
+          "equals": 1
         },
         {
           "pointer": "/summary/features",
@@ -85,7 +85,7 @@
           "equals": "catallax-import-repair/2"
         },
         {
-          "pointer": "/summary/features/0/record/changes",
+          "pointer": "/summary/features/0/record/face_tolerances",
           "equals": []
         },
         {

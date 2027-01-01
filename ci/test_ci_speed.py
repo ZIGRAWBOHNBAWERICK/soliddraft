@@ -83,7 +83,7 @@ class RunnerHealth(unittest.TestCase):
     def select(self, **overrides):
         values = dict(event={}, actor='BohnBawerick', starter='BohnBawerick',
                       repository='ZIGRAWBOHNBAWERICK/soliddraft', boat_enabled='true',
-                      boat_at='1000', bohn_at='1000', blade_at='1000', now=1001)
+                      boat_at='1000', bohn_at='1000', blade_at='1000', now=1001, local_enabled='true')
         values.update(overrides)
         return selection.runners(**values)
 
@@ -106,6 +106,17 @@ class RunnerHealth(unittest.TestCase):
         self.assertEqual(self.select(boat_enabled='false')['plain_jobs'], '4')
         for stamp in (None, '', '0', '1002', 'bad', '101'):
             self.assertEqual(self.select(blade_at=stamp)['blade'], ['ubuntu-latest'])
+
+    def test_the_local_switch_keeps_every_job_off_the_owners_machines(self):
+        for switch in ('false', '', None):
+            with self.subTest(switch=switch):
+                chosen = self.select(local_enabled=switch, boat_enabled='false')
+                for key in ('blade', 'archive', 'plain'):
+                    self.assertEqual(chosen[key], ['ubuntu-latest'])
+        # Boat has its own switch.
+        self.assertEqual(self.select(local_enabled='false')['plain'], ['boat-large'])
+        workflow = (ROOT / '.github/workflows/hosted.yml').read_text()
+        self.assertIn('USE_LOCAL_RUNNERS: ${{ vars.USE_LOCAL_RUNNERS }}', workflow)
 
     def test_health_expires_and_future_or_malformed_values_fail_closed(self):
         for stamp in (None, '', 'no', '1001', '0', '100.0'):

@@ -150,6 +150,7 @@ fn coarser_hint(a: &Args, error: String) -> String {
         None => refusal(&error),
     };
     if coarsen {
+        let error = error.trim_end_matches('.');
         format!(
             "{error}. No files were written. Try --accuracy-mm <mm> with an explicitly coarser value; larger values allow more deviation and leave saved settings unchanged."
         )

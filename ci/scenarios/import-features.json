@@ -10,8 +10,12 @@
       },
       "checks": [
         {
-          "pointer": "/result/proposals/0/disposition",
-          "equals": "auto"
+          "pointer": "/result/bodies",
+          "equals": 1
+        },
+        {
+          "pointer": "/summary/features",
+          "equals": []
         }
       ]
     },
@@ -83,7 +87,7 @@
       "tool": "chamfer",
       "arguments": {
         "edges": [
-          "Import1 \u00b7 Edge 11"
+          "Import1 \u00b7 Edge 7"
         ],
         "distance": 1.5
       },

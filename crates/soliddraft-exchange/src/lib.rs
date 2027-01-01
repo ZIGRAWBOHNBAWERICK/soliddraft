@@ -313,8 +313,8 @@ pub fn export_step_with_pmi(
     name: &str,
     pmi: &soliddraft_kernel_api::pmi::PmiForStep,
 ) -> Result<Export, ExportError> {
-    let (mut out, views) = step(kernel, body, name, Some(pmi))?;
-    out.pmi = Some(PmiExported { items: pmi.pmi.items.len(), left_out: Vec::new(), views });
+    let (mut out, views, faces) = step(kernel, body, name, Some(pmi))?;
+    out.pmi = Some(PmiExported { items: pmi.pmi.items.len(), left_out: Vec::new(), views, faces });
     Ok(out)
 }
 

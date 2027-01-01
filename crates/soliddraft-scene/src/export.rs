@@ -34,6 +34,7 @@ mod sdf;
 mod tests;
 mod urdf;
 mod usd;
+mod usd_read;
 mod values;
 mod xml;
 

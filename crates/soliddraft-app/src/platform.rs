@@ -90,18 +90,22 @@ pub fn open_script(extensions: &[&str]) -> Option<Result<(String, Vec<u8>), Stri
     }
 }
 
-/// Asks for an edited URDF or MJCF file and reads it. In the browser the file arrives
-/// later through [`take_upload`], for [`Purpose::RobotValues`].
+/// The endings of the robot files simulator values are read from.
+const ROBOT_FILES: &[&str] = &["urdf", "xml", "sdf", "usd", "usda", "usdc", "usdz"];
+
+/// Asks for an edited robot file and reads it. In the browser the file arrives later
+/// through [`take_upload`], for [`Purpose::RobotValues`].
 pub fn open_robot_file() -> Option<Result<(String, Vec<u8>), String>> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let path = open_path("Read simulator values", "Robot file", &["urdf", "xml"])?;
-        let name = path.file_name()?.to_string_lossy().into_owned();
+        let path = open_path("Read simulator values", "Robot file", ROBOT_FILES)?;
+        // The whole path: an OpenUSD file may lay its changes over files beside it.
+        let name = path.to_str()?.to_owned();
         Some(std::fs::read(&path).map_err(|e| format!("Cannot read {name}: {e}")).map(|bytes| (name, bytes)))
     }
     #[cfg(target_arch = "wasm32")]
     {
-        crate::web::upload(&["urdf", "xml"], false, Purpose::RobotValues);
+        crate::web::upload(ROBOT_FILES, false, Purpose::RobotValues);
         None
     }
 }

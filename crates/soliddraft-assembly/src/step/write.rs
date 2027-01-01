@@ -108,8 +108,11 @@ impl StepPlan {
         let mut wanted: BTreeMap<DocumentId, BTreeSet<String>> = BTreeMap::new();
         for node in &self.nodes {
             if let Node::Assembly { pmi, .. } = node {
-                for face in pmi.items.iter().flat_map(|item| item.faces()) {
-                    wanted.entry(face.part).or_default().insert(face.key.clone());
+                for item in &pmi.items {
+                    let _ = item.try_map(|face: &AssemblyFace| {
+                        wanted.entry(face.part).or_default().insert(face.key.clone());
+                        Ok::<_, std::convert::Infallible>(())
+                    });
                 }
             }
         }

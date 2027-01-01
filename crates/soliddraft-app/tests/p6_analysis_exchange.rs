@@ -145,7 +145,14 @@ fn model_cases(dir: &Path) {
     assert_eq!(output["approximate"], true, "{output}");
     let session = housing.drawing.session.as_ref().unwrap();
     assert!(
-        session.doc.drawing.sheets[0].views.iter().any(|view| view.geometry.curves.iter().any(|curve| curve.uncertain))
+        session.doc.drawing.sheets[0].views.iter().any(|view| view.geometry.curves.iter().any(|curve| curve.visible))
+    );
+    assert!(
+        session.doc.drawing.sheets[0].views.iter().all(|view| view
+            .geometry
+            .curves
+            .iter()
+            .all(|curve| !curve.uncertain))
     );
 
     let analytic = drawing(&mut countersink, dir, "countersink");

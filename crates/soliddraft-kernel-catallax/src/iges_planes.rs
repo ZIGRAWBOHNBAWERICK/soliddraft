@@ -250,13 +250,25 @@ fn spherical(entity: &Entity, entities: &[Entity]) -> Option<Sphere> {
     let z = number(curve_entity.params.first()?)?;
     let centre = [number(curve_entity.params.get(1)?)?, number(curve_entity.params.get(2)?)?, z];
     let start = [number(curve_entity.params.get(3)?)?, number(curve_entity.params.get(4)?)?, z];
+    let end = [number(curve_entity.params.get(5)?)?, number(curve_entity.params.get(6)?)?, z];
     let centre = transform_point(centre, curve_entity, entities)?;
     let start = transform_point(start, curve_entity, entities)?;
+    let end = transform_point(end, curve_entity, entities)?;
     let dx = start[0] - centre[0];
     let dy = start[1] - centre[1];
     let dz = start[2] - centre[2];
     let radius = (dx * dx + dy * dy + dz * dz).sqrt();
     if !(radius.is_finite() && radius > 0.0) {
+        return None;
+    }
+    let along_axis = |point: [f64; 3], origin: [f64; 3]| {
+        let v = [point[0] - origin[0], point[1] - origin[1], point[2] - origin[2]];
+        let t = v[0] * axis[0] + v[1] * axis[1] + v[2] * axis[2];
+        let near = [origin[0] + t * axis[0], origin[1] + t * axis[1], origin[2] + t * axis[2]];
+        let off = [point[0] - near[0], point[1] - near[1], point[2] - near[2]];
+        (off[0] * off[0] + off[1] * off[1] + off[2] * off[2]).sqrt()
+    };
+    if along_axis(start, a) > 1e-5 || along_axis(end, a) > 1e-5 {
         return None;
     }
     // The generatrix circle's centre must lie on the axis; that point is the sphere's centre.

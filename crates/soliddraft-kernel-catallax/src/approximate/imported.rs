@@ -60,7 +60,6 @@ impl Approximate {
             }),
             recipe_built: false,
             rounding_mm: None,
-            recipe_origins: BTreeMap::new(),
             faces,
             edges,
             vertices,

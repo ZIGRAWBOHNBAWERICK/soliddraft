@@ -581,11 +581,8 @@ impl State {
 
     fn edge_edit_refs(&self, body: BodyId, edges: &[EdgeId]) -> KernelResult<Vec<catallax_recipe::EdgeRef>> {
         if let Some(source) = &self.get(body)?.approximate {
-            if source.recipe_origins.is_empty() {
-                let step = self.step(body)?;
-                return edges.iter().map(|&edge| source.standing_edge(&step, body, edge)).collect();
-            }
-            return edges.iter().map(|&edge| source.edge_ref(body, edge)).collect();
+            let step = self.step(body)?;
+            return edges.iter().map(|&edge| source.standing_edge(&step, body, edge)).collect();
         }
         let solid = self.feature_solid(body)?;
         edges.iter().map(|&edge| solid.edge_ref(edge, body)).collect()

@@ -119,8 +119,6 @@ pub(crate) struct Approximate {
     recipe_built: bool,
     /// The rounding of the body's written file, where it has one.
     rounding_mm: Option<Rational>,
-    /// The engine origins of each face, for naming an edge in a replayed recipe.
-    pub(crate) recipe_origins: BTreeMap<FaceId, Vec<catallax_recipe::Origin>>,
     pub faces: BTreeMap<String, FaceId>,
     pub edges: BTreeMap<String, EdgeId>,
     pub vertices: BTreeMap<String, VertexId>,
@@ -218,7 +216,6 @@ impl Approximate {
             geometry: Geometry::Sheet(Box::new(sheet)),
             recipe_built: false,
             rounding_mm: None,
-            recipe_origins: BTreeMap::new(),
             face_origins: BTreeMap::new(),
             samples: crate::MeshCache::new(),
             topology: OnceLock::new(),
@@ -408,7 +405,6 @@ impl Approximate {
             geometry: Geometry::Direct(Arc::new(solid)),
             recipe_built: false,
             rounding_mm: None,
-            recipe_origins: BTreeMap::new(),
             faces,
             edges,
             vertices,
@@ -471,38 +467,6 @@ impl Approximate {
         let origin = exact(&plane.origin.x, &plane.origin.y, &plane.origin.z);
         let (Some(normal), Some(origin)) = (normal, origin) else { return Ok(None) };
         Ok(Some((normal, origin, face.sense == catallax_topology::Sense::Same)))
-    }
-
-    /// Resolves a picked edge against the numerical definition, not against a
-    /// replay of its exact ancestors.
-    pub(crate) fn edge_ref(&self, body: BodyId, edge: EdgeId) -> KernelResult<catallax_recipe::EdgeRef> {
-        if self.recipe_origins.is_empty() {
-            return Err(self.needs_exact());
-        }
-        let key = self
-            .edges
-            .iter()
-            .find_map(|(key, id)| (*id == edge).then_some(key))
-            .ok_or(KernelError::UnknownEdge { body, edge })?;
-        let topology = self.topology()?;
-        let info = topology.edge(edge).ok_or(KernelError::UnknownEdge { body, edge })?;
-        let mut faces = info.faces.clone();
-        faces.sort_unstable();
-        faces.dedup();
-        faces.sort_by_key(|face| self.face_origins.get(face));
-        let mut origins =
-            faces.iter().filter_map(|face| self.recipe_origins.get(face)?.first()).map(crate::native::pattern);
-        let [Some(a), Some(b)] = [origins.next(), origins.next()] else {
-            return Err(KernelError::InvalidInput("Pick an edge between two faces".into()));
-        };
-        let sample = self.sample(&catallax_mesh::MeshOptions::default())?;
-        let near = sample
-            .edges
-            .iter()
-            .find(|e| &e.edge == key)
-            .and_then(|e| e.vertices.get(e.vertices.len() / 2))
-            .and_then(|&v| crate::native::exact_point(sample.positions[v]));
-        Ok(catallax_recipe::EdgeRef { between: [a, b], touching: vec![], near })
     }
 
     pub(crate) fn kind(&self) -> BodyKind {

@@ -182,6 +182,8 @@ struct Laid {
     reference: DocRef,
     /// Its file on disk, after any copy the write made.
     file: PathBuf,
+    /// Whether the written holes went into a copy of the part file.
+    copied: bool,
     /// The root components that place it.
     placing: BTreeSet<ComponentId>,
     change: Option<FileChange>,
@@ -451,9 +453,13 @@ impl AssemblyDocument {
         let mut renamed = Vec::new();
         let mut laid_refs: BTreeMap<DocumentId, DocRef> = BTreeMap::new();
         let mut part_files: BTreeMap<DocumentId, PathBuf> = BTreeMap::new();
+        let mut copied_parts: BTreeSet<DocumentId> = BTreeSet::new();
         let mut nested_shows: BTreeMap<Owner, Vec<(ComponentId, Option<u32>, Option<ConfigurationId>)>> =
             BTreeMap::new();
         for (original, one) in laid {
+            if one.copied {
+                copied_parts.insert(original);
+            }
             laid_refs.insert(original, one.reference.clone());
             part_files.insert(original, one.file.clone());
             if let Some(id) = one.reference.id {
@@ -516,6 +522,9 @@ impl AssemblyDocument {
             }
             for source in &mut container.sources {
                 let Some(id) = source.document.id else { continue };
+                if copied_parts.contains(&id) {
+                    continue;
+                }
                 let Some(reference) = laid_refs.get(&id) else { continue };
                 source.document.pinned = reference.pinned.clone();
                 if let Some(file) = part_files.get(&id) {
@@ -833,6 +842,7 @@ impl AssemblyDocument {
         let mut laid = Laid {
             reference: opened.reference,
             file: opened.file.clone(),
+            copied: copies,
             placing: stands.iter().filter(|s| s.owner.is_root()).map(|s| s.component).collect(),
             change: None,
             shows,

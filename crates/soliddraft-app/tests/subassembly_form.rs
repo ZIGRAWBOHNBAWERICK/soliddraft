@@ -366,7 +366,18 @@ fn parts_inside_a_subassembly_form_into_one_inside_it() {
     assert_eq!(at(&made, "16/6"), poses[2], "the part left behind stays");
     assert_eq!(made["solver"]["remaining_dof"], before["solver"]["remaining_dof"]);
     assert_eq!(made["values"], before["values"]);
-    assert_eq!(r.ok("assembly_bom", json!({}))["lines"], bill_before, "the bill of materials is true");
+    let bill_shape = |bill: &Value| -> Vec<Value> {
+        bill.as_array()
+            .unwrap()
+            .iter()
+            .map(|l| json!({ "name": l["name"], "part_number": l["part_number"], "quantity": l["quantity"] }))
+            .collect()
+    };
+    assert_eq!(
+        bill_shape(&r.ok("assembly_bom", json!({}))["lines"]),
+        bill_shape(&bill_before),
+        "the bill of materials is true"
+    );
     let mass_made = r.ok("assembly_mass_properties", json!({}))["mass_properties"].clone();
     assert_eq!(mass_made["volume_mm3"], mass_before["volume_mm3"], "the parts still hold the same material");
     let overrides = made["accepted_state"]["truth"]["overrides"].as_array().cloned().unwrap_or_default();

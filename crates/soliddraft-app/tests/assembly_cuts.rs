@@ -374,3 +374,109 @@ fn a_hole_series_two_subassemblies_deep_asks_only_about_other_assemblies() {
     assert!((volume(&mut state) - holed).abs() < 0.5, "{}", volume(&mut state));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Holes into a plate under a sub-assembly that another assembly holds too. That other assembly
+/// keeps its plate unless the user writes anyway, whichever file holds the sub-assembly there.
+#[test]
+fn a_hole_series_leaves_a_sub_assembly_another_assembly_holds() {
+    let square = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 40, "height": 40 });
+    let holed = 16000.0 - PI / 4.0 * 5.0 * (6.6 * 6.6 + 25.0);
+    let drilled = 8000.0 - PI / 4.0 * 5.0 * 6.6 * 6.6;
+    for (through_mid, answer) in [
+        (false, None),
+        (false, Some("new_configuration")),
+        (false, Some("write_anyway")),
+        (false, Some("save_copy")),
+        (true, None),
+        (true, Some("save_copy")),
+    ] {
+        let dir: PathBuf = std::env::temp_dir().join(format!("soliddraft-app-held-sub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut state = AppState::new(soliddraft_app::startup::new_document());
+        let [one, two] = ["p1", "p2"].map(|name| dir.join(format!("{name}.dwprt")));
+        for part in [&one, &two] {
+            tool(&mut state, "new_part", json!({}));
+            tool(&mut state, "sketch", json!({ "plane": "top", "shapes": [square] }));
+            tool(&mut state, "extrude", json!({ "sketch": "Sketch1", "depth": 5, "flip": false }));
+            tool(&mut state, "save", json!({ "path": part }));
+        }
+        let [sub, mid, other, root] = ["s", "mid", "other", "root"].map(|name| dir.join(format!("{name}.dwasm")));
+        // A new assembly at `path` that holds `file` alone.
+        let holding = |state: &mut AppState, path: &Path, file: &Path| {
+            tool(state, "open", json!({ "path": file }));
+            tool(state, "make_assembly", json!({}));
+            if file.extension().is_some_and(|e| e == "dwasm") {
+                let summary = tool(state, "model_summary", json!({}));
+                let held = summary["assembly"]["occurrences"].as_object().unwrap().keys().next().unwrap().clone();
+                tool(state, "insert_component", json!({ "paths": [file] }));
+                tool(state, "assembly_delete_component", json!({ "paths": [held] }));
+            }
+            tool(state, "assembly_save", json!({ "path": path }));
+        };
+        tool(&mut state, "open", json!({ "path": two }));
+        tool(&mut state, "make_assembly", json!({}));
+        tool(&mut state, "assembly_save", json!({ "path": sub }));
+        let insert = |state: &mut AppState, file: &Path, z: i32| {
+            let placement = json!({ "translation": [0, 0, z], "rotation": [0, 0, 0, 1] });
+            tool(state, "insert_component", json!({ "paths": [file], "placement": placement }));
+        };
+        let above = |state: &mut AppState, path: &Path, child: &Path| {
+            tool(state, "open", json!({ "path": one }));
+            tool(state, "make_assembly", json!({}));
+            let summary = tool(state, "model_summary", json!({}));
+            let held = summary["assembly"]["occurrences"].as_object().unwrap().keys().next().unwrap().clone();
+            insert(state, child, 0);
+            tool(state, "assembly_delete_component", json!({ "paths": [held] }));
+            tool(state, "assembly_save", json!({ "path": path }));
+        };
+        above(&mut state, &mid, &sub);
+        above(&mut state, &other, if through_mid { &mid } else { &sub });
+        tool(&mut state, "open", json!({ "path": one }));
+        tool(&mut state, "make_assembly", json!({}));
+        insert(&mut state, &mid, 5);
+        tool(&mut state, "assembly_save", json!({ "path": root }));
+        // The part tab lets go of p2, which is written.
+        tool(&mut state, "new_part", json!({}));
+        tool(&mut state, "open", json!({ "path": root }));
+        let summary = tool(&mut state, "model_summary", json!({}));
+        let parts: Vec<&serde_json::Value> =
+            summary["assembly"]["occurrences"].as_object().unwrap().values().filter(|v| v["kind"] == "part").collect();
+        let deep = parts.iter().find(|v| v["path"].as_str().unwrap().contains('/')).unwrap()["path"].clone();
+        let flat = parts.iter().find(|v| !v["path"].as_str().unwrap().contains('/')).unwrap()["path"].clone();
+
+        let files = [&one, &two, &sub, &mid, &other];
+        let before = files.map(|file| std::fs::read(file).unwrap());
+        let mut series =
+            json!({ "path": deep, "point": [10, 5, 10], "parts": [deep, flat], "size": "M6", "into": "parts" });
+        if let Some(answer) = answer {
+            series["used_elsewhere"] = json!(answer);
+        }
+        let made = tool(&mut state, "assembly_hole_series", series);
+        assert!((volume(&mut state) - holed).abs() < 0.5, "{answer:?}: {} {made}", volume(&mut state));
+        let anyway = answer == Some("write_anyway");
+        assert_eq!(std::fs::read(&sub).unwrap() == before[2], !anyway, "{answer:?}: {made}");
+        assert_eq!(dir.join("s (holes).dwasm").exists(), !anyway, "{answer:?}: {made}");
+        assert_eq!(std::fs::read(&other).unwrap(), before[4], "{answer:?}: {made}");
+
+        tool(&mut state, "undo", json!({}));
+        assert!((volume(&mut state) - 16000.0).abs() < 1.0, "{answer:?}: {}", volume(&mut state));
+        assert_eq!(files.map(|file| std::fs::read(file).unwrap()), before, "{answer:?}");
+        assert!(!dir.join("s (holes).dwasm").exists(), "{answer:?}");
+        tool(&mut state, "redo", json!({}));
+        assert!((volume(&mut state) - holed).abs() < 0.5, "{answer:?}: {}", volume(&mut state));
+        tool(&mut state, "assembly_save", json!({ "path": root }));
+
+        tool(&mut state, "open", json!({ "path": other }));
+        let summary = tool(&mut state, "model_summary", json!({}));
+        let stale = summary["assembly"]["components"].as_array().unwrap().iter().any(|c| c["status"] != "current");
+        if stale {
+            tool(&mut state, "assembly_update", json!({}));
+        }
+        let wanted = if anyway { drilled } else { 8000.0 };
+        assert!((volume(&mut state) - wanted).abs() < 0.5, "{through_mid} {answer:?}: {}", volume(&mut state));
+        tool(&mut state, "open", json!({ "path": root }));
+        assert!((volume(&mut state) - holed).abs() < 0.5, "{answer:?}: {}", volume(&mut state));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

@@ -340,7 +340,7 @@ impl AssemblyDocument {
             }
             rewrite_paths(&mut root_truth, &in_root);
             let followed = self
-                .follow(&tree, &mut root_truth, &BTreeMap::new(), packages, |index, file| {
+                .follow(&tree, &mut root_truth, &BTreeMap::new(), packages, &Default::default(), |index, file| {
                     if index == held {
                         *file = container_new.clone();
                     } else if placing.contains(&index) {

@@ -331,7 +331,8 @@ impl AssemblyDocument {
             return refuse("save the assembly before writing holes into its parts");
         }
         let truth = self.assembly().clone();
-        let own = self.own_files(&self.subassembly_tree(&truth));
+        let tree = self.subassembly_tree(&truth);
+        let held = self.held_elsewhere(&tree);
         let mut plan: BTreeMap<DocumentId, SharedPart> = BTreeMap::new();
         for path in &new.parts {
             let home = home_from_path(self, path)?;
@@ -340,7 +341,7 @@ impl AssemblyDocument {
                 part.paths.push(path.clone());
                 continue;
             }
-            let (file, used_by) = self.file_and_users_at(&home.reference, &holder, &own)?;
+            let (file, used_by) = self.file_and_users_at(&home.reference, &holder, (&tree, &held))?;
             plan.insert(home.document, SharedPart { paths: vec![path.clone()], file, used_by });
         }
         Ok(WritePlan { parts: plan.into_values().collect() })
@@ -352,21 +353,16 @@ impl AssemblyDocument {
         self.plan_holes(&NewCut { name: Some(cut.name), start: cut.start, kind: cut.kind, parts: cut.parts })
     }
 
-    /// This assembly and the sub-assemblies of its tree: writing through them is no other use
-    /// of a part.
-    fn own_files(&self, tree: &Tree) -> BTreeSet<DocumentId> {
-        tree.files.iter().map(|f| f.id).chain([self.id()]).collect()
-    }
-
     /// Where a part's file is, and the other assemblies that use it: those where
     /// `soliddraft doc where-used` looks, the files' folders and the folders searched for
-    /// referenced documents, without `own`. `holder` is the assembly file that holds the
-    /// reference.
+    /// referenced documents. `holder` is the assembly file that holds the reference. This
+    /// assembly and the sub-assemblies of its `tree` are no other use of the part, but a
+    /// sub-assembly that an outside one holds (`held`) is, and so are those that hold it.
     fn file_and_users_at(
         &self,
         reference: &DocRef,
         holder: &Path,
-        own_files: &BTreeSet<DocumentId>,
+        (tree, held): (&Tree, &[Vec<PathBuf>]),
     ) -> Result<(PathBuf, Vec<PathBuf>), EditError> {
         let Some(own) = self.path().map(PathBuf::from) else {
             return refuse("save the assembly before writing holes into its parts");
@@ -380,22 +376,27 @@ impl AssemblyDocument {
             [&own, &file, holder].into_iter().filter_map(|p| p.parent().map(PathBuf::from)).collect();
         folders.extend(self.options.search.iter().cloned());
         let Some(id) = reference.id else { return Ok((file, Vec::new())) };
-        let used_by = FolderIndex::scan(folders)
+        let alone = tree.files.iter().zip(held).filter(|(_, users)| users.is_empty());
+        let own_files: BTreeSet<DocumentId> = alone.map(|(file, _)| file.id).chain([self.id()]).collect();
+        let mut used_by: BTreeSet<PathBuf> = FolderIndex::scan(folders)
             .where_used(id)
             .into_iter()
             .filter(|e| e.identity.kind == DocKind::Assembly && !own_files.contains(&e.identity.id))
             .map(|e| e.path.clone())
             .collect();
-        Ok((file, used_by))
+        // Those that hold a sub-assembly of this one use the part through it.
+        let through: Vec<PathBuf> = used_by.iter().filter_map(|p| tree.at(p)).flat_map(|i| held[i].clone()).collect();
+        used_by.extend(through);
+        Ok((file, used_by.into_iter().collect()))
     }
 
     fn open_to_write_at(
         &self,
         reference: &DocRef,
         holder: &Path,
-        own: &BTreeSet<DocumentId>,
+        elsewhere: (&Tree, &[Vec<PathBuf>]),
     ) -> Result<Opened, EditError> {
-        let (file, used_by) = self.file_and_users_at(reference, holder, own)?;
+        let (file, used_by) = self.file_and_users_at(reference, holder, elsewhere)?;
         // The part tab's own save would take the holes out again.
         if self.options.open.iter().any(|d| Some(d.id) == reference.id) {
             let name = file.file_name().unwrap_or_default().to_string_lossy();
@@ -456,13 +457,13 @@ impl AssemblyDocument {
             .and_then(|d| d.kernel_source())
             .ok_or_else(|| EditError::Invalid("writing holes needs the model engine".into()))?;
         let tree = self.subassembly_tree(&truth);
-        let own = self.own_files(&tree);
+        let held = self.held_elsewhere(&tree);
         let mut laid = Vec::new();
         let mut taken = Vec::new();
         for document in documents {
             let Some(stand) = wants.stands.iter().find(|s| s.document == document) else { continue };
             let holder = self.holder_file(&truth, &stand.owner, &stand.owner_path)?;
-            let opened = self.open_to_write_at(&stand.reference, &holder, &own)?;
+            let opened = self.open_to_write_at(&stand.reference, &holder, (&tree, &held))?;
             let one = self.lay(&truth, &wants, &previous, opened, shared, source, &mut taken)?;
             laid.push((document, one));
         }
@@ -504,17 +505,32 @@ impl AssemblyDocument {
         }
         truth.prune_sources();
         retarget(&mut truth, &renamed);
-        let followed = self.follow(&tree, &mut truth, &rewritten, Vec::new(), |index, held| {
+        // A sub-assembly an outside one holds keeps what it shows, unless the user writes anyway.
+        let keep = match shared {
+            SharedParts::WriteAnyway => BTreeSet::new(),
+            _ => (0..held.len()).filter(|&i| !held[i].is_empty()).collect(),
+        };
+        let followed = self.follow(&tree, &mut truth, &rewritten, Vec::new(), &keep, |index, now| {
             let file = &tree.files[index];
             for (owner, shows) in &nested_shows {
                 let Owner::Subassembly { document, configuration, .. } = owner else { continue };
                 if *document == file.id {
-                    show_in(held, &file.file, configuration.as_ref(), shows, &laid_refs)?;
+                    show_in(now, &file.file, configuration.as_ref(), shows, &laid_refs)?;
                 }
             }
             Ok(())
         })?;
         done.files.extend(followed.changes.iter().map(|c| c.path.clone()));
+        let name = |p: &PathBuf| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        done.notes.extend(followed.copies.iter().map(|(index, copy)| {
+            let users: Vec<String> = held[*index].iter().map(name).collect();
+            let file = name(&tree.files[*index].file);
+            format!(
+                "{file} is also used by {}, so it is left as it is and this assembly places {}",
+                users.join(", "),
+                name(copy)
+            )
+        }));
         changes.extend(followed.changes);
         let packages = followed.packages;
         truth.normalize();
@@ -947,7 +963,7 @@ fn revision(bytes: &[u8]) -> Result<ContentHash, EditError> {
 }
 
 /// A name for a copy of `file` that nothing has yet.
-fn copy_path(file: &Path, taken: &[PathBuf]) -> PathBuf {
+pub(crate) fn copy_path(file: &Path, taken: &[PathBuf]) -> PathBuf {
     let stem = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     let extension = file.extension().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     std::iter::once(format!("{stem} (holes).{extension}"))

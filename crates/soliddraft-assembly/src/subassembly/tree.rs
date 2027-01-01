@@ -1,12 +1,13 @@
 //! The sub-assembly files an assembly places, at every depth, and writing them so that
 //! whoever places a changed one follows the change.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
-use soliddraft_document::{ContentHash, DocKind, DocumentId, StatedName};
+use soliddraft_document::{ContentHash, DocKind, DocumentId, FolderIndex, StatedName};
 
 use crate::cuts::files::FileChange;
+use crate::cuts::parts::copy_path;
 use crate::document::{AssemblyDocument, EditError};
 use crate::file::AssemblyPackage;
 use crate::path::{ComponentId, OccurrencePath, SourceId, Step};
@@ -36,7 +37,12 @@ pub(crate) struct Tree {
 pub(crate) struct Followed {
     pub changes: Vec<FileChange>,
     pub packages: Vec<AssemblyPackage>,
+    /// The files left as they were, by index in [`Tree::files`], each with the copy made.
+    pub copies: Vec<(usize, PathBuf)>,
 }
+
+/// A file written as another: the copy's document and where it goes.
+type Copied = Option<(DocumentId, PathBuf)>;
 
 impl Tree {
     /// The index of the file at `file`.
@@ -87,7 +93,7 @@ impl Tree {
         truth: &mut Assembly,
         places: &BTreeMap<SourceId, usize>,
         parts: &BTreeMap<DocumentId, ContentHash>,
-        written: &[Option<ContentHash>],
+        (written, copied): (&[Option<ContentHash>], &[Copied]),
         holder: &Path,
     ) -> Result<(), EditError> {
         for source in &mut truth.sources {
@@ -101,6 +107,10 @@ impl Tree {
                     )));
                 }
                 source.document.pinned = revision.clone();
+                if let Some((id, copy)) = &copied[child] {
+                    source.document.id = Some(*id);
+                    source.document.set_path(holder, copy);
+                }
             } else if let Some(revision) = source.document.id.and_then(|id| parts.get(&id)) {
                 source.document.pinned = revision.clone();
             }
@@ -110,6 +120,33 @@ impl Tree {
 }
 
 impl AssemblyDocument {
+    /// For each file of `tree`, the assemblies outside this one that hold it, or hold a file
+    /// above it: what it shows is what they show.
+    pub(crate) fn held_elsewhere(&self, tree: &Tree) -> Vec<Vec<PathBuf>> {
+        if tree.files.is_empty() {
+            return Vec::new();
+        }
+        let files = tree.files.iter().map(|f| f.file.as_path()).chain(self.path());
+        let mut folders: BTreeSet<PathBuf> = files.filter_map(|p| p.parent().map(PathBuf::from)).collect();
+        folders.extend(self.options.search.iter().cloned());
+        let index = FolderIndex::scan(folders);
+        let own: BTreeSet<DocumentId> = tree.files.iter().map(|f| f.id).chain([self.id()]).collect();
+        let users = |file: &TreeFile| -> BTreeSet<PathBuf> {
+            let used = index.where_used(file.id).into_iter();
+            let outside = used.filter(|e| e.identity.kind == DocKind::Assembly && !own.contains(&e.identity.id));
+            outside.map(|e| e.path.clone()).collect()
+        };
+        let mut held: Vec<BTreeSet<PathBuf>> = tree.files.iter().map(users).collect();
+        // Every file comes after those it places, so from the end each is done before them.
+        for above in (0..held.len()).rev() {
+            let users = held[above].clone();
+            for &child in tree.files[above].places.values() {
+                held[child].extend(users.iter().cloned());
+            }
+        }
+        held.into_iter().map(|users| users.into_iter().collect()).collect()
+    }
+
     /// The sub-assembly files `root` places, at every depth. One that cannot be read is left
     /// out: nothing can be written into it.
     pub(crate) fn subassembly_tree(&self, root: &Assembly) -> Tree {
@@ -166,45 +203,59 @@ impl AssemblyDocument {
     /// Makes, in memory, the new bytes of every file of `tree` that `change` alters, that
     /// places a part of `parts` or that places one of those made, and pins `root` to them. A
     /// file that places an earlier revision than the one on disk of a file to be written is
-    /// refused: it is updated first. `extra` holds files that are not written yet.
+    /// refused: it is updated first. `extra` holds files that are not written yet. A file of
+    /// `keep` that would change in more than its pins is left as it is: a copy beside it is
+    /// written instead, and what placed it places the copy.
     pub(crate) fn follow(
         &self,
         tree: &Tree,
         root: &mut Assembly,
         parts: &BTreeMap<DocumentId, ContentHash>,
         extra: Vec<AssemblyPackage>,
+        keep: &BTreeSet<usize>,
         mut change: impl FnMut(usize, &mut Assembly) -> Result<(), EditError>,
     ) -> Result<Followed, EditError> {
         let mut out = Followed { packages: extra, ..Default::default() };
         let mut written: Vec<Option<ContentHash>> = vec![None; tree.files.len()];
+        let mut copied: Vec<Copied> = vec![None; tree.files.len()];
         for (index, file) in tree.files.iter().enumerate() {
             let mut now = file.truth.clone();
             change(index, &mut now)?;
-            tree.repin(&mut now, &file.places, parts, &written, &file.file)?;
-            if now == file.truth {
+            let shows_other = now != file.truth || file.places.values().any(|&child| copied[child].is_some());
+            let copy = (keep.contains(&index) && shows_other).then(|| {
+                let taken: Vec<PathBuf> = out.changes.iter().map(|c| c.path.clone()).collect();
+                (DocumentId::new(), copy_path(&file.file, &taken))
+            });
+            tree.repin(&mut now, &file.places, parts, (&written, &copied), &file.file)?;
+            if now == file.truth && copy.is_none() {
                 continue;
             }
             now.prune_sources();
             now.normalize();
             now.validate().map_err(|e| EditError::Invalid(format!("{}: {}", name(&file.file), e.0)))?;
-            let (bytes, revision, package) =
-                self.written_subassembly(&file.file, file.id, &now, out.packages.clone(), file.called.clone())?;
+            let (id, path) = copy.as_ref().map_or((file.id, &file.file), |(id, path)| (*id, path));
+            let called = file.called.clone().filter(|_| copy.is_none());
+            let (bytes, revision, package) = self.written_subassembly(path, id, &now, out.packages.clone(), called)?;
             if let Some(store) = &self.options.revisions {
-                store.record(file.id, &revision, &bytes);
+                store.record(id, &revision, &bytes);
                 store.record(file.id, &file.revision, &file.bytes);
             }
             out.changes.push(FileChange {
-                document: file.id,
-                path: file.file.clone(),
-                before: Some(file.bytes.clone()),
+                document: id,
+                path: path.clone(),
+                before: copy.is_none().then(|| file.bytes.clone()),
                 after: Some(bytes),
                 on_disk: true,
             });
             out.packages.push(package);
             written[index] = Some(revision);
+            if let Some((_, path)) = &copy {
+                out.copies.push((index, path.clone()));
+            }
+            copied[index] = copy;
         }
         let holder = self.path().unwrap_or_else(|| Path::new(""));
-        tree.repin(root, &tree.root, parts, &written, holder)?;
+        tree.repin(root, &tree.root, parts, (&written, &copied), holder)?;
         Ok(out)
     }
 }

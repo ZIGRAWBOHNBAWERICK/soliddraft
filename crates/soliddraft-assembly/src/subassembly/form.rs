@@ -814,7 +814,7 @@ fn chain_refusal(error: ChainError) -> FormRefusal {
             FormRefusal::new(FormCode::StaleRevision, format!("{} changed; update the assembly first", file.display()))
                 .caused_by(file_name(&file))
         }
-        ChainError::NotAssembly(path) => unsupported(format!("{path} is not a sub-assembly")),
+        ChainError::NotAssembly(path) => invalid(format!("{path} is not a sub-assembly")),
     }
 }
 

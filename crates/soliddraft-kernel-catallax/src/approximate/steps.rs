@@ -416,6 +416,8 @@ pub(crate) struct Step<'a> {
     pub exact: &'a [&'a convert::Ids],
     pub tags: &'a BTreeMap<String, OpTag>,
     pub selected: &'a [EdgeId],
+    /// A step that had to go on from an exact file body as an opened body.
+    pub exact_file_tolerant: bool,
 }
 
 impl Step<'_> {
@@ -605,7 +607,9 @@ impl Approximate {
             face_roles,
         };
         let tolerance = body.tolerance_mm();
-        let mut stated = if step.before.iter().any(|before| matches!(before.accuracy, BodyAccuracy::Tolerant)) {
+        let mut stated = if step.exact_file_tolerant
+            || step.before.iter().any(|before| matches!(before.accuracy, BodyAccuracy::Tolerant))
+        {
             BodyAccuracy::Tolerant
         } else {
             BodyAccuracy::Approximate { tolerance_mm: super::decimal(tolerance) }

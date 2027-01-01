@@ -786,6 +786,7 @@ impl CatallaxKernel {
                         exact: &exact,
                         tags: &tags,
                         selected: selected_edges,
+                        exact_file_tolerant,
                     };
                     let (approximate, record) = approximate::Approximate::made(&model, &step, &mut state.next)?;
                     let bored = |at: usize| {
@@ -1044,6 +1045,16 @@ impl CatallaxKernel {
         let stand_in = state.stand_in.clone();
         let approximate_from_file =
             inputs.iter().chain(context).any(|body| state.bodies.get(body).is_some_and(Stored::directly_from_file));
+        let exact_file_fallback = inputs.iter().chain(context).any(|body| {
+            let stored = state.bodies.get(body);
+            stored.is_some_and(|stored| {
+                stored.solid.is_some()
+                    && stored
+                        .steps
+                        .values()
+                        .any(|step| matches!(step["op"].as_str(), Some("import_step" | "import_iges")))
+            })
+        }) && !matches!(op, OpKind::Bend | OpKind::Twist);
         for body in inputs.iter().chain(context) {
             let stored = state.get(*body)?;
             let Some(solid) = &stored.solid else { continue };
@@ -1127,7 +1138,23 @@ impl CatallaxKernel {
         }
         let (app, names, key, handed, continued) = built?;
         let area_prefix = if continued { prefix.as_ref().map(Arc::downgrade).unwrap_or_default() } else { Weak::new() };
-        Ok((state, Evaluated { app, key, handed, names, steps, history, parents, before, area_prefix, seq, result }))
+        Ok((
+            state,
+            Evaluated {
+                app,
+                key,
+                handed,
+                names,
+                steps,
+                history,
+                parents,
+                before,
+                exact_file_tolerant: exact_file_fallback,
+                area_prefix,
+                seq,
+                result,
+            },
+        ))
     }
 
     /// Stores a Catallax-native step that reads the solid `base` and builds the chain.
@@ -1320,6 +1347,7 @@ struct Evaluated {
     parents: Vec<Arc<Solid>>,
     /// The bodies the step went on from as they stood.
     before: Vec<approximate::Before>,
+    exact_file_tolerant: bool,
     area_prefix: Weak<Solid>,
     seq: u64,
     result: String,

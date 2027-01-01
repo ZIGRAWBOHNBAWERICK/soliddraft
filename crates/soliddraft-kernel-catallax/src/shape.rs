@@ -404,7 +404,7 @@ fn change(sheet: &Sheet, edit: SheetEdit, dec: &mut Decider) -> KernelResult<She
         }
         SheetEdit::Offset(distance) => {
             let distance = native::number(distance, "Distance")?;
-            let options = sheet.body().options();
+            let options = &sheet.body().options;
             let certified = certified_offset(sheet.surface(), distance.value().clone(), &options.tolerance_mm, dec)
                 .map_err(refused)?;
             Sheet::new("Offset", certified.net().clone(), options.clone(), dec).map_err(refused)

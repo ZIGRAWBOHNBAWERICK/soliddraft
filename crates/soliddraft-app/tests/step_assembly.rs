@@ -655,7 +655,7 @@ fn a_step_assembly_imports_mirrored_and_scaled_copies() {
         let body = doc.live_bodies()[0].1;
         let mass = doc.kernel().mass_properties(body).unwrap();
         let colour = doc.part_appearance(None).base_color;
-        ((mass.volume, mass.centroid.to_array()), colour)
+        ((mass.volume, [mass.centroid.x, mass.centroid.y, mass.centroid.z]), colour)
     };
     for (name, wanted_volume, wanted_middle) in [
         ("Pin", volume, [10.0, 0.0, 20.0]),
@@ -680,7 +680,7 @@ fn a_step_assembly_imports_mirrored_and_scaled_copies() {
                 (c.name.clone().unwrap_or_default(), file, c.placement.translation.to_array(), c.placement.rotation.to_array())
             })
             .collect();
-        out.sort();
+        out.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
         out
     };
     let mut doc = AssemblyDocument::open(&out, options()).unwrap();

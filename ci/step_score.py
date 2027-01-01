@@ -88,6 +88,9 @@ KNOWN_MISREAD = {
 }
 # Step 7.17: the time and memory to open and draw.
 SECONDS, MEGABYTES = 10, 2048
+# How long OpenCASCADE may say nothing. It judges and is not judged, and one of its integrals can take
+# five minutes: a file it does not get through is judged by nobody.
+PATIENCE = 900
 
 
 # --- the lists and their files -------------------------------------------------------------
@@ -283,14 +286,22 @@ def occ(request, say):
         return found
 
     def weighed(shape):
-        """Its volume, centre and inertia by OpenCASCADE's adaptive Gauss-Kronrod method, and that
-        method's own absolute error of the volume. The adaptive integral is the witness where the
-        plain integral of a spline face drifts: its volume, and the centre with it."""
-        found = GProp_GProps()
-        error = BRepGProp.VolumePropertiesGK_s(shape, found, VOLUME_EPS, True, True, True, True, False)
+        """Its volume by OpenCASCADE's adaptive Gauss-Kronrod method, that method's own absolute
+        error, and the integral that says where its centre and inertia are. The adaptive integral is
+        the witness where the plain integral of a spline face drifts: its volume, and then the centre
+        with it. Where the two agree, the plain one places it too: the adaptive one takes ten times as
+        long to do that."""
+        def adaptive(moments):
+            found = GProp_GProps()
+            error = BRepGProp.VolumePropertiesGK_s(shape, found, VOLUME_EPS, True, True, moments, moments, False)
+            return found, error
+        found, error = adaptive(False)
+        plain = plain_volume(shape)
         if error < 0 or not math.isfinite(error) or not math.isfinite(found.Mass()):
-            return plain_volume(shape), None
-        return found, abs(error * found.Mass())
+            return plain.Mass(), None, plain
+        volume = found.Mass()
+        at = plain if near(plain.Mass(), volume, CLOSE / 4) else adaptive(True)[0]
+        return volume, abs(error * volume), at
 
     def surfaced(shape):
         """Its area by adaptive integration, and that method's own absolute error."""
@@ -308,6 +319,8 @@ def occ(request, say):
         whole, skin = plain_volume(shape), surfaced(shape)[0]
         # At last fine beside the part's thickness, not only its size.
         size = min(abs(whole.Mass()) ** (1 / 3) * 2e-4, abs(whole.Mass() / (skin.Mass() or 1.0)) * 5e-4) or 1e-3
+        # OpenCASCADE refuses a mesh finer than this, and a body with next to no volume asks for one.
+        size = max(size, 1e-6)
 
         def measures():
             for coarse in (256, 64, 16, 4, 1):
@@ -375,7 +388,7 @@ def occ(request, say):
 
     def place(shape, found=None):
         """Where a body and its material lie."""
-        found = found or weighed(shape)[0]
+        found = found or weighed(shape)[2]
         at, spread = found.CentreOfMass(), found.MatrixOfInertia()
         sign = -1 if found.Mass() < 0 else 1
         return {'centre': [at.X(), at.Y(), at.Z()],
@@ -398,12 +411,12 @@ def occ(request, say):
 
     def solid(shape):
         # Each integral of a large body can take minutes, and one that is done says it goes on.
-        inside, volume_error = weighed(shape)
+        volume, volume_error, at = weighed(shape)
         say('reading', 'volume')
         skin, area_error = surfaced(shape)
         say('reading', 'area')
         valid = BRepCheck_Analyzer(shape).IsValid()
-        facts = {'volume': abs(inside.Mass()), 'area': skin.Mass(), 'valid': valid,
+        facts = {'volume': abs(volume), 'area': skin.Mass(), 'valid': valid,
                  'faces': sum(1 for _ in each(shape, TopAbs_FACE)),
                  'flat': sum(flat(TopoDS.Face(face)) for face in each(shape, TopAbs_FACE))}
         if volume_error is not None:
@@ -414,7 +427,7 @@ def occ(request, say):
             fixed = ShapeFix_Shape(shape)
             fixed.Perform()
             facts['mended'] = BRepCheck_Analyzer(fixed.Shape()).IsValid()
-        return facts | place(shape, inside)
+        return facts | place(shape, at)
 
     def read(path, shells=False):
         if not pathlib.Path(path).exists():
@@ -423,6 +436,7 @@ def occ(request, say):
             whole = shape(path)
         except ValueError as error:
             return {'refused': str(error)}
+        say('reading', 'read')
         if whole is None or whole.IsNull():
             return {'solids': [], 'loose_faces': 0}
         alike, solids = [], []
@@ -706,7 +720,8 @@ def look(source, soliddraft, python, seconds, megabytes, truth=None, key=None):
             request, answer = scratch / 'request', scratch / 'answer'
             answer.write_text('')
             request.write_text(json.dumps({'source': str(truth), 'out': str(out), 'parts': spots, 'fine': fine}))
-            halt = limited([str(python), __file__, 'occ', str(request), str(answer)], seconds, megabytes, scratch / 'occ.log')
+            halt = limited([str(python), __file__, 'occ', str(request), str(answer)], max(seconds, PATIENCE), megabytes,
+                           scratch / 'occ.log')
             # A line without its end was being written when it stopped.
             lines = [json.loads(line) for line in answer.read_text().splitlines(True) if line.endswith('\n')]
             return heard(lines) | {'stopped': halt}

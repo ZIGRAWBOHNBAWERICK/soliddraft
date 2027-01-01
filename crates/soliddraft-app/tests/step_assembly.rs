@@ -881,7 +881,7 @@ fn assembly_level_pmi_is_read_shown_saved_and_exported() {
     let mut state = AppState::new(Document::new("Part1", kernel()));
     let opened = call(&mut state, "import_step_assembly", json!({ "path": input, "out": out }));
     let pmi = &opened["assembly"]["pmi"];
-    assert_eq!(pmi["notes"]["standard"], "AsmeY14_5_2018", "{pmi}");
+    assert_eq!(pmi["notes"]["standard"], "asme_y14_5_2018", "{pmi}");
     assert_eq!(pmi["notes"]["general_tolerance"], "ISO 2768-mK", "{pmi}");
     assert_eq!(pmi["notes"]["material"], "Aluminium 6061-T6", "{pmi}");
     assert_eq!(pmi["notes"]["notes"], json!(["Assembly note: deburr all edges and check the fit"]), "{pmi}");

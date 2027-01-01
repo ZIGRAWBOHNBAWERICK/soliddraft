@@ -438,10 +438,10 @@ impl AssemblyDocument {
             let holder = self.holder_file(&truth, &stand.owner, &stand.owner_path)?;
             let opened = self.open_to_write_at(&stand.reference, &holder)?;
             let one = self.lay(&truth, &wants, &previous, opened, shared, source, &mut taken)?;
-            laid.push(one);
+            laid.push((document, one));
         }
         for cut in truth.cuts.iter_mut().filter(|c| c.written.is_some()) {
-            let records = laid.iter().flat_map(|l| &l.records).filter(|(id, _)| *id == cut.id);
+            let records = laid.iter().flat_map(|(_, l)| &l.records).filter(|(id, _)| *id == cut.id);
             let mut records: Vec<WrittenPart> = records.map(|(_, w)| w.clone()).collect();
             records.sort_by(|a, b| (&a.path, &a.configuration).cmp(&(&b.path, &b.configuration)));
             cut.written = Some(records);
@@ -453,7 +453,9 @@ impl AssemblyDocument {
         let mut part_files: BTreeMap<DocumentId, PathBuf> = BTreeMap::new();
         let mut nested_shows: BTreeMap<Owner, Vec<(ComponentId, Option<u32>, Option<ConfigurationId>)>> =
             BTreeMap::new();
-        for one in laid {
+        for (original, one) in laid {
+            laid_refs.insert(original, one.reference.clone());
+            part_files.insert(original, one.file.clone());
             if let Some(id) = one.reference.id {
                 laid_refs.insert(id, one.reference.clone());
                 part_files.insert(id, one.file.clone());

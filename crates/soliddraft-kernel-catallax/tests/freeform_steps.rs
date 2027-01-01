@@ -21,10 +21,8 @@ fn joint() -> Vec<u8> {
     let mut dec = catallax_numbers::Decider::default();
     let files = Default::default();
     let built = catallax_app::build_incremental_with_files_without_display(&recipe, None, &files, &mut dec).unwrap();
-    match built {
-        catallax_app::EvaluatedApplicationOutcome::Model(body) => body.publish(&mut dec).unwrap().bytes,
-        _ => panic!("a form is a model body"),
-    }
+    let catallax_app::EvaluatedApplicationOutcome::Model(body) = built;
+    body.publish(&mut dec).unwrap().bytes
 }
 
 fn imported(k: &CatallaxKernel, source: &[u8]) -> BodyId {

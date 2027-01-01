@@ -4534,10 +4534,15 @@ macro_rules! names_help {
 
 pub(crate) const NAMES_HELP: &str = names_help!();
 
-/// What the user should know of an import another version of the app saved.
+/// What the user should know of an import: a repair made when it opened, or what another
+/// version of the app saved.
 fn import_note(doc: &Document, id: FeatureId) -> Option<Value> {
-    let (_, note) = doc.model().import_notes().into_iter().find(|(import, _)| import.0 == id as u32)?;
-    Some(json!(note))
+    if let Some((_, note)) = doc.model().import_notes().into_iter().find(|(import, _)| import.0 == id as u32) {
+        return Some(json!(note));
+    }
+    let record = doc.model().import_record(soliddraft_model::FeatureId(id as u32))?;
+    let message = crate::import::report::repair_sentence(record)?;
+    Some(json!({ "message": message, "changed": false }))
 }
 
 /// The tools whose replies shorten what was read from a file unless `full_report` asks.

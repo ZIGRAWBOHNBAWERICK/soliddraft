@@ -129,6 +129,7 @@ impl Kernel for Importer {
                 derivative: Some(RepairDerivative { sha256: "00".repeat(32) }),
                 face_tolerances: Vec::new(),
                 tolerant: None,
+                iges_repair: None,
             },
         })
     }

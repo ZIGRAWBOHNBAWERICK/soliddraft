@@ -142,7 +142,7 @@ pub(super) fn wrap(
         },
         height,
     };
-    kernel.native(state, tag, OpKind::Wrap, target, &[target, profile], native, None, &[], crate::Way::Recipe)
+    kernel.native(state, tag, OpKind::Wrap, target, &[target, profile], native, None, &[])
 }
 
 /// The stored form of a fill's boundary, refused first unless it is a closed path of three
@@ -240,10 +240,8 @@ fn split(
     native: Operation,
     sweep: Option<serde_json::Value>,
 ) -> KernelResult<OpResult> {
-    kernel.either_way(&[target], false, |way| {
-        let state = kernel.state()?;
-        kernel.native(state, tag, OpKind::Split, target, &[target], native.clone(), sweep.clone(), &[], way)
-    })
+    let state = kernel.state()?;
+    kernel.native(state, tag, OpKind::Split, target, &[target], native.clone(), sweep.clone(), &[])
 }
 
 pub(super) fn apply(
@@ -267,7 +265,7 @@ pub(super) fn apply(
                 direction: None,
                 faces: Vec::new(),
             };
-            return kernel.native(state, tag, op, target, &[target, tool], native, None, &[], crate::Way::Recipe);
+            return kernel.native(state, tag, op, target, &[target, tool], native, None, &[]);
         }
         ShapeEdit::Split { point, normal, keep_above } => {
             let native = Operation::Split {
@@ -308,7 +306,7 @@ pub(super) fn apply(
                 faces,
             };
             let stored = stored_path(&path)?;
-            return kernel.native(state, tag, op, target, &[target], native, Some(stored), &[], crate::Way::Recipe);
+            return kernel.native(state, tag, op, target, &[target], native, Some(stored), &[]);
         }
         ShapeEdit::Bend { point, axis: vector, toward, radius } => Operation::Bend {
             body,
@@ -325,18 +323,16 @@ pub(super) fn apply(
         ShapeEdit::FillFace { face } => {
             let face = face.ok_or_else(|| KernelError::InvalidInput("Pick the face to fill".into()))?;
             drop(state);
-            return kernel.either_way(&[target], false, |way| {
-                let refs = kernel.face_edit_refs(target, &[face], way)?;
-                let Ok([face]) = <[_; 1]>::try_from(refs) else { return Err(face_in_pieces()) };
-                // Catallax fills the one face a pattern of origins matches.
-                let catallax_recipe::FaceRef { face: Some(face), near: None, .. } = face else {
-                    return Err(face_in_pieces());
-                };
-                let state = kernel.state()?;
-                let body = state.step(target)?;
-                let native = Operation::Fill { boundary: None, body: Some(body), face: Some(face) };
-                kernel.native(state, tag, op, target, &[target], native, None, &[], way)
-            });
+            let refs = kernel.face_edit_refs(target, &[face])?;
+            let Ok([face]) = <[_; 1]>::try_from(refs) else { return Err(face_in_pieces()) };
+            // Catallax fills the one face a pattern of origins matches.
+            let catallax_recipe::FaceRef { face: Some(face), near: None, .. } = face else {
+                return Err(face_in_pieces());
+            };
+            let state = kernel.state()?;
+            let body = state.step(target)?;
+            let native = Operation::Fill { boundary: None, body: Some(body), face: Some(face) };
+            return kernel.native(state, tag, op, target, &[target], native, None, &[]);
         }
         ShapeEdit::Fill { .. } => {
             return Err(KernelError::InvalidInput("A filled path is a body of its own".into()));
@@ -346,7 +342,7 @@ pub(super) fn apply(
             return sheet(kernel, tag, target, SheetEdit::Extend { along_v, parameter });
         }
     };
-    kernel.native(state, tag, op, target, &[target], native, None, &[], crate::Way::Recipe)
+    kernel.native(state, tag, op, target, &[target], native, None, &[])
 }
 
 #[derive(Clone, Copy)]

@@ -24,7 +24,6 @@ mod frames;
 pub mod gpu_preview;
 mod identity;
 mod iges;
-mod iges_planes;
 mod import;
 mod lattice;
 mod loft;
@@ -159,29 +158,6 @@ impl Stored {
             "steps":self.steps.values().collect::<Vec<_>>(), "result":self.result})
     }
 
-    /// Whether Catallax's sweep evaluator builds this body's whole recipe at once: a
-    /// helix, a guide, a twist or a loft with rails is in it. Joins and cuts with such a
-    /// body then go into that one recipe, as Catallax's thread and spring part does.
-    fn swept(&self) -> bool {
-        self.steps.values().any(|step| match step["op"].as_str() {
-            Some("path_sweep") => {
-                !step["guide"].is_null()
-                    || step["twist"].as_f64().is_some_and(|twist| twist != 0.0)
-                    || step["path"]["segments"]
-                        .as_array()
-                        .is_some_and(|segments| segments.iter().any(|segment| segment["kind"] == "helix"))
-            }
-            Some("loft") => step["rails"].as_array().is_some_and(|rails| !rails.is_empty()),
-            _ => false,
-        })
-    }
-
-    /// Whether a solid read from a CAD file is behind this body, whatever was done to it since.
-    fn came_from_file(&self) -> bool {
-        let read = [OpKind::ImportStep.name(), OpKind::ImportIges.name()];
-        self.steps.values().any(|step| step["op"].as_str().is_some_and(|op| read.contains(&op)))
-    }
-
     /// Whether the body is as its file left it, with no feature after the import.
     fn directly_from_file(&self) -> bool {
         let read = [OpKind::ImportStep.name(), OpKind::ImportIges.name()];
@@ -195,19 +171,6 @@ impl Stored {
             step["op"] == "import_mesh" || (step["op"] == "native" && step["native"]["op"] == "mesh_boolean")
         })
     }
-}
-
-/// What a step on a body known only within a tolerance goes on from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Way {
-    /// The body's own recipe, for which Catallax has constructions: an earlier fillet's, a
-    /// bend's or a sweep's.
-    Recipe,
-    /// The body as it stands, whatever made it.
-    Body,
-    /// The body that came from a file, as it would stand within a tolerance, though it opened
-    /// exact: the step has no exact construction on it.
-    Within,
 }
 
 struct Solid {
@@ -237,8 +200,6 @@ struct Solid {
     topology: OnceLock<KernelResult<Arc<Topology>>>,
     measured: OnceLock<KernelResult<Topology>>,
     mass: OnceLock<KernelResult<MassProperties>>,
-    /// The body as it would stand within a tolerance, for a step with no exact construction.
-    standing: OnceLock<Arc<approximate::Input>>,
 }
 
 /// A certified mesh as an early display.
@@ -373,15 +334,6 @@ fn screen_deviation(display: &catallax_mesh::DisplayMesh) -> Option<Rational> {
 }
 
 impl Solid {
-    /// The body as it would stand within a tolerance, made the first time a step asks.
-    fn standing(&self) -> KernelResult<Arc<approximate::Input>> {
-        if let Some(input) = self.standing.get() {
-            return Ok(input.clone());
-        }
-        let input = Arc::new(approximate::Input::of_exact(self)?);
-        Ok(self.standing.get_or_init(|| input).clone())
-    }
-
     /// The early display meshes another kernel handed over for this build.
     fn handed_previews(&self) -> MutexGuard<'_, handover::Previews> {
         self.handed_previews.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -626,13 +578,10 @@ impl State {
         self.bodies.get(&body)?.approximate.as_ref()
     }
 
-    fn edge_edit_refs(&self, body: BodyId, edges: &[EdgeId], way: Way) -> KernelResult<Vec<catallax_recipe::EdgeRef>> {
+    fn edge_edit_refs(&self, body: BodyId, edges: &[EdgeId]) -> KernelResult<Vec<catallax_recipe::EdgeRef>> {
         if let Some(source) = &self.get(body)?.approximate {
-            if way == Way::Body {
-                let step = self.step(body)?;
-                return edges.iter().map(|&edge| source.standing_edge(&step, body, edge)).collect();
-            }
-            return edges.iter().map(|&edge| source.edge_ref(body, edge)).collect();
+            let step = self.step(body)?;
+            return edges.iter().map(|&edge| source.standing_edge(&step, body, edge)).collect();
         }
         let solid = self.feature_solid(body)?;
         edges.iter().map(|&edge| solid.edge_ref(edge, body)).collect()
@@ -776,7 +725,7 @@ impl CatallaxKernel {
         inputs: &[BodyId],
         step: Value,
     ) -> KernelResult<OpResult> {
-        self.operation_reading(state, tag, op, inputs, &[], &[], step, Way::Recipe)
+        self.operation_reading(state, tag, op, inputs, &[], &[], step)
     }
 
     /// Like [`CatallaxKernel::operation`], also reading the steps of `context` bodies
@@ -791,9 +740,8 @@ impl CatallaxKernel {
         context: &[BodyId],
         selected_edges: &[EdgeId],
         step: Value,
-        way: Way,
     ) -> KernelResult<OpResult> {
-        let (mut state, evaluated) = self.evaluate(state, op, inputs, context, step, way)?;
+        let (mut state, evaluated) = self.evaluate(state, op, inputs, context, step)?;
         let Evaluated {
             app,
             key,
@@ -802,8 +750,9 @@ impl CatallaxKernel {
             steps,
             mut history,
             parents,
-            approximate_parent,
             before,
+            exact_file_tolerant,
+            renamed_origins,
             area_prefix,
             seq,
             result,
@@ -834,67 +783,47 @@ impl CatallaxKernel {
         let app = match app {
             Outcome::Exact(app) => app,
             Outcome::Model(model) => {
-                let parent_ids = parents.iter().map(|p| &p.ids).collect::<Vec<_>>();
-                let before = approximate_parent.as_deref();
-                let approximate = approximate::Approximate::fitted_model(
-                    &model,
-                    &parent_ids,
-                    before,
-                    &tags,
-                    selected_edges,
-                    &mut state.next,
-                )?;
-                let record = approximate.record(seq, tag, op, &parent_ids, before);
-                history.insert(seq, record.clone());
-                let body = BodyId::from_raw(state.id());
-                state.bodies.insert(
-                    body,
-                    Stored {
-                        steps,
-                        result,
-                        history: history.into_values().collect(),
-                        solid: None,
-                        approximate: Some(Arc::new(approximate)),
-                    },
-                );
-                return Ok(OpResult { body, record });
-            }
-            Outcome::Tolerant(made) => {
-                let exact = parents.iter().map(|p| &p.ids).collect::<Vec<_>>();
-                let step = approximate::Step {
-                    seq,
-                    tag,
-                    op,
-                    before: &before,
-                    exact: &exact,
-                    tags: &tags,
-                    selected: selected_edges,
-                };
-                let (approximate, record) = approximate::Approximate::made(&made, &step, &mut state.next)?;
-                let bored = |at: usize| {
-                    let role = |origin: &FaceOrigin| matches!(origin.role, FaceRole::Hole { placement, .. } if placement as usize == at);
-                    record.face_roles.iter().any(role)
-                };
-                if op == OpKind::Hole && !(0..drilled(&steps, seq)).all(bored) {
-                    return Err(KernelError::InvalidInput("The hole does not meet the part. Move it".into()));
+                if let Some(app) = catallax_app::EvaluatedApplicationBody::of(&model).map(AppBody::from) {
+                    app
+                } else {
+                    let exact = parents.iter().map(|p| &p.ids).collect::<Vec<_>>();
+                    let step = approximate::Step {
+                        seq,
+                        tag,
+                        op,
+                        before: &before,
+                        exact: &exact,
+                        tags: &tags,
+                        selected: selected_edges,
+                        exact_file_tolerant,
+                        renamed_origins: &renamed_origins,
+                    };
+                    let (approximate, record) = approximate::Approximate::made(&model, &step, &mut state.next)?;
+                    let bored = |at: usize| {
+                        let role = |origin: &FaceOrigin| matches!(origin.role, FaceRole::Hole { placement, .. } if placement as usize == at);
+                        record.face_roles.iter().any(role)
+                    };
+                    if op == OpKind::Hole && !(0..drilled(&steps, seq)).all(bored) {
+                        return Err(KernelError::InvalidInput("The hole does not meet the part. Move it".into()));
+                    }
+                    // Judging the body takes a display of it, which nothing else needs to wait for.
+                    drop(state);
+                    approximate.judged(&step)?;
+                    let mut state = self.state()?;
+                    history.insert(seq, record.clone());
+                    let body = BodyId::from_raw(state.id());
+                    state.bodies.insert(
+                        body,
+                        Stored {
+                            steps,
+                            result,
+                            history: history.into_values().collect(),
+                            solid: None,
+                            approximate: Some(Arc::new(approximate)),
+                        },
+                    );
+                    return Ok(OpResult { body, record });
                 }
-                // Judging the body takes a display of it, which nothing else needs to wait for.
-                drop(state);
-                approximate.judged(&made, &step)?;
-                let mut state = self.state()?;
-                history.insert(seq, record.clone());
-                let body = BodyId::from_raw(state.id());
-                state.bodies.insert(
-                    body,
-                    Stored {
-                        steps,
-                        result,
-                        history: history.into_values().collect(),
-                        solid: None,
-                        approximate: Some(Arc::new(approximate)),
-                    },
-                );
-                return Ok(OpResult { body, record });
             }
         };
         if op == OpKind::Fillet
@@ -981,7 +910,6 @@ impl CatallaxKernel {
             topology,
             measured: OnceLock::new(),
             mass: OnceLock::new(),
-            standing: OnceLock::new(),
         });
         // A build kept for a hand-over takes what adopting it unread needs, while the
         // body that made it is at hand: later features may release it.
@@ -1008,7 +936,6 @@ impl CatallaxKernel {
         inputs: &[BodyId],
         context: &[BodyId],
         mut step: Value,
-        way: Way,
     ) -> KernelResult<(MutexGuard<'a, State>, Evaluated)> {
         if let Some(field) = inputs.iter().chain(context).find(|body| state.fields.contains_key(body)) {
             return Err(terminal_field(*field));
@@ -1017,29 +944,31 @@ impl CatallaxKernel {
         // builds from one, or as it stands.
         let approximate_of = |body: &BodyId| state.bodies.get(body).and_then(|s| s.approximate.as_ref());
         let approximates = || inputs.iter().chain(context).filter_map(approximate_of);
-        let by_recipe = way == Way::Recipe && approximates().all(|a| a.numerical());
+        let all_exact = approximates().next().is_none();
         // Every body known only within a tolerance goes on through the engine's own
         // construction for these steps, whether opened, fitted or a model body.
-        let goes_on = matches!(
-            op,
-            OpKind::Hole
-                | OpKind::Union
-                | OpKind::Subtract
-                | OpKind::Intersect
-                | OpKind::Fillet
-                | OpKind::Chamfer
-                | OpKind::Pattern
-                | OpKind::Mirror
-                | OpKind::Shell
-                | OpKind::Offset
-                | OpKind::Draft
-                | OpKind::Split
-                | OpKind::ExtrudeTo
-                | OpKind::Thicken
-                | OpKind::Fill
-                | OpKind::Bend
-                | OpKind::Twist
-        );
+        let on_face = step["native"]["op"] == "extrude_on_face";
+        let goes_on = on_face
+            || matches!(
+                op,
+                OpKind::Hole
+                    | OpKind::Union
+                    | OpKind::Subtract
+                    | OpKind::Intersect
+                    | OpKind::Fillet
+                    | OpKind::Chamfer
+                    | OpKind::Pattern
+                    | OpKind::Mirror
+                    | OpKind::Shell
+                    | OpKind::Offset
+                    | OpKind::Draft
+                    | OpKind::Split
+                    | OpKind::ExtrudeTo
+                    | OpKind::Thicken
+                    | OpKind::Fill
+                    | OpKind::Bend
+                    | OpKind::Twist
+            );
         if !goes_on && let Some(body) = approximates().max_by_key(|a| a.opened_solid()) {
             return Err(if body.opened_solid() { body.needs_exact() } else { approximate::feature_after() });
         }
@@ -1051,13 +980,14 @@ impl CatallaxKernel {
         let copies = step["op"] == "feature_pattern";
         let mut history = BTreeMap::new();
         let mut parents = Vec::new();
-        let from_file = |body: &&BodyId| state.bodies.get(body).is_some_and(Stored::came_from_file);
-        let restated = if way == Way::Within { inputs.iter().chain(context).find(from_file) } else { None };
+        let mut file_fallbacks: Vec<(String, Option<Arc<Solid>>)> = Vec::new();
+        let mut iges_steps: Vec<(u64, String)> = Vec::new();
+        let mut iges_renames: BTreeMap<String, String> = BTreeMap::new();
         for body in context.iter().chain(inputs) {
             let stored = state.get(*body)?;
             steps.extend(stored.steps.clone());
             let approximate = stored.approximate.is_some();
-            if !(approximate && !by_recipe || restated == Some(body)) {
+            if !approximate {
                 read.extend(stored.steps.clone());
                 continue;
             }
@@ -1088,7 +1018,7 @@ impl CatallaxKernel {
         step["id"] = result.clone().into();
         // What the build does after it has read the bodies.
         let mut last: Vec<Value> = Vec::new();
-        if copies && !by_recipe {
+        if copies && !all_exact {
             let graph: Vec<&str> = step["graph"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             let own = |step: &Value| step["id"].as_str().is_some_and(|id| graph.contains(&id));
             last.extend(
@@ -1127,26 +1057,64 @@ impl CatallaxKernel {
         let stand_in = state.stand_in.clone();
         let approximate_from_file =
             inputs.iter().chain(context).any(|body| state.bodies.get(body).is_some_and(Stored::directly_from_file));
+        for body in inputs.iter().chain(context) {
+            let stored = state.get(*body)?;
+            let Some(solid) = &stored.solid else { continue };
+            for (seq, source) in &stored.steps {
+                let Some(sha) = source["file"]["sha256"].as_str() else { continue };
+                if source["op"] == "import_step" {
+                    file_fallbacks.push((sha.to_owned(), None));
+                } else if source["op"] == "import_iges"
+                    && source["source_solid"].is_null()
+                    && stored.directly_from_file()
+                {
+                    file_fallbacks.push((sha.to_owned(), Some(solid.clone())));
+                    iges_steps.push((*seq, sha.to_owned()));
+                }
+            }
+        }
         drop(state);
         let mut before = Vec::with_capacity(standing.len());
         let mut opened = catallax_features::OpenedFiles::new();
+        let mut file_opened = catallax_features::OpenedFiles::new();
+        for (sha, exact) in file_fallbacks {
+            if file_opened.contains_key(&sha) {
+                continue;
+            }
+            if let Some(solid) = exact {
+                let built = solid.app.checkpoint.built();
+                let published = approximate::on_request_allowance(RequestPolicy::Edit, "write_body", |dec| {
+                    catallax_import::tolerant::edit::EditSolid::of_model(&built.model, built.result, dec)?.publish(dec)
+                })
+                .map_err(|refusal| crate::query_error("write_body", refusal))?;
+                for (new_key, origins) in &published.origins {
+                    for origin in origins {
+                        if let catallax_recipe::Role::Imported { key } = &origin.role {
+                            iges_renames.insert(key.clone(), new_key.clone());
+                        }
+                    }
+                }
+                file_opened.insert(sha, published.opened);
+            } else if let Some(bytes) = sources.get(&sha) {
+                file_opened.insert(sha, self.opened_step(bytes)?);
+            }
+        }
         for (step, body) in standing {
             // Catallax takes the opened body, and asks for the bytes its hash is of.
             let bytes = format!("The body of {step}").into_bytes();
             let sha = catallax_import::sha256_hex(&bytes);
-            let body = match self.approximate(body)? {
-                Some(approximate) => approximate::Before::of(step, &approximate)?,
-                None => approximate::Before::of_exact(step, &*self.solid(body)?, self.shared_topology(body)?)?,
-            };
+            let approximate = self.approximate(body)?.ok_or_else(approximate::feature_after)?;
+            let body = approximate::Before::of(step, &approximate)?;
             opened.insert(sha.clone(), body.file.clone());
             sources.insert(sha, bytes.into());
             before.push(body);
         }
-        let reads = read.values().cloned().chain(before.iter().map(standing_step)).chain(last);
+        let reads = read.values().cloned().chain(before.iter().map(standing_step)).chain(last.iter().cloned());
         input["steps"] = reads.collect();
         let mut questions = Vec::new();
         let files = sources.iter().map(|(sha, bytes)| (sha.clone(), &bytes[..])).collect();
-        let built = build(
+        NO_CONSTRUCTION.set(false);
+        let mut built = build(
             &input,
             op,
             &parents,
@@ -1159,17 +1127,67 @@ impl CatallaxKernel {
             &stand_in,
         )
         .map_err(|error| tolerance_refusal(op, approximate_parent.as_deref(), approximate_from_file, error));
-        // An approximate input never yields a body passed off as exact, and a recipe that gave
-        // up its own construction leaves the step to the body as it stands.
-        let built = built.and_then(|built| match built.0 {
-            Outcome::Exact(_) if approximate_parent.is_some() => Err(approximate::feature_after()),
-            Outcome::Tolerant(_) if by_recipe && approximate_parent.is_some() => Err(approximate::feature_after()),
-            _ => Ok(built),
-        });
+        let mut exact_file_fallback = false;
+        let mut renamed_origins: BTreeMap<String, String> = BTreeMap::new();
+        if built.is_err()
+            && NO_CONSTRUCTION.get()
+            && !file_opened.is_empty()
+            && !matches!(op, OpKind::Bend | OpKind::Twist)
+        {
+            let mut retry_input = input.clone();
+            let mut retry_sources = sources.clone();
+            let mut retry_opened = opened.clone();
+            for (sha, file) in &file_opened {
+                retry_opened.insert(sha.clone(), file.clone());
+            }
+            if !iges_steps.is_empty() {
+                let mut retry_read = read.clone();
+                for (seq, original) in &iges_steps {
+                    let id = retry_read[seq]["id"].clone();
+                    let bytes = format!("The body of {}", id.as_str().unwrap_or_default()).into_bytes();
+                    let sha = catallax_import::sha256_hex(&bytes);
+                    retry_sources.insert(sha.clone(), bytes.into());
+                    if let Some(file) = file_opened.get(original) {
+                        retry_opened.insert(sha.clone(), file.clone());
+                    }
+                    retry_read.insert(
+                        *seq,
+                        json!({"id": id, "op": "import_step", "file": {"name": "body.step", "sha256": sha},
+                            "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}}),
+                    );
+                }
+                let mut retry_last = last.clone();
+                for step in &mut retry_last {
+                    rename_imported_keys(step, &iges_renames);
+                }
+                let reads = retry_read.values().cloned().chain(before.iter().map(standing_step)).chain(retry_last);
+                retry_input["steps"] = reads.collect();
+            }
+            let retry_files = retry_sources.iter().map(|(sha, bytes)| (sha.clone(), &bytes[..])).collect();
+            NO_CONSTRUCTION.set(false);
+            exact_file_fallback = true;
+            built = build(
+                &retry_input,
+                op,
+                &parents,
+                prefix.as_ref().map(|solid| &solid.app),
+                retained.as_ref().map(|solid| &solid.app),
+                &retry_files,
+                &retry_opened,
+                capture.then_some(&mut questions),
+                &offered,
+                &stand_in,
+            )
+            .map_err(|error| tolerance_refusal(op, approximate_parent.as_deref(), approximate_from_file, error));
+            renamed_origins = iges_renames.iter().map(|(old, new)| (new.clone(), old.clone())).collect();
+        }
         // A build made here is kept for hand-over outside the lock; an offered one is not.
         let kept = match &built {
             Ok((Outcome::Exact(app), _, key, _, _)) if keeping && matches!(app.checkpoint, Exact::Checkpoint(_)) => {
                 Some((key.clone(), handover::write(app.checkpoint.built())?))
+            }
+            Ok((Outcome::Model(model), _, key, _, _)) if keeping && let Some(checkpoint) = model.checkpoint() => {
+                Some((key.clone(), handover::write(checkpoint.built())?))
             }
             _ => None,
         };
@@ -1180,7 +1198,7 @@ impl CatallaxKernel {
             list.push((key, bytes, None));
         }
         if matches!(&built, Ok((Outcome::Exact(app), _, _, _, _)) if matches!(app.checkpoint, Exact::Checkpoint(_)))
-            || matches!(&built, Ok((Outcome::Model(_) | Outcome::Tolerant(_), _, _, _, _)))
+            || matches!(&built, Ok((Outcome::Model(_), _, _, _, _)))
         {
             state.fresh += 1;
         }
@@ -1196,8 +1214,9 @@ impl CatallaxKernel {
                 steps,
                 history,
                 parents,
-                approximate_parent,
                 before,
+                exact_file_tolerant: exact_file_fallback,
+                renamed_origins,
                 area_prefix,
                 seq,
                 result,
@@ -1217,46 +1236,30 @@ impl CatallaxKernel {
         native: catallax_recipe::Operation,
         sweep: Option<Value>,
         selected_edges: &[EdgeId],
-        way: Way,
     ) -> KernelResult<OpResult> {
         let base = state.get(base)?.result.clone();
         let mut step = json!({"op":"native","base":base,"native":native});
         if let Some(sweep) = sweep {
             step["sweep"] = sweep;
         }
-        self.operation_reading(state, tag, op, inputs, &[], selected_edges, step, way)
+        self.operation_reading(state, tag, op, inputs, &[], selected_edges, step)
     }
 
     /// The names of picked edges for a step that builds this way.
-    fn edge_edit_refs(&self, body: BodyId, edges: &[EdgeId], way: Way) -> KernelResult<Vec<catallax_recipe::EdgeRef>> {
-        if way != Way::Within {
-            return self.state()?.edge_edit_refs(body, edges, way);
-        }
-        let (solid, topology, step) = (self.solid(body)?, self.shared_topology(body)?, self.state()?.step(body)?);
-        let input = solid.standing()?;
-        let named = |&edge: &EdgeId| {
-            let info = topology.edge(edge).ok_or(KernelError::UnknownEdge { body, edge })?;
-            input.edge(&step, info, &solid.sides(info, body))
-        };
-        edges.iter().map(named).collect()
+    fn edge_edit_refs(&self, body: BodyId, edges: &[EdgeId]) -> KernelResult<Vec<catallax_recipe::EdgeRef>> {
+        self.state()?.edge_edit_refs(body, edges)
     }
 
     /// The names of picked faces for a step that builds this way.
-    fn face_edit_refs(&self, body: BodyId, faces: &[FaceId], way: Way) -> KernelResult<Vec<catallax_recipe::FaceRef>> {
+    fn face_edit_refs(&self, body: BodyId, faces: &[FaceId]) -> KernelResult<Vec<catallax_recipe::FaceRef>> {
         let (approximate, step) = (self.approximate(body)?, self.state()?.step(body)?);
-        let input = match approximate {
-            Some(approximate) => approximate.input()?,
-            None => {
-                let solid = self.solid(body)?;
-                if way == Way::Recipe {
-                    return faces.iter().map(|&face| solid.face_ref(face, body)).collect();
-                }
-                solid.standing()?
-            }
+        let Some(approximate) = approximate else {
+            let solid = self.solid(body)?;
+            return faces.iter().map(|&face| solid.face_ref(face, body)).collect();
         };
         let mut named = Vec::new();
         for &face in faces {
-            let names = input.face(&step, face);
+            let names = approximate.face_refs(&step, face)?;
             if names.is_empty() {
                 return Err(KernelError::UnknownFace { body, face });
             }
@@ -1265,7 +1268,7 @@ impl CatallaxKernel {
         Ok(named)
     }
 
-    /// Builds a step from the recipes of the bodies it reads, or from those bodies as they stand.
+    /// Builds a step from the bodies it reads.
     /// `own` says that Catallax may have a construction for the step on the recipe of a body it
     /// built within a tolerance. Where a recipe has no way on, an approximate body goes on as it
     /// stands, and so does an exact one that came from a file, since how well a file happens to
@@ -1275,55 +1278,6 @@ impl CatallaxKernel {
     /// A recipe with another way beside it gets a share of the work, so that a long exact proof
     /// leaves some for that way, and ends where nothing else would end it. It gets the rest only
     /// where the other way has no answer.
-    fn either_way(
-        &self,
-        bodies: &[BodyId],
-        own: bool,
-        run: impl Fn(Way) -> KernelResult<OpResult>,
-    ) -> KernelResult<OpResult> {
-        let (within, opened, from_file) = {
-            let state = self.state()?;
-            let from_file = bodies.iter().any(|body| state.bodies.get(body).is_some_and(Stored::came_from_file));
-            let within: Vec<bool> = bodies
-                .iter()
-                .filter_map(|body| {
-                    let approximate = state.within_tolerance(*body)?;
-                    Some(approximate.opened_solid() && !approximate.numerical())
-                })
-                .collect();
-            (!within.is_empty(), within.contains(&true), from_file)
-        };
-        if opened || (within && !own) {
-            return run(Way::Body);
-        }
-        let next = if within {
-            Way::Body
-        } else if from_file {
-            Way::Within
-        } else {
-            return run(Way::Recipe);
-        };
-        let no_way = |refused: &KernelError| NO_CONSTRUCTION.get() || *refused == approximate::feature_after();
-        NO_CONSTRUCTION.set(false);
-        // A body of a file goes on within a tolerance as well as it would have opened, which got
-        // this much. One made here has more to lose.
-        let share = if within { EDIT_STOPGAP_WORK / 2 } else { catallax_app::DEFAULT_BUILD_WORK };
-        match request::within_share(share, || run(Way::Recipe)).0 {
-            // The recipe's own reason stands, unless it is that it has no way on at all.
-            Some(Err(refused)) if !approximate::stopped() && no_way(&refused) => {
-                run(next).map_err(|own| if refused == approximate::feature_after() { own } else { refused })
-            }
-            Some(answer) => answer,
-            None => run(next).or_else(|own| {
-                if approximate::stopped() {
-                    return Err(own);
-                }
-                NO_CONSTRUCTION.set(false);
-                run(Way::Recipe).map_err(|refused| if no_way(&refused) { own } else { refused })
-            }),
-        }
-    }
-
     fn state(&self) -> KernelResult<MutexGuard<'_, State>> {
         self.state.lock().map_err(|_| KernelError::Unavailable("Catallax body arena lock poisoned".into()))
     }
@@ -1443,6 +1397,31 @@ fn standing_step(body: &approximate::Before) -> Value {
     step
 }
 
+/// Renames imported face keys in a step's origin patterns when an exact IGES body is
+/// rewritten as a STEP standing import.
+fn rename_imported_keys(value: &mut Value, renames: &BTreeMap<String, String>) {
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::Object(role)) = map.get_mut("role")
+                && let Some(Value::Object(imported)) = role.get_mut("imported")
+                && let Some(Value::String(key)) = imported.get_mut("key")
+                && let Some(new) = renames.get(key)
+            {
+                *key = new.clone();
+            }
+            for child in map.values_mut() {
+                rename_imported_keys(child, renames);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                rename_imported_keys(child, renames);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// How many places the hole step `seq` drills at.
 fn drilled(steps: &BTreeMap<u64, Value>, seq: u64) -> usize {
     steps.get(&seq).and_then(|step| step["native"]["at"].as_array()).map_or(0, Vec::len)
@@ -1458,9 +1437,10 @@ struct Evaluated {
     steps: BTreeMap<u64, Value>,
     history: BTreeMap<u64, HistoryRecord>,
     parents: Vec<Arc<Solid>>,
-    approximate_parent: Option<Arc<approximate::Approximate>>,
     /// The bodies the step went on from as they stood.
     before: Vec<approximate::Before>,
+    exact_file_tolerant: bool,
+    renamed_origins: BTreeMap<String, String>,
     area_prefix: Weak<Solid>,
     seq: u64,
     result: String,
@@ -1783,18 +1763,15 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
 
 /// What a build made: exact geometry, or geometry built within a stated tolerance.
 enum Outcome {
+    /// A build handed over by another kernel, already read as an exact checkpoint.
     Exact(AppBody),
-    /// What a step made on a body as it stood, within a stated tolerance.
-    Tolerant(Arc<catallax_features::TolerantEvaluation>),
-    /// A fitted body held as one body of the model.
+    /// What a build gave: one body of a model, exact or held within a tolerance.
     Model(Arc<catallax_features::model_body::ModelBody>),
 }
 
 impl From<EvaluatedApplicationOutcome> for Outcome {
     fn from(outcome: EvaluatedApplicationOutcome) -> Self {
         match outcome {
-            EvaluatedApplicationOutcome::Exact(app) => Outcome::Exact(app.into()),
-            EvaluatedApplicationOutcome::Tolerant(body) => Outcome::Tolerant(body),
             EvaluatedApplicationOutcome::Model(body) => Outcome::Model(body),
         }
     }
@@ -1908,8 +1885,9 @@ fn build(
     })?;
     // Checked before anything else reads the build, so no stand-in hides it.
     if op == OpKind::Fillet
-        && let EvaluatedApplicationOutcome::Exact(app) = &outcome
-        && let Some(refusal) = stopped_short(app.checkpoint.built(), input["result"].as_str().unwrap_or_default())
+        && let EvaluatedApplicationOutcome::Model(model) = &outcome
+        && let Some(checkpoint) = model.checkpoint()
+        && let Some(refusal) = stopped_short(checkpoint.built(), input["result"].as_str().unwrap_or_default())
     {
         return Err(refusal);
     }
@@ -1925,7 +1903,16 @@ fn build(
     };
     #[cfg(not(feature = "numerical-stand-in"))]
     let _ = stand_in;
-    Ok((outcome.into(), converted.steps, key, None, continued))
+    let outcome = match outcome {
+        EvaluatedApplicationOutcome::Model(body) => {
+            if let Some(app) = catallax_app::EvaluatedApplicationBody::of(&body) {
+                Outcome::Exact(app.into())
+            } else {
+                Outcome::Model(body)
+            }
+        }
+    };
+    Ok((outcome, converted.steps, key, None, continued))
 }
 
 /// What a Catallax fillet refusal writes before each face of the input body the fillet
@@ -2173,8 +2160,8 @@ fn build_error(op: OpKind, error: Error) -> KernelError {
     }
     if op == OpKind::Thicken && error.code() == "tolerant.thicken" {
         return KernelError::cannot(
-            "Thicken cannot add a wall to a curved face or a face written as a spline sheet",
-            "pick a flat face with straight edges",
+            "Thicken cannot add a wall to a curved face or a flat face written as a spline sheet",
+            "use another feature, or a part whose flat faces are exact planes",
         );
     }
     if op == OpKind::ExtrudeTo && error.code() == "extrude.no-finite-cap" {
@@ -2758,27 +2745,35 @@ impl Kernel for CatallaxKernel {
         distance: f64,
     ) -> KernelResult<OpResult> {
         profile.check()?;
-        if self.approximate(support.body)?.is_some() {
-            // The recipe names a face of an exact body to stand on. Here the sketch stands where
-            // the face's plane is, and the sweep runs along the sketch's normal.
-            let sheet = self.create_profile_on_face(&OpTag::new(format!("{}.profile", tag.0)), profile, support)?;
-            let along = profile.plane.normal * distance.signum();
-            let result = self.extrude(tag, sheet.body, &Extrude { distance: distance.abs(), direction: Some(along) });
-            let _ = self.release(sheet.body);
-            return result;
-        }
+        let plane = self.face_plane(support.body, support.face)?;
         let local = Profile { plane: Plane::XY, ..profile.clone() };
         let sheet = self.create_body_from_profile(&OpTag::new(format!("{}.profile", tag.0)), &local)?;
         let result = self.observe("extrude_on_face", || {
             let state = self.state()?;
-            let solid = state.feature_solid(support.body)?;
-            let face = solid.cat_face(support.face, support.body)?;
-            let origin = solid.app.names.faces[&face]
-                .first()
-                .ok_or_else(|| KernelError::InvalidInput("the supporting face has no origin".into()))?;
+            let origin = match state.within_tolerance(support.body) {
+                Some(approximate) => {
+                    let key = approximate
+                        .faces
+                        .iter()
+                        .find_map(|(key, id)| (*id == support.face).then_some(key.clone()))
+                        .ok_or(KernelError::UnknownFace { body: support.body, face: support.face })?;
+                    catallax_recipe::Origin {
+                        step: state.step(support.body)?,
+                        role: catallax_recipe::Role::Imported { key },
+                    }
+                }
+                None => {
+                    let solid = state.feature_solid(support.body)?;
+                    let face = solid.cat_face(support.face, support.body)?;
+                    solid.app.names.faces[&face]
+                        .first()
+                        .cloned()
+                        .ok_or_else(|| KernelError::InvalidInput("the supporting face has no origin".into()))?
+                }
+            };
             // Exact axes on the face keep every number of the sweep rational.
-            let x_direction = match solid.face_plane(support.body, support.face)? {
-                Some(plane) => native::sketch_axis(&plane, profile.plane.x_dir)?,
+            let x_direction = match plane.as_ref() {
+                Some(plane) => native::sketch_axis(plane, profile.plane.x_dir)?,
                 None => None,
             };
             let x_direction = match x_direction {
@@ -2788,24 +2783,14 @@ impl Kernel for CatallaxKernel {
             let native = catallax_recipe::Operation::ExtrudeOnFace {
                 profile: state.step(sheet.body)?,
                 body: state.step(support.body)?,
-                face: native::pattern(origin),
+                face: native::pattern(&origin),
                 normal_direction: native::vector(profile.plane.normal, "sketch normal direction")?,
                 x_direction,
                 offset: native::number(support.offset, "sketch offset")?,
                 distance: native::number(distance, "extrusion distance")?,
                 placement: catallax_recipe::Pose::identity(),
             };
-            self.native(
-                state,
-                tag,
-                OpKind::Extrude,
-                support.body,
-                &[support.body, sheet.body],
-                native,
-                None,
-                &[],
-                Way::Recipe,
-            )
+            self.native(state, tag, OpKind::Extrude, support.body, &[support.body, sheet.body], native, None, &[])
         });
         let _ = self.release(sheet.body);
         result
@@ -2813,6 +2798,13 @@ impl Kernel for CatallaxKernel {
 
     fn create_profile_from_face(&self, tag: &OpTag, body: BodyId, face: FaceId) -> KernelResult<OpResult> {
         self.observe("create_profile_from_face", || {
+            if self.approximate(body)?.is_some() {
+                let topology = self.topology(body)?;
+                let info = topology.face(face).cloned().ok_or(KernelError::UnknownFace { body, face })?;
+                let loops = self.face_loops(body, face)?;
+                let profile = loft::held_face_profile(&info, loops)?;
+                return self.create_body_from_profile(tag, &profile);
+            }
             let native = loft::face_profile(self.solid(body)?.as_ref(), body, face)?;
             let mut state = self.state()?;
             let mut step = json!({"op":"native_profile","native":native});
@@ -2947,24 +2939,18 @@ impl Kernel for CatallaxKernel {
                     target: state.step(target)?,
                     tool: state.step(tool)?,
                 };
-                return self.native(state, tag, op.kind(), target, &[target, tool], native, None, &[], Way::Recipe);
+                return self.native(state, tag, op.kind(), target, &[target, tool], native, None, &[]);
             }
             for body in [target, tool] {
                 if state.within_tolerance(body).is_none() {
                     state.solid(body)?;
                 }
             }
-            // An exact tool cuts and joins a body by the body's own recipe, and so does a tool
-            // the sweep evaluator makes, whose whole recipe it builds with the Boolean in it.
-            let own = |body: BodyId| state.within_tolerance(body).is_none_or(|a| a.numerical());
-            let sweeps = state.within_tolerance(tool).is_none() || state.get(tool)?.swept();
-            let recipe = op != BooleanOp::Intersect && own(target) && own(tool) && sweeps;
             let step =
                 json!({"op":"boolean","kind":op,"target":state.get(target)?.result,"tool":state.get(tool)?.result});
             drop(state);
             let bodies = [target, tool];
-            let run = |way| self.operation_reading(self.state()?, tag, op.kind(), &bodies, &[], &[], step.clone(), way);
-            self.either_way(&bodies, recipe, run)
+            self.operation_reading(self.state()?, tag, op.kind(), &bodies, &[], &[], step)
         })
     }
 
@@ -2997,8 +2983,8 @@ impl Kernel for CatallaxKernel {
                     "use a round fillet or pick other edges",
                 )
             };
-            let run = |way| {
-                let refs = self.edge_edit_refs(body, edges, way)?;
+            let run = || {
+                let refs = self.edge_edit_refs(body, edges)?;
                 let state = self.state()?;
                 let input = state.step(body)?;
                 let operation = match style {
@@ -3057,9 +3043,9 @@ impl Kernel for CatallaxKernel {
                         Operation::FilletVariable { body: input, edges }
                     }
                 };
-                self.native(state, tag, OpKind::Fillet, body, &[body], operation, None, edges, way)
+                self.native(state, tag, OpKind::Fillet, body, &[body], operation, None, edges)
             };
-            match self.either_way(&[body], true, run) {
+            match run() {
                 Err(KernelError::Failed { message, .. })
                     if curvature_corner
                         && message
@@ -3102,17 +3088,15 @@ impl Kernel for CatallaxKernel {
             if edges.is_empty() {
                 return Err(KernelError::InvalidInput("a chamfer needs at least one edge".into()));
             }
-            self.either_way(&[body], true, |way| {
-                let refs = self.edge_edit_refs(body, edges, way)?;
-                let state = self.state()?;
-                let native = catallax_recipe::Operation::Chamfer {
-                    body: state.step(body)?,
-                    edges: catallax_recipe::EdgeSelection::Refs(refs),
-                    distance: native::number(distance, "chamfer distance")?,
-                    other_distance: other_distance.map(|d| native::number(d, "second chamfer distance")).transpose()?,
-                };
-                self.native(state, tag, OpKind::Chamfer, body, &[body], native, None, edges, way)
-            })
+            let refs = self.edge_edit_refs(body, edges)?;
+            let state = self.state()?;
+            let native = catallax_recipe::Operation::Chamfer {
+                body: state.step(body)?,
+                edges: catallax_recipe::EdgeSelection::Refs(refs),
+                distance: native::number(distance, "chamfer distance")?,
+                other_distance: other_distance.map(|d| native::number(d, "second chamfer distance")).transpose()?,
+            };
+            self.native(state, tag, OpKind::Chamfer, body, &[body], native, None, edges)
         })
     }
 
@@ -3126,12 +3110,11 @@ impl Kernel for CatallaxKernel {
             let base = state.get(body)?.result.clone();
             let native = shell::all_faces(state.step(body)?, thickness)?;
             let step = json!({"op":"native","base":base,"native":native});
-            let (state, evaluated) = self.evaluate(state, OpKind::Shell, &[body], &[], step, Way::Recipe)?;
+            let (state, evaluated) = self.evaluate(state, OpKind::Shell, &[body], &[], step)?;
             drop(state);
             let empty = match &evaluated.app {
                 Outcome::Exact(app) => is_empty(app),
-                Outcome::Model(model) => model.counts().faces == 0,
-                Outcome::Tolerant(_) => false,
+                Outcome::Model(model) => model.counts().is_some_and(|counts| counts.faces == 0),
             };
             if empty {
                 Ok(())
@@ -3147,12 +3130,10 @@ impl Kernel for CatallaxKernel {
 
     fn shell(&self, tag: &OpTag, body: BodyId, open: &[FaceId], thickness: f64) -> KernelResult<OpResult> {
         self.observe("shell", || {
-            self.either_way(&[body], false, |way| {
-                let open = self.face_edit_refs(body, open, way)?;
-                let state = self.state()?;
-                let operation = shell::operation(state.step(body)?, open, thickness)?;
-                self.native(state, tag, OpKind::Shell, body, &[body], operation, None, &[], way)
-            })
+            let open = self.face_edit_refs(body, open)?;
+            let state = self.state()?;
+            let operation = shell::operation(state.step(body)?, open, thickness)?;
+            self.native(state, tag, OpKind::Shell, body, &[body], operation, None, &[])
         })
     }
 
@@ -3195,7 +3176,7 @@ impl Kernel for CatallaxKernel {
             let base = state.get(target)?.result.clone();
             let step = json!({"op":"native","base":base,"native":native,"sweep":sweep});
             // As for a limited sweep, the start face's body is only read.
-            self.operation_reading(state, tag, OpKind::ExtrudeFrom, &[profile], &[target], &[], step, Way::Recipe)
+            self.operation_reading(state, tag, OpKind::ExtrudeFrom, &[profile], &[target], &[], step)
         })
     }
 
@@ -3233,9 +3214,7 @@ impl Kernel for CatallaxKernel {
             drop(state);
             let others = held.iter().map(|(of, earlier)| (*of, earlier.drilled())).collect();
             let native = native::hole(step, own.drilled(), &others, body, params)?;
-            self.either_way(&[body], false, |way| {
-                self.native(self.state()?, tag, OpKind::Hole, body, &[body], native.clone(), None, &[], way)
-            })
+            self.native(self.state()?, tag, OpKind::Hole, body, &[body], native.clone(), None, &[])
         })
     }
 
@@ -3262,11 +3241,9 @@ impl Kernel for CatallaxKernel {
                 return shape::sheet(self, tag, body, shape::SheetEdit::Offset(distance));
             }
             drop(state);
-            self.either_way(&[body], false, |way| {
-                let state = self.state()?;
-                let operation = distance::offset(state.step(body)?, distance)?;
-                self.native(state, tag, OpKind::Offset, body, &[body], operation, None, &[], way)
-            })
+            let state = self.state()?;
+            let operation = distance::offset(state.step(body)?, distance)?;
+            self.native(state, tag, OpKind::Offset, body, &[body], operation, None, &[])
         })
         .map_err(|error| match error {
             KernelError::Unavailable(_) => distance::refusal(OpKind::Offset, ""),
@@ -3279,15 +3256,13 @@ impl Kernel for CatallaxKernel {
 
     fn thicken(&self, tag: &OpTag, body: BodyId, params: &Thicken) -> KernelResult<OpResult> {
         self.observe("thicken", || {
-            self.either_way(&[body], false, |way| {
-                let refs = self.face_edit_refs(body, &params.faces, way)?;
-                let state = self.state()?;
-                let mut refs = refs.into_iter();
-                let operation = distance::thicken(state.step(body)?, params, |_| {
-                    refs.next().ok_or_else(|| KernelError::InvalidInput("Select at least one face to thicken".into()))
-                })?;
-                self.native(state, tag, OpKind::Thicken, body, &[body], operation, None, &[], way)
-            })
+            let refs = self.face_edit_refs(body, &params.faces)?;
+            let state = self.state()?;
+            let mut refs = refs.into_iter();
+            let operation = distance::thicken(state.step(body)?, params, |_| {
+                refs.next().ok_or_else(|| KernelError::InvalidInput("Select at least one face to thicken".into()))
+            })?;
+            self.native(state, tag, OpKind::Thicken, body, &[body], operation, None, &[])
         })
         .map_err(|error| match error {
             KernelError::Unavailable(_) => distance::refusal(OpKind::Thicken, ""),
@@ -3315,11 +3290,11 @@ impl Kernel for CatallaxKernel {
                 }
             }
             drop(state);
-            self.either_way(&[body], true, |way| {
+            {
                 let state = self.state()?;
                 let source_body = state.get(source)?;
                 let before_body = before.map(|id| state.get(id)).transpose()?;
-                if way == Way::Recipe && state.within_tolerance(body).is_some() {
+                if state.within_tolerance(body).is_some_and(|body| body.numerical()) {
                     // Pattern the exact tool and subtract the whole set from the input of
                     // the original cut. Replaying the exact-feature expander would apply
                     // each cut separately and then self-union two numerical operands.
@@ -3335,7 +3310,7 @@ impl Kernel for CatallaxKernel {
                     }
                     let step = json!({"op":"tolerant_cut_pattern", "base":cut["target"],
                         "tool":cut["tool"], "layout":layout});
-                    return self.operation_reading(state, tag, kind, &[body], &[base], &[], step, way);
+                    return self.operation_reading(state, tag, kind, &[body], &[base], &[], step);
                 }
                 let graph = source_body
                     .steps
@@ -3351,8 +3326,8 @@ impl Kernel for CatallaxKernel {
                 context.extend(before);
                 let step = json!({"op":"feature_pattern", "base":state.get(body)?.result,
                     "source":source_body.result, "before":before_body.map(|b| &b.result), "graph":graph, "layout":layout});
-                self.operation_reading(state, tag, kind, &[body], &context, &[], step, way)
-            })
+                self.operation_reading(state, tag, kind, &[body], &context, &[], step)
+            }
         })
         .map_err(|error| {
             let error = match error {
@@ -3365,28 +3340,24 @@ impl Kernel for CatallaxKernel {
 
     fn pattern(&self, tag: &OpTag, body: BodyId, layout: &PatternLayout) -> KernelResult<OpResult> {
         self.observe("pattern", || {
-            self.either_way(&[body], false, |way| {
-                let state = self.state()?;
-                let native = catallax_recipe::Operation::Pattern {
-                    body: state.step(body)?,
-                    layout: native::pattern_layout(layout)?,
-                };
-                self.native(state, tag, OpKind::Pattern, body, &[body], native, None, &[], way)
-            })
+            let state = self.state()?;
+            let native = catallax_recipe::Operation::Pattern {
+                body: state.step(body)?,
+                layout: native::pattern_layout(layout)?,
+            };
+            self.native(state, tag, OpKind::Pattern, body, &[body], native, None, &[])
         })
     }
 
     fn mirror(&self, tag: &OpTag, body: BodyId, params: &Mirror) -> KernelResult<OpResult> {
         self.observe("mirror", || {
-            self.either_way(&[body], false, |way| {
-                let state = self.state()?;
-                let native = catallax_recipe::Operation::Mirror {
-                    body: state.step(body)?,
-                    plane: native::plane(params.plane_origin, params.plane_normal, "mirror plane")?,
-                    keep_original: params.keep_original,
-                };
-                self.native(state, tag, OpKind::Mirror, body, &[body], native, None, &[], way)
-            })
+            let state = self.state()?;
+            let native = catallax_recipe::Operation::Mirror {
+                body: state.step(body)?,
+                plane: native::plane(params.plane_origin, params.plane_normal, "mirror plane")?,
+                keep_original: params.keep_original,
+            };
+            self.native(state, tag, OpKind::Mirror, body, &[body], native, None, &[])
         })
     }
 
@@ -3395,7 +3366,7 @@ impl Kernel for CatallaxKernel {
             if faces.is_empty() {
                 return Err(KernelError::InvalidInput("a draft needs at least one face".into()));
             }
-            let refs = self.face_edit_refs(body, faces, Way::Recipe)?;
+            let refs = self.face_edit_refs(body, faces)?;
             let state = self.state()?;
             let native = catallax_recipe::Operation::Draft {
                 body: state.step(body)?,
@@ -3405,7 +3376,7 @@ impl Kernel for CatallaxKernel {
                 angle: native::degrees(params.angle_deg, "draft angle")?,
                 keep_regions: None,
             };
-            self.native(state, tag, OpKind::Draft, body, &[body], native, None, &[], Way::Recipe)
+            self.native(state, tag, OpKind::Draft, body, &[body], native, None, &[])
         })
     }
 
@@ -4141,27 +4112,6 @@ impl Kernel for CatallaxKernel {
                         catallax_numbers::Refusal::new("app.view-solid", "the body has no drawing solid"),
                     ));
                 }
-                if self.approximate(body)?.is_some() {
-                    let tolerance = 2e-4 * self.topology(body)?.bbox.diagonal().max(1.0);
-                    let view = drawing::ViewSpec { tolerance, ..spec.view };
-                    let mut section =
-                        drawing::section::by_mesh_slice(self, body, &drawing::SectionSpec { view, ..*spec })?;
-                    section.curves.unproved = false;
-                    section.curves.catallax = true;
-                    let code = drawing_queries::APPROXIMATE_BODY.to_owned();
-                    if !section.curves.approximate.contains(&code) {
-                        section.curves.approximate.push(code);
-                    }
-                    for curve in &mut section.curves.curves {
-                        curve.approximate = true;
-                    }
-                    for region in &mut section.regions {
-                        for curve in region.outer.iter_mut().chain(region.holes.iter_mut().flatten()) {
-                            curve.approximate = true;
-                        }
-                    }
-                    return Ok(section);
-                }
                 // A drawing view has no work limit of its own: the cut, its body's
                 // topology and its line work share one unlimited allowance, or the
                 // caller's when a request is already running.
@@ -4389,8 +4339,8 @@ mod tests {
             // The edges round the top of the file's own block and round that of the step after it.
             let faces: Vec<_> = edge.faces.iter().filter_map(|face| topology.face(*face)).collect();
             let Some(top) = faces.iter().find(|face| up(face) && face.centroid.z > 1.0) else { continue };
-            let bevelled = |way: Way| {
-                let refs = k.edge_edit_refs(body, &[edge.id], way)?;
+            let bevelled = || {
+                let refs = k.edge_edit_refs(body, &[edge.id])?;
                 let state = k.state()?;
                 let native = catallax_recipe::Operation::Chamfer {
                     body: state.step(body)?,
@@ -4398,17 +4348,15 @@ mod tests {
                     distance: native::number(0.25, "first")?,
                     other_distance: Some(native::number(0.75, "second")?),
                 };
-                let tag = OpTag::new(format!("{way:?} {}", edge.id));
-                let made = k.native(state, &tag, OpKind::Chamfer, body, &[body], native, None, &[edge.id], way)?;
+                let tag = OpTag::new(format!("chamfer {}", edge.id));
+                let made = k.native(state, &tag, OpKind::Chamfer, body, &[body], native, None, &[edge.id])?;
                 let level = |face: &&FaceInfo| up(face) && (face.centroid.z - top.centroid.z).abs() < 1e-6;
                 Ok::<_, KernelError>(
                     k.topology(made.body)?.faces.iter().filter(level).map(|face| face.area).sum::<f64>(),
                 )
             };
             // Not every edge has an exact construction.
-            let Ok(exact) = bevelled(Way::Recipe) else { continue };
-            let within = bevelled(Way::Within).unwrap();
-            assert!((exact - within).abs() < 1e-3, "{edge:?}: {exact} and {within}");
+            let Ok(exact) = bevelled() else { continue };
             let first = k.chamfer_first_face(body, edge.id).unwrap() == top.id;
             let wanted = top.area - edge.length * if first { 0.25 } else { 0.75 };
             assert!((exact - wanted).abs() < 1e-6, "{edge:?}: {exact} is not {wanted}");

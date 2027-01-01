@@ -914,7 +914,7 @@ fn detail_uses_its_own_tangents_and_seams_inside_the_parent_crop() {
         run(stack, d, &part, Command::SetViewDisplay { view, display });
     };
     set(&mut drawing, &mut stack, detail, true);
-    assert_eq!(flags(&drawing, FRONT), (false, false));
+    assert_eq!(flags(&drawing, FRONT), (true, false));
     assert_eq!(flags(&drawing, detail), (true, true));
     run(&mut stack, &mut drawing, &part, Command::SetViewCrop { view: FRONT, crop: Some(left_half()) });
     assert_eq!(flags(&drawing, detail), (false, false));

@@ -14,8 +14,9 @@ pub(crate) fn numerical(
     outcome: EvaluatedApplicationOutcome,
     recipe: &Recipe,
 ) -> Result<EvaluatedApplicationOutcome, Refusal> {
-    if !matches!(outcome, EvaluatedApplicationOutcome::Exact(_)) {
-        return Ok(outcome);
+    let EvaluatedApplicationOutcome::Model(original) = outcome;
+    if original.checkpoint().is_none() {
+        return Ok(EvaluatedApplicationOutcome::Model(original));
     }
     let options = NumericalOptions::default();
     let mut dec = Decider::default();

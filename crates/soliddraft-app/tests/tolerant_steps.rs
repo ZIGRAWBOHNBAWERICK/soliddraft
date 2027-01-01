@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
 use soliddraft_app::document::{Command, Document, FeatureKind, FeatureStatus};
 use soliddraft_assistant::{Caller, ToolHost};
-use soliddraft_kernel_api::{BodyAccuracy, FaceInfo, OpKind, StepOptions, Vec3, drawing};
+use soliddraft_kernel_api::{BodyAccuracy, FaceInfo, OpKind, StepOptions, SurfaceKind, Vec3, drawing};
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_materials::{Appearance, Srgb};
 use soliddraft_model::{AppearanceTarget, DirectFaceFeature, DirectFaceOperation};
@@ -300,39 +300,44 @@ fn a_part_cut_in_two_goes_on_as_one_body() {
     assert_eq!(part.reopened().names(), part.names());
 }
 
-/// A drawing of an opened spline or a form box keeps the visible outlines and what they cost:
-/// the display-mesh line work at a drawing chord, not a screen preview, and not the exact view.
+/// A drawing of an opened spline or a form box keeps the engine's clean visible outlines and
+/// what they cost: the sampled whole-curve view, not a screen preview.
 #[test]
 fn a_spline_and_a_form_box_draw_solid_outlines_in_each_view_fast() {
     let doc = Document::new("form box", soliddraft_app::startup::kernel());
     let mut form = Part { doc, book: ProposalBook::default() };
     form.ok("form", json!({ "box": { "size": [10, 10, 10] } }));
     for (label, part) in [("public spline", Part::opened("public-spline-b", PUBLIC_B)), ("form box", form)] {
-        let expected = if label == "public spline" { [5usize, 207, 5, 12] } else { [12, 12, 12, 15] };
+        let expected = if label == "public spline" { [5usize, 4, 6, 6] } else { [4, 6, 4, 12] };
         let started = std::time::Instant::now();
-        for (view, expected) in [
+        let mut counts = Vec::new();
+        for view in [
             drawing::StandardView::Front,
             drawing::StandardView::Top,
             drawing::StandardView::Left,
             drawing::StandardView::Isometric,
-        ]
-        .into_iter()
-        .zip(expected)
-        {
+        ] {
             let seen = part.doc.kernel().view_curves(part.body(), &drawing::ViewSpec::standard(view)).unwrap();
             let visible = seen.curves.iter().filter(|curve| curve.visible).count();
-            assert_eq!(
-                visible, expected,
-                "{label} {view:?}: {visible} visible curves, not {expected}: {:?}",
+            counts.push(visible);
+            assert!(!seen.unproved, "{label} {view:?}: a drawing view is not a screen preview");
+            assert!(
+                seen.curves.iter().all(|curve| !curve.uncertain),
+                "{label} {view:?}: a clean outline has no uncertain curve: {:?}",
                 seen.curves
             );
-            assert!(!seen.unproved, "{label} {view:?}: a drawing view is not a screen preview");
             assert!(
                 seen.approximate.iter().any(|code| code == "app.approximate-body"),
                 "{label} {view:?}: a view of a body within a tolerance is an estimate: {:?}",
                 seen.approximate
             );
+            assert!(
+                seen.approximate.iter().any(|code| code == "app.view-sampled"),
+                "{label} {view:?}: the view is sampled from the body's mesh: {:?}",
+                seen.approximate
+            );
         }
+        assert_eq!(counts, expected, "{label}: visible whole curves");
         let elapsed = started.elapsed();
         assert!(elapsed < std::time::Duration::from_secs(2), "{label} views took {elapsed:?}");
     }
@@ -387,9 +392,35 @@ fn thicken_and_up_to_next_refusals_name_the_face() {
     let round = part.doc.any_face_ref(round).unwrap().label;
     let why = part.call("thicken", json!({ "faces": [round], "thickness": 1, "side": "front" })).expect_err("round");
     let why = soliddraft_app::geometry_message::for_user(&why);
-    assert!(why.contains("Thicken cannot add a wall to a curved face or a face written as a spline sheet"), "{why}");
-    assert!(why.contains("pick a flat face with straight edges"), "{why}");
-    assert!(!why.contains("smaller thickness") && !why.contains("one planar face"), "{why}");
+    assert!(
+        why.contains("Thicken cannot add a wall to a curved face or a flat face written as a spline sheet"),
+        "{why}"
+    );
+    assert!(why.contains("use another feature, or a part whose flat faces are exact planes"), "{why}");
+    assert!(
+        !why.contains("pick a flat face") && !why.contains("smaller thickness") && !why.contains("one planar face"),
+        "{why}"
+    );
+
+    // A part whose six flat faces are all written as spline sheets, as in public 00006623: every one
+    // gives the same truthful refusal, with no impossible "pick a flat face" next step.
+    let mut sheets = Part::opened("sheet box", include_str!("data/sheet-box.step"));
+    let flats: Vec<_> =
+        sheets.faces().into_iter().filter(|face| face.surface == SurfaceKind::Plane && face.normal.is_some()).collect();
+    assert_eq!(flats.len(), 6);
+    for face in flats {
+        let label = sheets.doc.any_face_ref(face.id).unwrap().label;
+        let why = sheets
+            .call("thicken", json!({ "faces": [label], "thickness": 1, "side": "front" }))
+            .expect_err("spline flat");
+        let why = soliddraft_app::geometry_message::for_user(&why);
+        assert!(
+            why.contains("Thicken cannot add a wall to a curved face or a flat face written as a spline sheet"),
+            "{why}"
+        );
+        assert!(why.contains("use another feature, or a part whose flat faces are exact planes"), "{why}");
+        assert!(!why.contains("pick a flat face") && !why.contains("smaller thickness"), "{why}");
+    }
 
     part.ok(
         "sketch",
@@ -403,6 +434,48 @@ fn thicken_and_up_to_next_refusals_name_the_face() {
     assert!(why.contains("The extrusion does not meet a next face all the way round"), "{why}");
     assert!(why.contains("pick a face limit or give it a depth"), "{why}");
     assert!(!why.contains("another depth"), "{why}");
+}
+
+/// A flat face of an opened part is a loft section at either end of the profile list, and the
+/// loft joins the part it was built on.
+#[test]
+fn an_opened_flat_face_is_a_loft_section_at_either_end() {
+    // The rectangles taper linearly over 3 mm: height * (A0 + A1 + sqrt(A0*A1)) is not the
+    // ruled loft's volume; integrating (16 - 8s)(6 - 2s) gives 3 * (96 - 40 + 16/3).
+    let one_section = 3.0 * (16.0 * 6.0 - 40.0 + 16.0 / 3.0);
+    for face_first in [true, false] {
+        let mut part = Part::opened("loft face", BLOCK);
+        let face = part.face(Vec3::X);
+        part.ok(
+            "sketch",
+            json!({ "plane": "right", "offset": 13, "shapes": [
+                { "shape": "rectangle", "center": [0, 3], "width": 8, "height": 4 }
+            ] }),
+        );
+        let sketch = part.doc.features.last().unwrap().name.clone();
+        let profiles = if face_first { json!([face, sketch]) } else { json!([sketch, face]) };
+        part.ok("loft", json!({ "profiles": profiles, "shape": "ruled" }));
+        part.is("loft from a face", WHOLE + one_section);
+        assert!(part.doc.kernel().validate(part.body()).unwrap().manifold_solid);
+    }
+}
+
+/// An opened box whose edges are rounded is hollowed by the app's own shell command.
+#[test]
+fn an_opened_rounded_box_is_hollowed_through_the_app_command() {
+    let mut part = Part::opened("rounded hollow", BLOCK);
+    let corner = part.edge(Vec3::new(10.0, 8.0, 3.0));
+    part.ok("fillet", json!({ "edges": [corner], "radius": 2 }));
+    let before = part.volume();
+    let top = part.face(Vec3::Z);
+    part.ok("shell", json!({ "open_faces": [top], "thickness": 1 }));
+    part.tolerant();
+    let after = part.volume();
+    assert!(after < before - 500.0 && after > 0.0, "hollowed {before} to {after}");
+    assert!(part.doc.kernel().validate(part.body()).unwrap().manifold_solid);
+    let reopened = part.reopened();
+    assert!((reopened.volume() - after).abs() < 2e-3, "{} vs {after}", reopened.volume());
+    assert_eq!(reopened.names(), part.names());
 }
 
 /// A step that would leave a wall or a gap with no thickness is refused, with the same words on a
@@ -1400,15 +1473,20 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
             .map(String::as_str)
             .unwrap_or_else(|| panic!("{label}: {name}"))
     }
-    for name in ["loft from a face", "wrap", "imprint body", "imprint path"] {
+    for name in ["wrap", "imprint body", "imprint path"] {
         let said = refusal(&refusals, "opened", name);
         assert!(said.contains("known only within a tolerance"), "opened, {name}: wrong cause: {said}");
         assert!(!said.contains("add it before"), "opened, {name}: impossible next step: {said}");
     }
-    for name in ["loft from a face", "wrap", "imprint body", "imprint path"] {
+    for name in ["wrap", "imprint body", "imprint path"] {
         let said = refusal(&refusals, "fitted round", name);
         assert!(said.contains("known only within a tolerance"), "fitted round, {name}: wrong cause: {said}");
     }
+    let said = refusal(&refusals, "opened", "loft from a face");
+    assert!(said.contains("matching closed regions"), "opened, loft from a face: wrong cause: {said}");
+    assert!(!said.contains("known only within a tolerance"), "opened, loft from a face: {said}");
+    let said = refusal(&refusals, "fitted round", "loft from a face");
+    assert!(!said.contains("known only within a tolerance"), "fitted round, loft from a face: {said}");
     let said = refusal(&refusals, "fitted round", "draft");
     assert!(said.contains("add it before that one in the history"), "fitted round, draft: true next step lost: {said}");
     assert!(

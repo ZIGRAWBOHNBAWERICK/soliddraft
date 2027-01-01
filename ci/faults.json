@@ -106,8 +106,8 @@
       "changes": [
         {
           "file": "crates/soliddraft-kernel-catallax/src/lib.rs",
-          "find": "\"a chamfer needs at least one edge\".into()));\n            }\n            self.either_way(",
-          "put": "\"a chamfer needs at least one edge\".into()));\n            }\n            let edges = if FAULT { &edges[..1] } else { edges };\n            self.either_way("
+          "find": "\"a chamfer needs at least one edge\".into()));\n            }\n            let refs = self.edge_edit_refs(body, edges)?;",
+          "put": "\"a chamfer needs at least one edge\".into()));\n            }\n            let edges = if FAULT { &edges[..1] } else { edges };\n            let refs = self.edge_edit_refs(body, edges)?;"
         }
       ]
     },

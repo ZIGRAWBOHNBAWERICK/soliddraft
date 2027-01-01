@@ -19,11 +19,11 @@ pub(crate) fn extrude(
         return Err(KernelError::InvalidInput("extrude_to needs a profile".into()));
     }
     let exact = direction.map(|d| native::vector(d, "sweep direction")).transpose()?;
-    let run = |way| {
+    let run = || {
         let face = match limit {
             ExtrudeLimit::UpToNext => None,
             ExtrudeLimit::UpToFace { face } => {
-                let names = kernel.face_edit_refs(target, &[*face], way)?;
+                let names = kernel.face_edit_refs(target, &[*face])?;
                 let Ok([name]) = <[_; 1]>::try_from(names) else {
                     return Err(KernelError::cannot(
                         "This face is one of several pieces of a cut face",
@@ -52,9 +52,9 @@ pub(crate) fn extrude(
         let base = state.get(target)?.result.clone();
         let step = json!({"op":"native","base":base,"native":native,"sweep":sweep});
         // The swept solid's history starts at the profile: the target is only read.
-        kernel.operation_reading(state, tag, OpKind::ExtrudeTo, &[profile], &[target], &[], step, way)
+        kernel.operation_reading(state, tag, OpKind::ExtrudeTo, &[profile], &[target], &[], step)
     };
-    kernel.either_way(&[target], false, run).map_err(|refused| match refused {
+    run().map_err(|refused| match refused {
         // A place on the body too thin or too close for the sweep to be told from it.
         KernelError::Failed { message, .. } if message.starts_with("tolerant.") => KernelError::cannot(
             "The extrusion could not be built up to that face",

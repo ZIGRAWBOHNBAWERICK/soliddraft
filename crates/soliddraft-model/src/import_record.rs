@@ -657,6 +657,7 @@ mod tests {
             derivative: None,
             face_tolerances: Vec::new(),
             tolerant: None,
+            iges_repair: None,
         };
         let stated = |readings: &mut Readings, reader: &str| {
             let mut topology = stack(&["#10", "#20"]);

@@ -76,6 +76,7 @@ fn rig() -> StepStructure {
             assembly("Rig", "R-1", top),
         ],
         problems: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -149,7 +150,9 @@ fn tree(dir: &Path) -> Vec<String> {
 /// A STEP file of `definitions`, the last one the root.
 fn composed(definitions: Vec<StepDefinition>) -> Vec<u8> {
     let root = definitions.len() - 1;
-    kernel().write_step_structure(&StepStructure { root, definitions, problems: Vec::new() }).unwrap()
+    kernel()
+        .write_step_structure(&StepStructure { root, definitions, problems: Vec::new(), ..Default::default() })
+        .unwrap()
 }
 
 fn pin_step() -> Vec<u8> {

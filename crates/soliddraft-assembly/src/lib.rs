@@ -128,8 +128,8 @@ pub use path::{ComponentId, OccurrencePath, PatternId, SourceId, Step};
 pub use placement::{Aabb, Placement};
 pub use scene::{Draw, Instance, Light, LitFace, Picked, Scene};
 pub use schema::{
-    Assembly, AssemblyDisplay, AssemblyPmi, AssemblyPmiItem, Component, Direction, OccurrenceAppearance,
-    OppositeAssembly, Override, Pattern, PatternRule, Source, Units,
+    Assembly, AssemblyDisplay, AssemblyFace, AssemblyPmi, Component, Direction, OccurrenceAppearance, OppositeAssembly,
+    Override, Pattern, PatternRule, Source, Units,
 };
 pub use schema::{CollisionChoice, CollisionShape};
 pub use simulation::{SimExtra, SimJoint, SimLink, SimRef, Simulation};

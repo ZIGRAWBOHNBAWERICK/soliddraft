@@ -10,7 +10,10 @@ use soliddraft_kernel_api::{
 
 pub(super) fn read(source: &[u8]) -> KernelResult<StepStructure> {
     let split = catallax::split_step_assembly(source, &mut Decider::default()).map_err(refusal)?;
+    let products = split.definitions.iter().enumerate().filter_map(|(index, d)| Some((index, d.product?))).collect();
     Ok(StepStructure {
+        products,
+        notes: Default::default(),
         root: split.root,
         definitions: split
             .definitions
@@ -58,6 +61,7 @@ pub(super) fn write(structure: &StepStructure) -> KernelResult<Vec<u8>> {
             .definitions
             .iter()
             .map(|d| catallax::StepDefinition {
+                product: None,
                 name: d.name.clone(),
                 part_number: d.part_number.clone(),
                 content: match &d.content {
@@ -80,6 +84,11 @@ pub(super) fn write(structure: &StepStructure) -> KernelResult<Vec<u8>> {
             .collect(),
         problems: Vec::new(),
     };
-    catallax::compose_step_assembly(&assembly, &mut Decider::default())
+    let notes = structure
+        .notes
+        .iter()
+        .map(|(&definition, notes)| Ok((definition, crate::pmi::product_pmi(notes)?)))
+        .collect::<KernelResult<_>>()?;
+    catallax::compose_step_assembly_with_notes(&assembly, &notes, &mut Decider::default())
         .map_err(|e| KernelError::InvalidInput(e.detail.to_string()))
 }

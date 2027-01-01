@@ -440,6 +440,7 @@ pub(super) fn export_step(opened: &Opened, options: &StepOptions) -> KernelResul
             tolerant: true,
         },
         views: Vec::new(),
+        faces: Vec::new(),
     })
 }
 

@@ -85,23 +85,12 @@ pub(crate) fn summary(state: &mut AppState) -> Option<Value> {
 }
 
 /// The assembly's own manufacturing information as a person reads it: its notes and each
-/// size or tolerance the file attaches to the assembly itself.
+/// item the file attaches to the assembly itself, reading as a part's item does.
 pub(crate) fn pmi_view(pmi: &soliddraft_assembly::AssemblyPmi) -> Value {
     let items: Vec<Value> = pmi
         .items
         .iter()
-        .map(|item| {
-            json!({
-                "name": item.name,
-                "kind": item.kind,
-                "callout": item.callout(),
-                "description": item.description,
-                "nominal_mm": item.nominal,
-                "tolerance": item.tolerance,
-                "characteristic": item.characteristic,
-                "datums": item.datums,
-            })
-        })
+        .map(|item| json!({ "name": item.id, "kind": item.kind_label(), "callout": pmi.callout(item) }))
         .collect();
     json!({ "notes": pmi.notes, "items": items })
 }

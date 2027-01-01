@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use soliddraft_document::DocumentId;
 use soliddraft_kernel_api::{
-    BodyId, BodyKind, EdgeId, FaceId, FieldMass, FieldMassAccuracy, Kernel, KernelError, KernelResult, OpResult, OpTag,
-    Origin, Plane, Topology, VertexId,
+    BodyId, BodyKind, EdgeId, FaceId, FaceRole, FieldMass, FieldMassAccuracy, Kernel, KernelError, KernelResult,
+    OpResult, OpTag, Origin, Plane, Topology, VertexId,
 };
 use soliddraft_sketch::profile::Region;
 use soliddraft_sketch::{EntityKind, Sketch, SolveStatus};
@@ -350,7 +350,7 @@ impl Document {
     /// The part as STEP with its manufacturing information on its faces. Items that do
     /// not apply are left out and named in the result. A body the kernel cannot attach
     /// information to yet is written without any, and every item is named as left out.
-    fn export_step_with_pmi(&self, body: BodyId) -> Result<soliddraft_exchange::Export, String> {
+    fn export_step_with_pmi(&self, body: BodyId, wanted: &[FaceId]) -> Result<soliddraft_exchange::Export, String> {
         if let Some(item) = self.pmi.items.iter().find(|item| {
             matches!(
                 item.kind,
@@ -383,7 +383,9 @@ impl Document {
         }
         let on_body = self.pmi_on(Some(body));
         let kernel = self.kernel.as_ref();
-        match soliddraft_exchange::export_step_with_pmi(kernel, body, &self.name, &on_body.for_step()) {
+        let mut for_step = on_body.for_step();
+        for_step.faces_wanted = wanted.to_vec();
+        match soliddraft_exchange::export_step_with_pmi(kernel, body, &self.name, &for_step) {
             Ok(mut out) => {
                 if let Some(pmi) = &mut out.pmi {
                     pmi.items = on_body.items;
@@ -408,7 +410,8 @@ impl Document {
                     soliddraft_kernel_api::pmi::KEEP_ON_DRAWING,
                 );
                 left_out.extend(stated.map(|item| (item.id.clone(), why.clone())));
-                out.pmi = Some(soliddraft_exchange::PmiExported { items: 0, left_out, views: Vec::new() });
+                let (views, faces) = (Vec::new(), Vec::new());
+                out.pmi = Some(soliddraft_exchange::PmiExported { items: 0, left_out, views, faces });
                 Ok(out)
             }
             Err(soliddraft_exchange::ExportError::Kernel(KernelError::InvalidInput(detail))) => Err(detail),
@@ -426,6 +429,38 @@ impl Document {
         &self,
         format: soliddraft_exchange::Format,
         accuracy_mm: Option<f64>,
+    ) -> Result<soliddraft_exchange::Export, String> {
+        self.export_with(format, accuracy_mm, &[])
+    }
+
+    /// The part as STEP, and the entity number each face the STEP import named one of
+    /// `keys` was written as, for an assembly whose own information is on them. `None` for a
+    /// face the part no longer has, or that the file does not hold.
+    pub fn export_step_naming(
+        &self,
+        keys: &[String],
+    ) -> Result<(soliddraft_exchange::Export, Vec<Option<u64>>), String> {
+        let body = self.built_body()?;
+        let topology = self.view_of(body).map_err(|e| e.to_string())?;
+        let named = |key: &String| {
+            topology.faces.iter().find(|face| {
+                face.origins.iter().any(|origin| matches!(&origin.role, FaceRole::Imported { key: k } if k == key))
+            })
+        };
+        let found: Vec<Option<FaceId>> = keys.iter().map(|key| named(key).map(|face| face.id)).collect();
+        let wanted: Vec<FaceId> = found.iter().flatten().copied().collect();
+        let out = self.export_with(soliddraft_exchange::Format::Step, None, &wanted)?;
+        let written = out.pmi.as_ref().map_or(&[][..], |pmi| &pmi.faces);
+        let numbers = |face: FaceId| written.iter().find(|(of, _)| *of == face)?.1.first().copied();
+        let numbers = found.into_iter().map(|face| face.and_then(numbers)).collect();
+        Ok((out, numbers))
+    }
+
+    fn export_with(
+        &self,
+        format: soliddraft_exchange::Format,
+        accuracy_mm: Option<f64>,
+        wanted: &[FaceId],
     ) -> Result<soliddraft_exchange::Export, String> {
         let live = self.live_bodies();
         let several = live.len() > 1 && format == soliddraft_exchange::Format::Step;
@@ -472,9 +507,9 @@ impl Document {
             });
         }
 
-        let stated = !self.pmi.is_empty() || !self.thread_items().is_empty();
+        let stated = !self.pmi.is_empty() || !self.thread_items().is_empty() || !wanted.is_empty();
         let mut out = if format == soliddraft_exchange::Format::Step && stated {
-            self.export_step_with_pmi(body)?
+            self.export_step_with_pmi(body, wanted)?
         } else {
             soliddraft_exchange::export(self.kernel.as_ref(), body, &self.name, format, &tolerance)
                 .map_err(|e| self.export_refusal(&e))?

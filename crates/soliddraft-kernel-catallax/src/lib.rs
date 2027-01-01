@@ -4237,12 +4237,19 @@ impl Kernel for CatallaxKernel {
                     pmi::export_step(&view, body, options, pmi, accuracy)
                 });
             }
-            let (on_model, views) =
-                drawing_queries::with_body_model(self, body, "export_step", |view| pmi::on_model(&view, body, pmi))?;
+            let (on_model, views, wanted) = drawing_queries::with_body_model(self, body, "export_step", |view| {
+                let (on_model, views) = pmi::on_model(&view, body, pmi)?;
+                Ok((on_model, views, pmi::wanted_faces(&view, pmi)))
+            })?;
             let solid = self.solid(body)?;
-            let write = || step::export(&solid.app, options, Some(&on_model));
+            let mut numbers = step::FaceNumbers::new();
+            let write = || {
+                let numbers = (!wanted.is_empty()).then_some(&mut numbers);
+                step::export_naming(&solid.app, options, Some(&on_model), numbers)
+            };
             let (export, _) = lattice::export_allowance("export_step", write)?;
-            Ok(StepExport { views, text: pmi::state_nominals(export.text, pmi)?, ..export })
+            let faces = pmi::numbered(&wanted, &numbers);
+            Ok(StepExport { views, faces, text: pmi::state_nominals(export.text, pmi)?, ..export })
         })
     }
 
@@ -4260,6 +4267,14 @@ impl Kernel for CatallaxKernel {
 
     fn write_step_structure(&self, structure: &soliddraft_kernel_api::StepStructure) -> KernelResult<Vec<u8>> {
         step_assembly::write(structure)
+    }
+
+    fn read_step_product_pmi(
+        &self,
+        source: &[u8],
+        products: &[u64],
+    ) -> KernelResult<Vec<soliddraft_kernel_api::pmi::StepPmi>> {
+        pmi::read_products(source, products)
     }
 
     fn read_step_pmi(&self, source: &[u8]) -> KernelResult<soliddraft_kernel_api::pmi::StepPmi> {

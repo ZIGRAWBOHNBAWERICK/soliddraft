@@ -640,8 +640,9 @@ mod tests {
                 content: StepContent::Assembly(vec![placed(0.0), placed(50.0)]),
             },
         ];
-        let source =
-            kernel.write_step_structure(&StepStructure { root: 1, definitions, problems: Vec::new() }).unwrap();
+        let source = kernel
+            .write_step_structure(&StepStructure { root: 1, definitions, problems: Vec::new(), ..Default::default() })
+            .unwrap();
         let state = AppState::new(crate::document::Document::new("Part1", kernel.clone()));
         let mut app = Harness::builder()
             .with_size(egui::vec2(1000.0, 700.0))

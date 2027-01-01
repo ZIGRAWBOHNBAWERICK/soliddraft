@@ -839,6 +839,10 @@ impl Kernel for Counting {
         self.inner.write_step_structure(structure)
     }
 
+    fn read_step_product_pmi(&self, source: &[u8], products: &[u64]) -> KernelResult<Vec<crate::pmi::StepPmi>> {
+        self.inner.read_step_product_pmi(source, products)
+    }
+
     fn read_step_pmi(&self, source: &[u8]) -> KernelResult<crate::pmi::StepPmi> {
         self.inner.read_step_pmi(source)
     }

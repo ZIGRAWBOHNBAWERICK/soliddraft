@@ -2767,7 +2767,7 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
                     ui.label(note);
                 }
                 for item in &pmi.items {
-                    ui.label(format!("{}: {}", item.name, item.callout()));
+                    ui.label(format!("{}: {}", item.id, pmi.callout(item)));
                 }
             }
             if !s.doc.is_loading() && !s.doc.assembly().mates.is_empty() {

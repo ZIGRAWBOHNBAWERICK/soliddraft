@@ -950,6 +950,7 @@ impl Approximate {
                 }),
             },
             views: Vec::new(),
+            faces: Vec::new(),
         })
     }
 

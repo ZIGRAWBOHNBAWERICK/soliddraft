@@ -258,6 +258,10 @@ pub struct PmiExported {
     /// of the view it has no drawing for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<soliddraft_kernel_api::pmi::StepViewWritten>,
+    /// The entity numbers the faces asked for were written as, for the assembly that
+    /// composes this file with others.
+    #[serde(skip)]
+    pub faces: Vec<(FaceId, Vec<u64>)>,
 }
 
 impl PmiExported {
@@ -404,7 +408,7 @@ pub fn step_bodies(
     let report = all.ok_or_else(|| ExportError::Invalid("there is no body to export".into()))?;
     let content = StepContent::Assembly(components);
     definitions.push(StepDefinition { name: name.to_owned(), part_number: part_number.to_owned(), content });
-    Ok((StepStructure { root: bodies.len(), definitions, problems: Vec::new() }, report))
+    Ok((StepStructure { root: bodies.len(), definitions, problems: Vec::new(), ..Default::default() }, report))
 }
 
 /// What two bodies' files hold together.
@@ -486,7 +490,7 @@ pub fn export(
     tolerance: &ExportTolerance,
 ) -> Result<Export, ExportError> {
     match format {
-        Format::Step => step(kernel, body, name, None).map(|(out, _)| out),
+        Format::Step => step(kernel, body, name, None).map(|(out, ..)| out),
         Format::Iges => export_iges(kernel, &[body]),
         Format::StandIn => {
             Err(ExportError::Invalid("a mass stand-in comes from a part's active lattice or gyroid".into()))

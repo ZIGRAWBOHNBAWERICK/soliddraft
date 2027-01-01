@@ -4,7 +4,7 @@
 //! [`crate::Kernel::write_step_structure`].
 
 /// A file's definitions and placements.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct StepStructure {
     /// Index of the top definition. A file of one part has that part here.
     pub root: usize,
@@ -12,6 +12,11 @@ pub struct StepStructure {
     pub definitions: Vec<StepDefinition>,
     /// What the structure could not keep, such as a mirrored copy.
     pub problems: Vec<StepProblem>,
+    /// The product definition each definition of a file that was read came from, by
+    /// index, as [`crate::Kernel::read_step_product_pmi`] takes it. Not written.
+    pub products: std::collections::BTreeMap<usize, u64>,
+    /// The manufacturing information of the assemblies among the definitions, by index.
+    pub notes: std::collections::BTreeMap<usize, crate::pmi::StepProductNotes>,
 }
 
 /// One part or assembly.

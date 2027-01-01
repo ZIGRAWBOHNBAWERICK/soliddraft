@@ -127,7 +127,12 @@ fn approximate_operands(k: &CatallaxKernel, a: BodyId, b: BodyId) -> KernelResul
         part_number: "part".into(),
         content: StepContent::Assembly(components),
     });
-    let bytes = crate::step_assembly::write(&StepStructure { root: 2, definitions, problems: Vec::new() })?;
+    let bytes = crate::step_assembly::write(&StepStructure {
+        root: 2,
+        definitions,
+        problems: Vec::new(),
+        ..Default::default()
+    })?;
     let step = catallax_recipe::StepId::new("part").expect("a step name");
     let opened = crate::approximate::on_request_allowance(RequestPolicy::Export, "body_relation", |dec| {
         open_step(&bytes, &catallax_import::sha256_hex(&bytes), &step, Default::default(), dec)

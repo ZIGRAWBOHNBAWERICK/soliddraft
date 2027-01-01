@@ -1637,6 +1637,10 @@ pub struct StepExport {
     /// What was written of each saved view, for an export with manufacturing information.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<pmi::StepViewWritten>,
+    /// The entity numbers each of [`pmi::PmiForStep::faces_wanted`] was written as. A face
+    /// the file does not hold is left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faces: Vec<(FaceId, Vec<u64>)>,
 }
 
 /// Which backend is answering.
@@ -2888,6 +2892,14 @@ pub trait Kernel: Send + Sync {
     fn write_step_structure(&self, structure: &StepStructure) -> KernelResult<Vec<u8>> {
         let _ = structure;
         Err(KernelError::not_offered("STEP assembly export"))
+    }
+
+    /// The manufacturing information a STEP file ties to each of `products`, product
+    /// definitions as [`StepStructure::products`] names them, in the same order. Faces are
+    /// named by their entity in the file, such as `#17`.
+    fn read_step_product_pmi(&self, source: &[u8], products: &[u64]) -> KernelResult<Vec<pmi::StepPmi>> {
+        let _ = (source, products);
+        Err(KernelError::Unsupported("STEP assembly notes are not read by this kernel".into()))
     }
 
     /// Reads the manufacturing information of a STEP file. Faces are named by the keys

@@ -43,7 +43,7 @@ use soliddraft_document::{
     ConfigScope, ConfigurationId, ContentHash, DocKind, DocRef, DocumentId,
     display_state::{DisplayState, DisplayStates},
 };
-use soliddraft_kernel_api::pmi::PartNotes;
+use soliddraft_kernel_api::pmi::{HoleNominals, PartNotes, PmiItem, length_text};
 use soliddraft_materials::{Appearance, AppearanceId, Snapshots, scope};
 use soliddraft_model::repeats::PlaceKey;
 use soliddraft_model::{Expression, ValueTable};
@@ -98,17 +98,34 @@ pub const NEWEST_FORMAT: u32 = 13;
 pub const RESERVED_FORMAT: u32 = 9;
 
 /// Manufacturing information that belongs to an assembly itself rather than to any one
-/// part it places: the notes, sizes and tolerances a STEP file attaches to the assembly's
-/// product definition.
+/// part it places: what a STEP file ties to the assembly's product definition. Items are on
+/// faces of the parts it places.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AssemblyPmi {
     /// The notes that apply to the whole assembly.
     #[serde(default, skip_serializing_if = "PartNotes::is_empty")]
     pub notes: PartNotes,
-    /// Sizes and tolerances attached to the assembly itself.
+    /// Sizes and tolerances attached to the assembly itself, in the part's types.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub items: Vec<AssemblyPmiItem>,
+    pub items: Vec<PmiItem<AssemblyFace>>,
+    /// The nominal values each dimension states, by item name: one, a chamfer's setback
+    /// and angle, or a slot's length, width and end radius.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stated: BTreeMap<String, Vec<f64>>,
+    /// What each hole item states, by item name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub holes: BTreeMap<String, HoleNominals>,
+}
+
+/// A face of a part the assembly places.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssemblyFace {
+    /// The part's document.
+    pub part: DocumentId,
+    /// The name the part's STEP import gave the face, such as `#17`.
+    pub key: String,
 }
 
 impl AssemblyPmi {
@@ -116,62 +133,13 @@ impl AssemblyPmi {
     pub fn is_empty(&self) -> bool {
         self.notes.is_empty() && self.items.is_empty()
     }
-}
 
-/// One size, location or tolerance an assembly itself states.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AssemblyPmiItem {
-    /// Its name in the file, such as `Overall length`.
-    pub name: String,
-    /// `size`, `location` or `tolerance`.
-    pub kind: String,
-    /// The size kind or distance kind, such as `diameter` or `linear distance`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
-    /// The stated nominal in millimetres.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub nominal: Option<f64>,
-    /// The stated tolerance, such as `H7`, `±0.1` or `+0.1/-0.2`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tolerance: Option<String>,
-    /// A geometric tolerance's characteristic, such as `position` or `flatness`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub characteristic: Option<String>,
-    /// Datum letters a geometric tolerance names.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub datums: Vec<String>,
-}
-
-impl AssemblyPmiItem {
-    /// What the item says, in a drawing's words.
-    pub fn callout(&self) -> String {
-        let tolerance = self.tolerance.as_deref().map_or(String::new(), |t| format!(" {t}"));
-        match self.kind.as_str() {
-            "tolerance" => {
-                let characteristic = self.characteristic.as_deref().unwrap_or("tolerance");
-                match self.tolerance.as_deref() {
-                    Some(value) if !value.is_empty() => format!("{characteristic} {value}"),
-                    _ => characteristic.to_owned(),
-                }
-            }
-            _ => {
-                let description = self.description.as_deref().unwrap_or("size");
-                match self.nominal {
-                    Some(value) => format!("{description} {}{tolerance}", trim_number(value)),
-                    None => format!("{description}{tolerance}"),
-                }
-            }
+    /// How the item reads on a drawing, as a part's item does, with the values it states.
+    pub fn callout(&self, item: &PmiItem<AssemblyFace>) -> String {
+        match self.holes.get(&item.id) {
+            Some(hole) => item.hole_callout(&length_text(hole.pilot_diameter_mm), Some(hole)),
+            None => item.callout(self.stated.get(&item.id).map_or(&[][..], Vec::as_slice)),
         }
-    }
-}
-
-fn trim_number(value: f64) -> String {
-    if value.fract() == 0.0 {
-        format!("{value:.0}")
-    } else {
-        let text = format!("{value:.6}");
-        text.trim_end_matches('0').trim_end_matches('.').to_owned()
     }
 }
 

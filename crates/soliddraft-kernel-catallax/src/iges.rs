@@ -214,7 +214,12 @@ fn one_file(kernel: &CatallaxKernel, bodies: &[BodyId]) -> KernelResult<Arc<Open
             }
             let content = StepContent::Assembly(components);
             definitions.push(StepDefinition { name: "part".into(), part_number: "part".into(), content });
-            step_assembly::write(&StepStructure { root: bodies.len(), definitions, problems: Vec::new() })?
+            step_assembly::write(&StepStructure {
+                root: bodies.len(),
+                definitions,
+                problems: Vec::new(),
+                ..Default::default()
+            })?
         }
     };
     let step = StepId::new("part").expect("a step name");

@@ -1071,7 +1071,7 @@ pub struct HoleThread {
 }
 
 /// Checked nominal values of one hole, independent of its stated requirements.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct HoleNominals {
     /// Diameter of the cylindrical pilot wall, in millimetres.
     pub pilot_diameter_mm: f64,
@@ -1084,7 +1084,7 @@ pub struct HoleNominals {
 }
 
 /// Checked dimensions of a hole head.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HoleHeadNominals {
     /// A counterbore's cylindrical diameter and axial depth from entry to shoulder.
@@ -1782,6 +1782,30 @@ pub struct PmiForStep {
     pub stated: std::collections::BTreeMap<String, Vec<f64>>,
     /// The saved views, in the part's order, each naming items of `pmi`.
     pub views: Vec<StepView>,
+    /// Faces whose entity numbers in the file the export answers with, for an assembly
+    /// whose own information is on them.
+    pub faces_wanted: Vec<crate::FaceId>,
+}
+
+/// A face of one of the parts of a STEP structure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct StepFace {
+    /// The part's index among the structure's definitions.
+    pub definition: usize,
+    /// The face's entity number in that part's file.
+    pub face: u64,
+}
+
+/// The manufacturing information of an assembly itself, on faces of the parts it places.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StepProductNotes {
+    /// The items and the notes.
+    pub pmi: Pmi<StepFace>,
+    /// What each hole item states, by item name.
+    pub holes: std::collections::BTreeMap<String, HoleNominals>,
+    /// The nominal values each other dimension states, by item name: one, a chamfer's
+    /// setback and angle, or a slot's length, width and end radius.
+    pub stated: std::collections::BTreeMap<String, Vec<f64>>,
 }
 
 impl PmiForStep {
@@ -1889,6 +1913,13 @@ pub struct StepPmi {
     /// written back into the file starts from it.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub sources: std::collections::BTreeMap<String, String>,
+    /// The nominal values each dimension states, by item name, as
+    /// [`StepProductNotes::stated`] holds them.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub stated: std::collections::BTreeMap<String, Vec<f64>>,
+    /// What each hole item states, by item name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub holes: std::collections::BTreeMap<String, HoleNominals>,
 }
 
 /// An item of a STEP file's manufacturing information that was not read.

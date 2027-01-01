@@ -20,7 +20,7 @@ pub(crate) fn said(error: KernelError) -> String {
     }
 }
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,7 +28,7 @@ use std::sync::Arc;
 use glam::{DQuat, DVec3};
 use serde_json::json;
 use soliddraft_document::{ConfigScope, DocKind, DocRef, DocumentId};
-use soliddraft_kernel_api::pmi::DimensioningStandard;
+use soliddraft_kernel_api::pmi::{PmiKind, StepPmi};
 use soliddraft_kernel_api::{
     BodyAccuracy, BodyKind, ImportFormat, Kernel, StepComponent, StepContent, StepDefinition, StepStructure,
 };
@@ -43,7 +43,7 @@ use crate::file::{FileError, RefCopy};
 #[cfg(not(target_arch = "wasm32"))]
 use crate::members::{free_folder, write_beside};
 use crate::placement::Placement;
-use crate::schema::{Assembly, AssemblyPmi, AssemblyPmiItem};
+use crate::schema::{Assembly, AssemblyFace, AssemblyPmi};
 
 /// The tag of the record an assembly from a STEP file keeps in `import.json`: what the
 /// file called it and its product id, which an assembly has no field for.
@@ -60,7 +60,8 @@ pub struct StepImport {
     problems: Vec<String>,
     inexact: Vec<String>,
     surfaces: Vec<String>,
-    pmi: BTreeMap<usize, AssemblyPmi>,
+    /// What the file says of each assembly itself, by definition.
+    pmi: BTreeMap<usize, StepPmi>,
 }
 
 struct Part {
@@ -446,587 +447,65 @@ fn step_real(value: f64) -> String {
     if text.contains('.') { text } else { format!("{text}.") }
 }
 
-/// Splits a STEP parameter list, keeping nested parentheses and strings together.
-fn split_step_params(inner: &str) -> Vec<String> {
-    let mut params = Vec::new();
-    let mut depth = 0i32;
-    let mut string = false;
-    let mut from = 0usize;
-    let bytes = inner.as_bytes();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        let c = bytes[i];
-        if string {
-            if c == b'\'' {
-                if bytes.get(i + 1) == Some(&b'\'') {
-                    i += 2;
-                    continue;
-                }
-                string = false;
-            }
-            i += 1;
+/// The entity numbers of the records a part's STEP file holds.
+fn records(step: &[u8]) -> BTreeSet<u64> {
+    let Ok(text) = std::str::from_utf8(step) else { return BTreeSet::new() };
+    step_statements(text).into_iter().filter_map(|(start, end)| Some(entity(&text[start..end])?.0)).collect()
+}
+
+/// What a STEP file says of the assembly `index` itself, on the faces of the parts it places.
+/// `made` holds the parts that opened. What is on a face of none of them is named in
+/// `problems` and left out.
+fn adopted(
+    structure: &StepStructure,
+    index: usize,
+    made: &BTreeMap<usize, Made>,
+    read: StepPmi,
+    problems: &mut Vec<String>,
+) -> AssemblyPmi {
+    let name = &structure.definitions[index].name;
+    let mut placed = Vec::new();
+    let mut stack = vec![index];
+    let mut seen = HashSet::new();
+    while let Some(i) = stack.pop() {
+        if !seen.insert(i) {
             continue;
         }
-        match c {
-            b'\'' => string = true,
-            b'(' => depth += 1,
-            b')' => depth -= 1,
-            b',' if depth == 0 => {
-                params.push(inner[from..i].trim().to_owned());
-                from = i + 1;
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    params.push(inner[from..].trim().to_owned());
-    params
-}
-
-/// The parameters of the first `KIND(...)` in `body`, whether the record is simple or
-/// the part of a complex entity.
-fn find_params(body: &str, kind: &str) -> Option<Vec<String>> {
-    let bytes = body.as_bytes();
-    let mut from = 0usize;
-    while let Some(rel) = body[from..].find(kind) {
-        let start = from + rel;
-        let before_ok = start == 0 || (!bytes[start - 1].is_ascii_alphanumeric() && bytes[start - 1] != b'_');
-        let after = start + kind.len();
-        if before_ok {
-            let rest = body[after..].trim_start();
-            if rest.starts_with('(') {
-                let open = after + (body[after..].len() - rest.len());
-                let mut depth = 0i32;
-                let mut string = false;
-                let mut i = open;
-                while i < bytes.len() {
-                    let c = bytes[i];
-                    if string {
-                        if c == b'\'' {
-                            if bytes.get(i + 1) == Some(&b'\'') {
-                                i += 2;
-                                continue;
-                            }
-                            string = false;
-                        }
-                        i += 1;
-                        continue;
-                    }
-                    match c {
-                        b'\'' => string = true,
-                        b'(' => depth += 1,
-                        b')' => {
-                            depth -= 1;
-                            if depth == 0 {
-                                return Some(split_step_params(&body[open + 1..i]));
-                            }
-                        }
-                        _ => {}
-                    }
-                    i += 1;
+        match &structure.definitions[i].content {
+            StepContent::Assembly(components) => stack.extend(components.iter().rev().map(|c| c.definition)),
+            StepContent::Part { step, .. } => {
+                if let Some(id) = made.get(&i).and_then(|part| part.reference.id) {
+                    placed.push((id, records(step)));
                 }
-                return None;
             }
         }
-        from = after;
     }
-    None
-}
-
-fn simple_record(body: &str) -> Option<(&str, Vec<String>)> {
-    let text = body.trim();
-    if text.starts_with('(') {
-        return None;
-    }
-    let open = text.find('(')?;
-    let kind = text[..open].trim();
-    if kind.is_empty() || !kind.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return None;
-    }
-    let close = text.rfind(')')?;
-    if close < open || !text[close + 1..].trim().is_empty() {
-        return None;
-    }
-    Some((kind, split_step_params(&text[open + 1..close])))
-}
-
-fn step_text(param: &str) -> Option<String> {
-    let inner = param.trim().strip_prefix('\'')?.strip_suffix('\'')?;
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\'' && chars.peek() == Some(&'\'') {
-            chars.next();
-            out.push('\'');
-        } else {
-            out.push(c);
-        }
-    }
-    Some(out)
-}
-
-fn step_ref(param: &str) -> Option<u64> {
-    param.trim().strip_prefix('#')?.trim().parse().ok()
-}
-
-fn step_refs(param: &str) -> Vec<u64> {
-    let bytes = param.as_bytes();
-    let mut out = Vec::new();
-    let mut i = 0usize;
-    while i < bytes.len() {
-        if bytes[i] == b'#' {
-            let start = i + 1;
-            let mut end = start;
-            while end < bytes.len() && bytes[end].is_ascii_digit() {
-                end += 1;
-            }
-            if end > start
-                && let Ok(id) = param[start..end].parse::<u64>()
-            {
-                out.push(id);
-            }
-            i = end;
-        } else {
-            i += 1;
-        }
-    }
-    out
-}
-
-/// The first length measure in a STEP record, in millimetres when the file is mm.
-fn measure_number(body: &str) -> Option<f64> {
-    let mut best: Option<(usize, usize)> = None;
-    for key in ["POSITIVE_LENGTH_MEASURE(", "LENGTH_MEASURE(", "PLANE_ANGLE_MEASURE("] {
-        if let Some(at) = body.find(key)
-            && best.is_none_or(|(prior, _)| at < prior)
-        {
-            best = Some((at, key.len()));
-        }
-    }
-    let (at, len) = best?;
-    let rest = &body[at + len..];
-    let end = rest.find(')')?;
-    rest[..end].trim().trim_end_matches('.').parse().ok()
-}
-
-fn representation_measure(bodies: &BTreeMap<u64, String>, rep: u64) -> Option<f64> {
-    let body = bodies.get(&rep)?;
-    let params = if let Some((_, params)) = simple_record(body) {
-        params
-    } else {
-        find_params(body, "SHAPE_DIMENSION_REPRESENTATION")?
+    let face = |key: &String| {
+        let number: u64 = key.strip_prefix('#')?.parse().ok()?;
+        let (part, _) = placed.iter().find(|(_, held)| held.contains(&number))?;
+        Some(AssemblyFace { part: *part, key: key.clone() })
     };
-    let first = step_refs(params.get(1)?).into_iter().next()?;
-    measure_number(bodies.get(&first)?)
-}
-
-fn tolerance_text(bodies: &BTreeMap<u64, String>, tol: u64) -> Option<String> {
-    let body = bodies.get(&tol)?;
-    let (kind, params) = simple_record(body)?;
-    match kind {
-        "LIMITS_AND_FITS" if params.len() >= 3 => {
-            let letter = step_text(params.first()?)?;
-            let number = step_text(params.get(2)?)?;
-            Some(format!("{letter}{number}"))
-        }
-        "TOLERANCE_VALUE" if params.len() >= 2 => {
-            let low = measure_number(bodies.get(&step_ref(params.first()?)?)?)?;
-            let high = measure_number(bodies.get(&step_ref(params.get(1)?)?)?)?;
-            if (low + high).abs() < 1e-12 && high >= 0.0 {
-                Some(format!("±{}", trim_assembly_number(high)))
-            } else if low.abs() < 1e-12 {
-                Some(format!("+{}/0", trim_assembly_number(high)))
-            } else {
-                Some(format!("+{}/{}", trim_assembly_number(high), trim_assembly_number(low)))
-            }
-        }
-        "SYMMETRIC_TOLERANCE" if !params.is_empty() => {
-            let value = measure_number(bodies.get(&step_ref(params.first()?)?)?)?;
-            Some(format!("±{}", trim_assembly_number(value)))
-        }
-        _ => None,
-    }
-}
-
-fn step_characteristic(name: &str) -> String {
-    match name {
-        "roundness" => "circularity".into(),
-        "coaxiality" => "concentricity".into(),
-        "surface_profile" | "profile_of_surface" => "profile_of_surface".into(),
-        "line_profile" | "profile_of_line" => "profile_of_line".into(),
-        "circular_runout" => "circular_runout".into(),
-        "total_runout" => "total_runout".into(),
-        other => other.replace(' ', "_"),
-    }
-}
-
-fn trim_assembly_number(value: f64) -> String {
-    if value.fract() == 0.0 {
-        format!("{value:.0}")
-    } else {
-        let text = format!("{value:.6}");
-        text.trim_end_matches('0').trim_end_matches('.').to_owned()
-    }
-}
-
-/// Reads the manufacturing information that belongs to the assembly product definitions
-/// themselves, rather than to any part they place.
-fn read_assembly_pmi(source: &[u8], structure: &StepStructure) -> BTreeMap<usize, AssemblyPmi> {
-    let Ok(text) = std::str::from_utf8(source) else { return BTreeMap::new() };
-    let statements = step_statements(text);
-    if statements.is_empty() {
-        return BTreeMap::new();
-    }
-    let mut bodies: BTreeMap<u64, String> = BTreeMap::new();
-    let mut simple: BTreeMap<u64, (String, Vec<String>)> = BTreeMap::new();
-    for (start, end) in statements {
-        let Some((id, body)) = entity(&text[start..end]) else { continue };
-        if let Some((kind, params)) = simple_record(body) {
-            simple.insert(id, (kind.to_owned(), params));
-        }
-        bodies.insert(id, body.to_owned());
-    }
-    let mut products: BTreeMap<u64, (String, String)> = BTreeMap::new();
-    let mut formation_product: BTreeMap<u64, u64> = BTreeMap::new();
-    let mut pd_product: BTreeMap<u64, u64> = BTreeMap::new();
-    let mut pds_pd: BTreeMap<u64, u64> = BTreeMap::new();
-    let mut prop_sources: Vec<(u64, String, u64)> = Vec::new();
-    let mut prop_reps: BTreeMap<u64, u64> = BTreeMap::new();
-    let mut id_names: BTreeMap<u64, String> = BTreeMap::new();
-    let mut dim_reps: BTreeMap<u64, u64> = BTreeMap::new();
-    let mut context_assoc: Vec<(u64, u64)> = Vec::new();
-    let mut applied_docs: Vec<(u64, Vec<u64>)> = Vec::new();
-    for (&id, (kind, params)) in &simple {
-        match kind.as_str() {
-            "PRODUCT" if params.len() >= 2 => {
-                if let (Some(number), Some(name)) = (step_text(&params[0]), step_text(&params[1])) {
-                    products.insert(id, (number, name));
+    problems.extend(read.skipped.iter().map(|s| format!("{name}: {} {}: {}", s.kind, s.entity, s.reason)));
+    let mut out = AssemblyPmi { notes: read.pmi.part, items: Vec::new(), stated: read.stated, holes: read.holes };
+    // A file's datums come before what refers to them.
+    let mut lost: Vec<String> = Vec::new();
+    for item in &read.pmi.items {
+        let placed = (!lost.iter().any(|letter| item.references_datum(letter)))
+            .then(|| item.try_map(|key| face(key).ok_or(())).ok())
+            .flatten();
+        match placed {
+            Some(item) => out.items.push(item),
+            None => {
+                if let PmiKind::Datum { letter, .. } = &item.kind {
+                    lost.push(letter.clone());
                 }
-            }
-            k if k.starts_with("PRODUCT_DEFINITION_FORMATION") && params.len() >= 3 => {
-                if let Some(product) = step_ref(&params[2]) {
-                    formation_product.insert(id, product);
-                }
-            }
-            "PRODUCT_DEFINITION" if params.len() >= 3 => {
-                if let Some(formation) = step_ref(&params[2]) {
-                    pd_product.insert(id, formation);
-                }
-            }
-            "PRODUCT_DEFINITION_SHAPE" if params.len() >= 3 => {
-                if let Some(pd) = step_ref(&params[2]) {
-                    pds_pd.insert(id, pd);
-                }
-            }
-            "PROPERTY_DEFINITION" if params.len() == 3 => {
-                if step_text(&params[1]).as_deref() == Some("user defined attribute")
-                    && let Some(target) = step_ref(&params[2])
-                    && let Some(name) = step_text(&params[0])
-                {
-                    prop_sources.push((id, name, target));
-                }
-            }
-            "PROPERTY_DEFINITION_REPRESENTATION" if params.len() >= 2 => {
-                if let (Some(prop), Some(rep)) = (step_ref(&params[0]), step_ref(&params[1])) {
-                    prop_reps.insert(prop, rep);
-                }
-            }
-            "ID_ATTRIBUTE" if params.len() >= 2 => {
-                if let (Some(name), Some(target)) = (step_text(&params[0]), step_ref(&params[1])) {
-                    id_names.entry(target).or_insert(name);
-                }
-            }
-            "DIMENSIONAL_CHARACTERISTIC_REPRESENTATION" if params.len() >= 2 => {
-                if let (Some(dim), Some(rep)) = (step_ref(&params[0]), step_ref(&params[1])) {
-                    dim_reps.insert(dim, rep);
-                }
-            }
-            "PRODUCT_DEFINITION_CONTEXT_ASSOCIATION" if params.len() >= 2 => {
-                if let (Some(pd), Some(context)) = (step_ref(&params[0]), step_ref(&params[1])) {
-                    context_assoc.push((pd, context));
-                }
-            }
-            "APPLIED_DOCUMENT_REFERENCE" if params.len() >= 3 => {
-                if let Some(doc) = step_ref(&params[0]) {
-                    applied_docs.push((doc, step_refs(&params[2])));
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut pd_assembly: BTreeMap<u64, usize> = BTreeMap::new();
-    let assemblies: Vec<(usize, &str, &str)> = structure
-        .definitions
-        .iter()
-        .enumerate()
-        .filter(|(_, d)| matches!(d.content, StepContent::Assembly(_)))
-        .map(|(i, d)| (i, d.name.as_str(), d.part_number.as_str()))
-        .collect();
-    let mut used: HashSet<usize> = HashSet::new();
-    let mut pds: Vec<(u64, u64, String, String)> = Vec::new();
-    for (&pd, &formation) in &pd_product {
-        let Some(&product) = formation_product.get(&formation) else { continue };
-        let Some((number, name)) = products.get(&product) else { continue };
-        pds.push((pd, product, number.clone(), name.clone()));
-    }
-    pds.sort_by_key(|(pd, ..)| *pd);
-    for (pd, _product, number, name) in pds {
-        let pick = assemblies
-            .iter()
-            .find(|e| !used.contains(&e.0) && e.1 == name && e.2 == number)
-            .or_else(|| assemblies.iter().find(|e| !used.contains(&e.0) && e.1 == name))
-            .or_else(|| assemblies.iter().find(|e| !used.contains(&e.0) && e.2 == number));
-        if let Some(entry) = pick {
-            used.insert(entry.0);
-            pd_assembly.insert(pd, entry.0);
-        }
-    }
-    let owner_of = |target: u64,
-                    pds_pd: &BTreeMap<u64, u64>,
-                    pd_assembly: &BTreeMap<u64, usize>,
-                    aspect_assembly: &BTreeMap<u64, usize>|
-     -> Option<usize> {
-        if let Some(&index) = aspect_assembly.get(&target) {
-            return Some(index);
-        }
-        let pd = pds_pd.get(&target).copied().unwrap_or(target);
-        pd_assembly.get(&pd).copied()
-    };
-    let mut out: BTreeMap<usize, AssemblyPmi> = BTreeMap::new();
-    let mut aspect_assembly: BTreeMap<u64, usize> = BTreeMap::new();
-    let mut relationships: Vec<(u64, u64)> = Vec::new();
-    for (&id, (kind, params)) in &simple {
-        if (kind == "SHAPE_ASPECT" || kind.ends_with("_SHAPE_ASPECT"))
-            && params.len() >= 3
-            && let Some(shape) = step_ref(&params[2])
-            && let Some(index) = owner_of(shape, &pds_pd, &pd_assembly, &aspect_assembly)
-        {
-            aspect_assembly.insert(id, index);
-        }
-        if kind == "SHAPE_ASPECT_RELATIONSHIP"
-            && params.len() >= 4
-            && let (Some(relating), Some(related)) = (step_ref(&params[2]), step_ref(&params[3]))
-        {
-            relationships.push((relating, related));
-        }
-    }
-    loop {
-        let mut changed = false;
-        for &(relating, related) in &relationships {
-            if let Some(index) = owner_of(relating, &pds_pd, &pd_assembly, &aspect_assembly)
-                && aspect_assembly.insert(related, index).is_none()
-            {
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
-    // Notes and the dimensioning standard.
-    for (pd, context) in &context_assoc {
-        let Some(index) = pd_assembly.get(pd).copied() else { continue };
-        let Some((kind, params)) = simple.get(context) else { continue };
-        if kind != "PRODUCT_DEFINITION_CONTEXT" || params.len() < 2 {
-            continue;
-        }
-        let Some(app) = step_ref(&params[1]) else { continue };
-        let Some((app_kind, app_params)) = simple.get(&app) else { continue };
-        if app_kind != "APPLICATION_CONTEXT"
-            || step_text(app_params.first().unwrap_or(&String::new())).as_deref()
-                != Some("geometrical dimensioning and tolerancing representation")
-        {
-            continue;
-        }
-        for (doc, contexts) in &applied_docs {
-            if !contexts.contains(context) {
-                continue;
-            }
-            if let Some((doc_kind, doc_params)) = simple.get(doc)
-                && doc_kind == "DOCUMENT"
-                && step_text(doc_params.first().unwrap_or(&String::new())).as_deref()
-                    == Some(DimensioningStandard::AsmeY14_5_2018.name())
-            {
-                out.entry(index).or_default().notes.standard = Some(DimensioningStandard::AsmeY14_5_2018);
+                problems.push(format!("{name}: {} is on a part that did not open, and was left out", item.id));
             }
         }
     }
-    let mut numbered_notes: BTreeMap<usize, Vec<(u64, u64, String)>> = BTreeMap::new();
-    for (prop, name, target) in prop_sources {
-        let Some(index) = owner_of(target, &pds_pd, &pd_assembly, &aspect_assembly) else { continue };
-        let Some(rep) = prop_reps.get(&prop) else { continue };
-        let Some((_, rep_params)) = simple.get(rep) else { continue };
-        let Some(items) = rep_params.get(1).map(|list| step_refs(list)) else { continue };
-        let Some(item) = items.first() else { continue };
-        let Some((item_kind, item_params)) = simple.get(item) else { continue };
-        if item_kind != "DESCRIPTIVE_REPRESENTATION_ITEM" || item_params.len() < 2 {
-            continue;
-        }
-        let Some(text) = step_text(&item_params[1]) else { continue };
-        if text.trim().is_empty() {
-            continue;
-        }
-        let lower = name.trim().to_lowercase();
-        let notes = &mut out.entry(index).or_default().notes;
-        if lower == "general tolerance" {
-            notes.general_tolerance.get_or_insert(text);
-        } else if lower == "material" {
-            notes.material.get_or_insert(text);
-        } else if let Some(rest) = lower.strip_prefix("note") {
-            let rank = if rest.trim().is_empty() { u64::MAX } else { rest.trim().parse().unwrap_or(u64::MAX) };
-            numbered_notes.entry(index).or_default().push((rank, prop, text));
-        }
-    }
-    for (index, mut list) in numbered_notes {
-        list.sort();
-        out.entry(index).or_default().notes.notes.extend(list.into_iter().map(|(_, _, text)| text));
-    }
-    // Sizes, locations and geometric tolerances attached to the assembly itself.
-    let mut tolerance_by_dim: BTreeMap<u64, String> = BTreeMap::new();
-    for (kind, params) in simple.values() {
-        if kind != "PLUS_MINUS_TOLERANCE" || params.len() < 2 {
-            continue;
-        }
-        let (Some(first), Some(second)) = (step_ref(&params[0]), step_ref(&params[1])) else { continue };
-        let (dim, tol) = if dim_reps.contains_key(&second) {
-            (second, first)
-        } else if dim_reps.contains_key(&first) {
-            (first, second)
-        } else {
-            (second, first)
-        };
-        if let Some(text) = tolerance_text(&bodies, tol) {
-            tolerance_by_dim.insert(dim, text);
-        }
-    }
-    let mut item_counts: BTreeMap<usize, usize> = BTreeMap::new();
-    for (&id, (kind, params)) in &simple {
-        match kind.as_str() {
-            "DIMENSIONAL_SIZE" if params.len() >= 2 => {
-                let Some(aspect) = step_ref(&params[0]) else { continue };
-                let Some(index) = owner_of(aspect, &pds_pd, &pd_assembly, &aspect_assembly) else { continue };
-                let description = step_text(&params[1]).unwrap_or_else(|| params[1].clone());
-                let nominal = dim_reps.get(&id).and_then(|rep| representation_measure(&bodies, *rep));
-                let tolerance = tolerance_by_dim.get(&id).cloned();
-                let count = item_counts.entry(index).or_default();
-                *count += 1;
-                let name = id_names.get(&id).cloned().unwrap_or_else(|| format!("Size {count}"));
-                out.entry(index).or_default().items.push(AssemblyPmiItem {
-                    name,
-                    kind: "size".into(),
-                    description: Some(description),
-                    nominal,
-                    tolerance,
-                    characteristic: None,
-                    datums: Vec::new(),
-                });
-            }
-            "DIMENSIONAL_LOCATION" if params.len() >= 4 => {
-                let from = step_ref(&params[2]);
-                let to = step_ref(&params[3]);
-                let owner = from
-                    .and_then(|a| owner_of(a, &pds_pd, &pd_assembly, &aspect_assembly))
-                    .or_else(|| to.and_then(|a| owner_of(a, &pds_pd, &pd_assembly, &aspect_assembly)));
-                let Some(index) = owner else { continue };
-                let description =
-                    step_text(&params[1]).or_else(|| step_text(&params[0])).unwrap_or_else(|| "linear distance".into());
-                let nominal = dim_reps.get(&id).and_then(|rep| representation_measure(&bodies, *rep));
-                let tolerance = tolerance_by_dim.get(&id).cloned();
-                let count = item_counts.entry(index).or_default();
-                *count += 1;
-                let name = id_names
-                    .get(&id)
-                    .cloned()
-                    .or_else(|| step_text(&params[0]))
-                    .unwrap_or_else(|| format!("Distance {count}"));
-                out.entry(index).or_default().items.push(AssemblyPmiItem {
-                    name,
-                    kind: "location".into(),
-                    description: Some(description),
-                    nominal,
-                    tolerance,
-                    characteristic: None,
-                    datums: Vec::new(),
-                });
-            }
-            _ => {}
-        }
-    }
-    for (&id, body) in &bodies {
-        let (params, characteristic) = if let Some((kind, params)) = simple.get(&id)
-            && kind.ends_with("_TOLERANCE")
-            && !matches!(
-                kind.as_str(),
-                "GEOMETRIC_TOLERANCE"
-                    | "PLUS_MINUS_TOLERANCE"
-                    | "TOLERANCE_VALUE"
-                    | "SYMMETRIC_TOLERANCE"
-                    | "TOLERANCE_ZONE_FORM"
-            )
-            && params.len() >= 4
-        {
-            (
-                params.clone(),
-                step_characteristic(kind.strip_suffix("_TOLERANCE").unwrap_or(kind).to_lowercase().as_str()),
-            )
-        } else if body.contains("GEOMETRIC_TOLERANCE(")
-            && let Some(params) = find_params(body, "GEOMETRIC_TOLERANCE")
-            && params.len() >= 4
-        {
-            let characteristic = body
-                .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
-                .find(|word| {
-                    word.ends_with("_TOLERANCE")
-                        && !matches!(*word, "GEOMETRIC_TOLERANCE" | "GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE")
-                })
-                .and_then(|word| word.strip_suffix("_TOLERANCE"))
-                .unwrap_or("geometric")
-                .to_lowercase();
-            let characteristic = step_characteristic(&characteristic);
-            (params, characteristic)
-        } else {
-            continue;
-        };
-        let Some(aspect) = step_ref(&params[3]) else { continue };
-        let Some(index) = owner_of(aspect, &pds_pd, &pd_assembly, &aspect_assembly) else { continue };
-        let value = step_ref(&params[2]).and_then(|measure| bodies.get(&measure)).and_then(|body| measure_number(body));
-        let mut datums = Vec::new();
-        if let Some(list) = find_params(body, "GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE") {
-            let mut systems = Vec::new();
-            for param in list {
-                systems.extend(step_refs(&param));
-            }
-            for system in systems {
-                if let Some((kind, params)) = simple.get(&system)
-                    && kind == "DATUM_SYSTEM"
-                    && let Some(names) = params.first().and_then(|p| step_text(p))
-                {
-                    for letter in names.split('|').map(str::trim).filter(|l| !l.is_empty()) {
-                        if !datums.iter().any(|d| d == letter) {
-                            datums.push(letter.to_owned());
-                        }
-                    }
-                }
-            }
-        }
-        let count = item_counts.entry(index).or_default();
-        *count += 1;
-        let name = id_names
-            .get(&id)
-            .cloned()
-            .or_else(|| step_text(&params[0]))
-            .filter(|name| !name.trim().is_empty())
-            .unwrap_or_else(|| format!("Tolerance {count}"));
-        out.entry(index).or_default().items.push(AssemblyPmiItem {
-            name,
-            kind: "tolerance".into(),
-            description: step_text(&params[1]).filter(|d| !d.trim().is_empty()),
-            nominal: None,
-            tolerance: value.map(trim_assembly_number),
-            characteristic: Some(characteristic),
-            datums,
-        });
-    }
+    let kept: HashSet<&str> = out.items.iter().map(|item| item.id.as_str()).collect();
+    out.stated.retain(|id, _| kept.contains(id.as_str()));
+    out.holes.retain(|id, _| kept.contains(id.as_str()));
     out
 }
 
@@ -1054,10 +533,28 @@ impl StepImport {
             .filter(|(_, d)| matches!(d.content, StepContent::Part { .. }))
             .map(|(i, _)| i)
             .collect();
-        let problems = structure.problems.iter().map(|p| format!("{}: {}", p.name, p.reason)).collect();
+        let mut problems: Vec<String> =
+            structure.problems.iter().map(|p| format!("{}: {}", p.name, p.reason)).collect();
         let total = queue.len();
         let (inexact, surfaces) = (Vec::new(), Vec::new());
-        let pmi = read_assembly_pmi(source, &structure);
+        let (assemblies, products): (Vec<usize>, Vec<u64>) = structure
+            .definitions
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| matches!(d.content, StepContent::Assembly(_)))
+            .filter_map(|(i, _)| Some((i, *structure.products.get(&i)?)))
+            .unzip();
+        let read = match products.as_slice() {
+            [] => Ok(Vec::new()),
+            products => kernel.read_step_product_pmi(placed_source, products),
+        };
+        let pmi = match read {
+            Ok(read) => assemblies.into_iter().zip(read).collect(),
+            Err(e) => {
+                problems.push(format!("The assembly's notes could not be read: {}", said(e)));
+                BTreeMap::new()
+            }
+        };
         Ok(Some(StepImport {
             kernel,
             total,
@@ -1132,7 +629,7 @@ impl StepImport {
         let mut made: BTreeMap<usize, Made> = BTreeMap::new();
         let mut files = Vec::new();
         let root = self.structure.root;
-        let pmi = std::mem::take(&mut self.pmi);
+        let mut pmi = std::mem::take(&mut self.pmi);
         for index in order(&self.structure) {
             let definition = &self.structure.definitions[index];
             match &definition.content {
@@ -1172,7 +669,9 @@ impl StepImport {
                     if assembly.components.is_empty() {
                         continue;
                     }
-                    assembly.pmi = pmi.get(&index).cloned().unwrap_or_default();
+                    if let Some(read) = pmi.remove(&index) {
+                        assembly.pmi = adopted(&self.structure, index, &made, read, &mut self.problems);
+                    }
                     assembly.normalize();
                     let id = DocumentId::new();
                     if index == root {

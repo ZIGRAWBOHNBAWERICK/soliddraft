@@ -16,7 +16,9 @@ use soliddraft_assembly::{
 use soliddraft_assistant::{Caller, tools::call_checked};
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
 use soliddraft_kernel_api::{Kernel, StepComponent, StepContent, StepDefinition, StepStructure};
+use soliddraft_materials::{Appearance, Srgb};
 use soliddraft_model::Document as PartDocument;
+use soliddraft_model::AppearanceTarget;
 
 const TWO: &[u8] = include_bytes!("../../../ci/fixtures/import/two-blocks-5um.step");
 
@@ -560,6 +562,16 @@ fn entity_id(file: &str, kind: &str) -> String {
         .unwrap_or_else(|| panic!("no {kind} in {file}"))
 }
 
+/// The first entity whose record contains `kind`.
+fn entity_with(file: &str, kind: &str) -> String {
+    file.lines()
+        .find_map(|line| {
+            let (id, record) = line.split_once('=')?;
+            record.contains(kind).then(|| id.to_owned())
+        })
+        .unwrap_or_else(|| panic!("no {kind} in {file}"))
+}
+
 /// A pin's STEP file with a second product that places it by mapped items: once rigidly in a
 /// metre context, once mirrored and once scaled.
 fn mapped_assembly(pin: &[u8]) -> Vec<u8> {
@@ -598,25 +610,128 @@ fn mapped_assembly(pin: &[u8]) -> Vec<u8> {
     out.into_bytes()
 }
 
+/// A pin whose circle is off the origin, coloured, extruded 40 mm up: its middle is
+/// (10, 0, 20) and a mirror or scale of it is not symmetric.
+fn offset_pin_step() -> Vec<u8> {
+    let mut state = AppState::new(Document::new("Part1", kernel()));
+    call(&mut state, "new_part", json!({}));
+    let circle = json!({ "shape": "circle", "center": [10, 0, 0], "diameter": 6 });
+    call(&mut state, "sketch", json!({ "plane": "top", "shapes": [circle] }));
+    call(&mut state, "extrude", json!({ "sketch": "Sketch1", "depth": 40, "flip": false }));
+    let paint = Appearance::new("paint-200-40-40", "Paint", Srgb::new(200, 40, 40));
+    state.doc.set_appearance(AppearanceTarget::Part, Some(paint)).unwrap();
+    state.doc.model().export(soliddraft_exchange::Format::Step).unwrap().bytes
+}
+
+fn near(a: [f64; 3], b: [f64; 3]) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3)
+}
+
 #[test]
 fn a_step_assembly_imports_mirrored_and_scaled_copies() {
     let dir = folder("mapped");
     let input = dir.join("mapped.step");
-    std::fs::write(&input, mapped_assembly(&pin_step())).unwrap();
+    std::fs::write(&input, mapped_assembly(&offset_pin_step())).unwrap();
     let mut state = AppState::new(Document::new("Part1", kernel()));
     let out = dir.join("mapped.dwasm");
     let opened = call(&mut state, "import_step_assembly", json!({ "path": input, "out": out }));
     assert_eq!(&opened["problems"], &json!([]), "{opened}");
     assert_eq!(&opened["parts"], &json!(3), "{opened}");
     assert_eq!(&opened["occurrences"], &json!(3), "{opened}");
-    let mut files: Vec<String> = std::fs::read_dir(dir.join("mapped.parts"))
+    let parts_dir = dir.join("mapped.parts");
+    let mut files: Vec<String> = std::fs::read_dir(&parts_dir)
         .unwrap()
         .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     files.sort();
     assert_eq!(files, ["Pin (mirrored).dwprt", "Pin (scale 2).dwprt", "Pin.dwprt"], "{opened}");
-    let written = call(&mut state, "assembly_export_step", json!({ "path": dir.join("out.step") }));
+
+    // Each copy is its own part: the mirror is the mirror of the pin, the scaled copy has
+    // its true size, and each keeps the pin's colour.
+    let volume = std::f64::consts::PI * 9.0 * 40.0;
+    let read_part = |name: &str| {
+        let bytes = std::fs::read(parts_dir.join(format!("{name}.dwprt"))).unwrap();
+        let doc = PartDocument::from_bytes(&bytes, kernel()).unwrap();
+        let body = doc.live_bodies()[0].1;
+        let mass = doc.kernel().mass_properties(body).unwrap();
+        let colour = doc.part_appearance(None).base_color;
+        ((mass.volume, mass.centroid.to_array()), colour)
+    };
+    for (name, wanted_volume, wanted_middle) in [
+        ("Pin", volume, [10.0, 0.0, 20.0]),
+        ("Pin (mirrored)", volume, [-10.0, 0.0, 20.0]),
+        ("Pin (scale 2)", 8.0 * volume, [20.0, 0.0, 40.0]),
+    ] {
+        let ((got_volume, middle), colour) = read_part(name);
+        assert!((got_volume - wanted_volume).abs() < 1e-2, "{name}: {got_volume} not {wanted_volume}");
+        assert!(near(middle, wanted_middle), "{name}: {middle:?} not {wanted_middle:?}");
+        assert_eq!(colour, Srgb::new(200, 40, 40), "{name}: {colour:?}");
+    }
+
+    // The three occurrences stand where the file puts them, with the names it gives them.
+    let places = |doc: &AssemblyDocument| {
+        let truth = doc.assembly();
+        let mut out: Vec<(String, String, [f64; 3], [f64; 4])> = truth
+            .components
+            .iter()
+            .map(|c| {
+                let source = truth.source(c.source).expect("a source");
+                let file = source.document.path.rsplit('/').next().unwrap_or_default().to_owned();
+                (c.name.clone().unwrap_or_default(), file, c.placement.translation.to_array(), c.placement.rotation.to_array())
+            })
+            .collect();
+        out.sort();
+        out
+    };
+    let mut doc = AssemblyDocument::open(&out, options()).unwrap();
+    doc.finish_loading();
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let expected: Vec<(String, String, [f64; 3], [f64; 4])> = vec![
+        ("mirrored".into(), "Pin (mirrored).dwprt".into(), [100.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]),
+        ("placed".into(), "Pin.dwprt".into(), [100.0, 0.0, 0.0], [half, 0.0, half, 0.0]),
+        ("scaled".into(), "Pin (scale 2).dwprt".into(), [100.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
+    ];
+    let got = places(&doc);
+    assert_eq!(got.len(), expected.len(), "{got:?}");
+    for (have, want) in got.iter().zip(&expected) {
+        assert_eq!(&have.0, &want.0, "{got:?}");
+        assert_eq!(&have.1, &want.1, "{got:?}");
+        assert!(near(have.2, want.2), "{} at {:?}, wanted {:?}", have.0, have.2, want.2);
+        let same_turn = have.3.iter().zip(&want.3).all(|(a, b)| (a - b).abs() < 1e-6)
+            || have.3.iter().zip(&want.3).all(|(a, b)| (a + b).abs() < 1e-6);
+        assert!(same_turn, "{} turn {:?}, wanted {:?}", have.0, have.3, want.3);
+    }
+
+    // Saved and opened again, then written back to STEP with the same structure.
+    call(&mut state, "assembly_save", json!({ "path": out }));
+    let step = dir.join("out.step");
+    let written = call(&mut state, "assembly_export_step", json!({ "path": step }));
     assert_eq!(&written["problems"], &json!([]), "{written}");
+    let structure = kernel().read_step_structure(&std::fs::read(&step).unwrap()).unwrap();
+    let root = &structure.definitions[structure.root];
+    let StepContent::Assembly(components) = &root.content else { panic!("the root is not an assembly") };
+    let mut names: Vec<String> =
+        components.iter().map(|c| structure.definitions[c.definition].name.clone()).collect();
+    names.sort();
+    assert_eq!(names, ["Pin", "Pin (mirrored)", "Pin (scale 2)"], "{names:?}");
+    let mut placed: Vec<String> = components.iter().map(|c| c.name.clone()).collect();
+    placed.sort();
+    assert_eq!(placed, ["mirrored", "placed", "scaled"], "{placed:?}");
+
+    let back = dir.join("back.dwasm");
+    call(&mut state, "import_step_assembly", json!({ "path": step, "out": back }));
+    let mut again = AssemblyDocument::open(&back, options()).unwrap();
+    again.finish_loading();
+    let got = places(&again);
+    assert_eq!(got.len(), expected.len(), "{got:?}");
+    for (have, want) in got.iter().zip(&expected) {
+        assert_eq!(&have.0, &want.0, "{got:?}");
+        assert_eq!(&have.1, &want.1, "{got:?}");
+        assert!(near(have.2, want.2), "{} at {:?}, wanted {:?}", have.0, have.2, want.2);
+        let same_turn = have.3.iter().zip(&want.3).all(|(a, b)| (a - b).abs() < 1e-6)
+            || have.3.iter().zip(&want.3).all(|(a, b)| (a + b).abs() < 1e-6);
+        assert!(same_turn, "{} turn {:?}, wanted {:?}", have.0, have.3, want.3);
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -628,7 +743,7 @@ fn explore_assembly_step_pmi() {
         assembly("Root", "R-1", vec![at("Pin:1", 0, [0.0; 3], 0)]),
     ]);
     let text = String::from_utf8(source).unwrap();
-    let context = entity_id(&text, "GEOMETRIC_REPRESENTATION_CONTEXT(3)");
+    let context = entity_with(&text, "GEOMETRIC_REPRESENTATION_CONTEXT(3)");
     let definitions: Vec<String> = text
         .lines()
         .filter_map(|line| {
@@ -651,5 +766,12 @@ fn explore_assembly_step_pmi() {
     let with_note = format!("{}{}{}", &text[..at], notes, &text[at..]);
     let read = kernel().read_step_pmi(with_note.as_bytes()).unwrap();
     std::fs::remove_dir_all(dir).ok();
-    panic!("READ {read:?}");
+    panic!(
+        "READ definitions={} notes={:?} items={:?} sources={:?} skipped={:?}",
+        definitions.len(),
+        read.pmi.part,
+        read.pmi.items,
+        read.sources,
+        read.skipped
+    );
 }

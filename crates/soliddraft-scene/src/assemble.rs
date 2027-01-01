@@ -33,6 +33,7 @@ use soliddraft_assembly::schema::Assembly;
 use soliddraft_assembly::surface::Surface;
 use soliddraft_assembly::{DisplayMesh, MeshFace, part_copy};
 use soliddraft_document::{DocKind, DocRef, DocumentId};
+use soliddraft_kernel_api::Cage;
 use soliddraft_materials::{Appearance, AppearanceId, Srgb};
 
 use crate::shown::shown;
@@ -319,6 +320,9 @@ impl Writer<'_> {
             if let Some(surface) = surface {
                 doc = doc.with_surface(surface);
             }
+            if let Some(cage) = self.scene.cages.get(&body.mesh).and_then(|cage| saved_cage(cage, &baked)) {
+                doc = doc.with_cage(cage);
+            }
             let name = self.names.take(&node.name, soliddraft_document::MESH_EXTENSION);
             self.meshes.insert(key, (doc, name));
             self.mesh_order.push(key);
@@ -512,6 +516,27 @@ fn placement(m: &DMat4) -> Placement {
 /// shared, and edges where the surface folds or ends.
 pub fn display_mesh(mesh: &crate::Mesh, baked: &DMat4) -> Result<DisplayMesh, String> {
     cut_mesh(mesh, baked, &vec![None; mesh.triangles.len()], false).map(|cut| cut.mesh)
+}
+
+/// `cage` placed as its mesh is, in the form a freeform feature saves. None where that
+/// form cannot hold it.
+fn saved_cage(cage: &crate::SubdivisionCage, baked: &DMat4) -> Option<Cage> {
+    let flip = DMat3::from_mat4(*baked).determinant() < 0.0;
+    // A cage's numbers are decimals to nine places.
+    let points: Vec<[String; 3]> =
+        cage.points.iter().map(|p| baked.transform_point3(*p).to_array().map(|v| format!("{v:.9}"))).collect();
+    let faces: Vec<[u32; 4]> =
+        cage.faces.iter().map(|&[a, b, c, d]| if flip { [a, d, c, b] } else { [a, b, c, d] }).collect();
+    let ids = cage.points.len() as u32 + 1;
+    let written = serde_json::json!({
+        "form": 1,
+        "points": points,
+        "point_ids": (1..ids).collect::<Vec<_>>(),
+        "faces": faces,
+        "face_ids": (ids..ids + faces.len() as u32).collect::<Vec<_>>(),
+        "next_id": ids + faces.len() as u32,
+    });
+    Cage::from_json(&written.to_string()).ok()
 }
 
 /// A vertex's position, normal and texture coordinate, as bits.

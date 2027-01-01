@@ -172,7 +172,7 @@ pub(crate) fn value(doc: &mut AssemblyDocument, rest: &[String]) -> Result<(), S
 /// `asm read-values <file.dwasm> <robot file>`: the values and additions of an edited
 /// robot file, stored in the assembly.
 pub(crate) fn read_values(doc: &mut AssemblyDocument, rest: &[String], a: &Args) -> Result<(), String> {
-    let [file] = rest else { return Err("read-values takes a .urdf or .xml file".into()) };
+    let [file] = rest else { return Err("read-values takes a .urdf, .xml, .sdf or OpenUSD file".into()) };
     let read = weigh(|w| soliddraft_scene::export::read_values(doc, Path::new(file), w))?;
     if a.json {
         println!("{}", json!(read));

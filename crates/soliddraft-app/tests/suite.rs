@@ -176,6 +176,8 @@ mod large_mesh;
 mod lattice_app;
 #[path = "leaving.rs"]
 mod leaving;
+#[path = "live_link_simulator.rs"]
+mod live_link_simulator;
 #[path = "loft_app.rs"]
 mod loft_app;
 #[path = "look_test.rs"]

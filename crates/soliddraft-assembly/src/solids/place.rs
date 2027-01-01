@@ -17,6 +17,7 @@ use std::sync::Arc;
 use soliddraft_document::reference::slashed;
 use soliddraft_document::resolve::Resolver;
 use soliddraft_document::{CacheOnlyStore, ContentHash, DocKind, DocRef, DocumentId};
+use soliddraft_kernel_api::Cage;
 
 use super::{SolidJob, SolidLook, SolidPart, SolidReport, shape_of};
 use crate::cuts::files::{FileChange, save_all, take_back};
@@ -49,13 +50,15 @@ pub struct PlannedShape {
     pub looks: Vec<SolidLook>,
     /// How many components place them.
     pub placed: usize,
+    /// The control cage of a mesh that was a subdivision surface.
+    cage: Option<Cage>,
     documents: Vec<DocumentId>,
 }
 
 impl PlannedShape {
     /// What to ask for these parts, fitted within `within_mm`, or within what suits the mesh.
     pub fn job(&self, within_mm: Option<f64>) -> SolidJob {
-        SolidJob { within_mm, looks: self.looks.clone() }
+        SolidJob { within_mm, looks: self.looks.clone(), cage: self.cage.clone() }
     }
 }
 
@@ -161,7 +164,14 @@ impl AssemblyDocument {
             let component = self.table.step(row).component;
             let index = *at.entry(key).or_insert(plan.len());
             if index == plan.len() {
-                plan.push(PlannedShape { mesh: mesh.clone(), looks: Vec::new(), placed: 0, documents: Vec::new() });
+                let cage = self.mesh_reference(def).ok().and_then(|m| m.cage);
+                plan.push(PlannedShape {
+                    mesh: mesh.clone(),
+                    looks: Vec::new(),
+                    placed: 0,
+                    cage,
+                    documents: Vec::new(),
+                });
             }
             let shape = &mut plan[index];
             let document = d.key.document;

@@ -546,29 +546,111 @@ fn hole_faces_are_not_drawn() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A mesh prim of a cube from -10 to 10 mm, its faces quads facing out, with `more` lines.
+fn cube_cage(more: &str) -> String {
+    format!(
+        "    def Mesh \"Cage\"\n    {{\n{more}        int[] faceVertexCounts = [4, 4, 4, 4, 4, 4]\n        \
+         int[] faceVertexIndices = [0, 3, 2, 1, 4, 5, 6, 7, 0, 1, 5, 4, 1, 2, 6, 5, 2, 3, 7, 6, 3, 0, 4, 7]\n        \
+         point3f[] points = [(-10, -10, -10), (10, -10, -10), (10, 10, -10), (-10, 10, -10), (-10, -10, 10), \
+         (10, -10, 10), (10, 10, 10), (-10, 10, 10)]\n    }}"
+    )
+}
+
+/// Whether the mesh has a vertex at `p`.
+fn has_point(m: &soliddraft_scene::Mesh, p: [f64; 3]) -> bool {
+    m.positions.iter().any(|q| q.distance(p.into()) < 1e-6)
+}
+
 #[test]
-fn subdivision_surfaces_are_shown_as_their_cage_and_said_so() {
+fn subdivision_surfaces_follow_their_scheme_creases_and_boundaries() {
     let dir = scratch("subdivision");
-    let tri = |scheme: &str| {
+    let scheme = |s: &str| format!("        uniform token subdivisionScheme = \"{s}\"\n");
+    let reach = |m: &soliddraft_scene::Mesh| m.positions.iter().map(|p| p.abs().max_element()).fold(0.0, f64::max);
+
+    // Catmull and Clark's limit of a cube has each corner at half way in.
+    for (name, more, noted) in [("named", scheme("catmullClark"), false), ("unnamed", String::new(), true)] {
+        let scene = read_usda(&dir, name, &stage(&cube_cage(&more)));
+        let mesh = &scene.meshes[0];
+        assert_eq!(mesh.triangles.len(), 6 * 4 * 4 * 4 * 4 * 2, "{name}");
+        for corner in [[5.0, 5.0, 5.0], [-5.0, -5.0, -5.0], [5.0, -5.0, 5.0]] {
+            assert!(has_point(mesh, corner), "{name}: {corner:?}");
+        }
+        assert!(reach(mesh) < 9.0 && mesh.corner_normals.is_some(), "{name}: {}", reach(mesh));
+        assert_eq!(scene.notes.iter().any(|n| n.contains("default, catmullClark")), noted, "{:?}", scene.notes);
+        // A closed cage is kept for the engine's smooth faces.
+        assert_eq!(scene.cages[&0].faces.len(), 6, "{name}");
+    }
+
+    // Polygons stay as they are.
+    for s in ["none", "bilinear"] {
+        let scene = read_usda(&dir, s, &stage(&cube_cage(&scheme(s))));
+        assert_eq!((scene.meshes[0].triangles.len(), scene.cages.len()), (12, 0), "{s}");
+        assert!(scene.notes.is_empty(), "{:?}", scene.notes);
+    }
+
+    // Every edge fully creased leaves the cube; half as sharp lies between.
+    let edges = "0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7";
+    let creased = |sharp: f64| {
+        let lengths = ["2"; 12].join(", ");
+        let sharpness = [sharp; 12].map(|s| s.to_string()).join(", ");
+        format!(
+            "        int[] creaseIndices = [{edges}]\n        int[] creaseLengths = [{lengths}]\n        \
+             float[] creaseSharpnesses = [{sharpness}]\n"
+        )
+    };
+    let sharp = read_usda(&dir, "creased", &stage(&cube_cage(&creased(10.0))));
+    let mesh = &sharp.meshes[0];
+    assert!((area(mesh) - 6.0 * 400.0).abs() < 1e-6, "{}", area(mesh));
+    assert!(has_point(mesh, [10.0, 10.0, 10.0]) && sharp.cages.is_empty());
+    let half = read_usda(&dir, "half", &stage(&cube_cage(&creased(1.5))));
+    let smooth = read_usda(&dir, "smooth", &stage(&cube_cage("")));
+    // The edges round off and the middle of each face stays on the cube.
+    let (part, none) = (&half.meshes[0], &smooth.meshes[0]);
+    assert!(!has_point(part, [10.0, 10.0, 10.0]) && has_point(part, [10.0, 0.0, 0.0]), "{}", reach(part));
+    assert!(area(part) > area(none) + 200.0 && area(part) < 2399.0, "{} {}", area(part), area(none));
+
+    // Loop's limit of a regular tetrahedron has each corner at a fifth of the way out.
+    let tetrahedron = stage(&format!(
+        "    def Mesh \"Tet\"\n    {{\n{}        int[] faceVertexCounts = [3, 3, 3, 3]\n        \
+         int[] faceVertexIndices = [0, 1, 2, 0, 3, 1, 0, 2, 3, 1, 3, 2]\n        \
+         point3f[] points = [(10, 10, 10), (10, -10, -10), (-10, 10, -10), (-10, -10, 10)]\n    }}",
+        scheme("loop")
+    ));
+    let scene = read_usda(&dir, "loop", &tetrahedron);
+    assert!(has_point(&scene.meshes[0], [2.0, 2.0, 2.0]), "{:?}", scene.notes);
+    assert!(scene.cages.is_empty());
+
+    // An open square: its corners stay, round off, or nothing of it is drawn.
+    let square = |more: &str| {
         stage(&format!(
-            "    def Mesh \"Tri\"\n    {{\n{scheme}        int[] faceVertexCounts = [3]\n        \
-             int[] faceVertexIndices = [0, 1, 2]\n        point3f[] points = [(0, 0, 0), (1, 0, 0), (0, 1, 0)]\n    }}"
+            "    def Mesh \"Sheet\"\n    {{\n{more}        int[] faceVertexCounts = [4]\n        \
+             int[] faceVertexIndices = [0, 1, 2, 3]\n        \
+             point3f[] points = [(-10, -10, 0), (10, -10, 0), (10, 10, 0), (-10, 10, 0)]\n    }}"
         ))
     };
-    for (name, scheme, noted) in [
-        ("none", "        uniform token subdivisionScheme = \"none\"\n", None),
-        ("bilinear", "        uniform token subdivisionScheme = \"bilinear\"\n", None),
-        ("catmull-clark", "        uniform token subdivisionScheme = \"catmullClark\"\n", Some("catmullClark")),
-        ("loop", "        uniform token subdivisionScheme = \"loop\"\n", Some("loop")),
-        ("unnamed", "", Some("catmullClark")),
-    ] {
-        let scene = read_usda(&dir, name, &tri(scheme));
-        assert_eq!(scene.meshes[0].triangles.len(), 1, "{name}");
-        match noted {
-            Some(s) => assert!(scene.notes.iter().any(|n| n.contains(s) && n.contains("control")), "{name}"),
-            None => assert!(scene.notes.is_empty(), "{name}: {:?}", scene.notes),
-        }
-    }
+    let kept = read_usda(&dir, "corners", &square(""));
+    assert!(has_point(&kept.meshes[0], [10.0, 10.0, 0.0]));
+    let rounded = read_usda(&dir, "edges", &square("        uniform token interpolateBoundary = \"edgeOnly\"\n"));
+    let mesh = &rounded.meshes[0];
+    assert!(!has_point(mesh, [10.0, 10.0, 0.0]) && area(mesh) < 380.0 && area(mesh) > 250.0, "{}", area(mesh));
+    let source = dir.join("none-boundary.usda");
+    std::fs::write(&source, square("        uniform token interpolateBoundary = \"none\"\n")).unwrap();
+    let why = read(&source, &Options::default()).unwrap_err().to_string();
+    assert!(why.contains("no faces to draw"), "{why}");
+
+    // Three faces on one edge cannot be refined: the polygons stay, and it says so.
+    let fin = stage(
+        "    def Mesh \"Fin\"\n    {\n        int[] faceVertexCounts = [3, 3, 3]\n        \
+         int[] faceVertexIndices = [0, 1, 2, 0, 1, 3, 0, 1, 4]\n        \
+         point3f[] points = [(0, 0, 0), (10, 0, 0), (0, 10, 0), (0, 0, 10), (0, -10, 0)]\n    }",
+    );
+    let scene = read_usda(&dir, "fin", &fin);
+    assert_eq!(scene.meshes[0].triangles.len(), 3);
+    assert!(
+        scene.notes.iter().any(|n| n.contains("control polygons") && n.contains("/World/Fin")),
+        "{:?}",
+        scene.notes
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 

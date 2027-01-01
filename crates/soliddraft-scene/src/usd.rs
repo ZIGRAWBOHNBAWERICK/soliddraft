@@ -23,11 +23,12 @@ use openusd::vt::Value;
 use openusd_schemas::geom::XformCache;
 
 use crate::folder::{Folder, Refused, note_unread};
+use crate::subdivide::{self, Boundary, Control, Scheme};
 use crate::usd_files::Confined;
 use crate::usd_look::{self, Coordinates, Textures};
 use crate::{
-    Body, BrepArray, BrepValues, Format, ImportError, Joint, JointKind, Material, Mesh, Mimic, Origin, Scene, UpAxis,
-    shapes, srgb, triangulate,
+    Body, BrepArray, BrepValues, Format, ImportError, Joint, JointKind, Material, Mesh, Mimic, Origin, Scene,
+    SubdivisionCage, UpAxis, shapes, srgb, triangulate,
 };
 
 thread_local! {
@@ -231,6 +232,14 @@ impl Reader<'_> {
                 arrays.insert(name.to_owned(), values);
             }
         }
+        // A prim of one B-rep, as NVIDIA's usd-brep writes it now, leaves out how many regions
+        // it has: all of them are that B-rep's.
+        if !arrays.contains_key("brep:regionCount")
+            && let Some(BrepValues::Integers(shells)) = arrays.get("region:shellCount")
+        {
+            let regions = shells.len() as i64;
+            arrays.insert("brep:regionCount".to_owned(), BrepValues::Integers(vec![regions]));
+        }
         let schemas = prim.api_schemas().unwrap_or_default().iter().map(|t| t.as_str().to_owned()).collect();
         let name = prim.path().name().unwrap_or_default().to_owned();
         let to_root = scene.world(node);
@@ -373,19 +382,29 @@ impl Reader<'_> {
             return Ok(mesh.map(|mesh| Body { mesh, material }));
         }
         let name = prim.path().name().unwrap_or_default().to_owned();
+        let mut cage = None;
         let mesh = match kind {
             "Mesh" => {
                 let made = mesh(scene, prim, &name, coordinates.as_ref())?;
-                if let Some((_, scheme)) = &made {
-                    let what = format!(
-                        "meshes marked for {scheme} subdivision (USD's default when none is named) are read as flat \
-                         facets, their control polygons, not subdivided"
-                    );
-                    if scheme != "none" {
-                        self.skip(what, path);
+                made.map(|(read, subdivided)| {
+                    if let Some(Subdivided { defaulted, cage: found, refused }) = subdivided {
+                        if let Some(why) = refused {
+                            self.skip(
+                                format!("these subdivision surfaces are shown as their control polygons, as {why}"),
+                                path,
+                            );
+                        } else if defaulted {
+                            self.skip(
+                                "these meshes name no subdivision scheme, so USD's default, catmullClark, rounds them \
+                                 into smooth surfaces"
+                                    .to_owned(),
+                                path,
+                            );
+                        }
+                        cage = found;
                     }
-                }
-                made.map(|(read, _)| read).map(|read| faces(read, material, &subsets))
+                    faces(read, material, &subsets)
+                })
             }
             "Cube" => {
                 let size = attr_float(prim, "size").unwrap_or(2.0);
@@ -400,6 +419,9 @@ impl Reader<'_> {
             }
         };
         let index = mesh.map(|m| scene.add_mesh(m));
+        if let (Some(index), Some(cage)) = (index, cage) {
+            scene.cages.insert(index, cage);
+        }
         self.meshes.insert(key, index);
         Ok(index.map(|mesh| Body { mesh, material }))
     }
@@ -624,14 +646,52 @@ fn faces(read: Read, body: Option<usize>, subsets: &[Subset]) -> Mesh {
     mesh
 }
 
-/// The triangles of a Mesh prim, with the normals and texture coordinates it authors,
-/// and its subdivision scheme.
+/// What became of a mesh that is a subdivision surface.
+struct Subdivided {
+    /// The file names no scheme, so USD's default applies.
+    defaulted: bool,
+    /// The control mesh the engine's freeform faces can follow.
+    cage: Option<SubdivisionCage>,
+    /// Why it could not be refined and is shown as its control polygons.
+    refused: Option<&'static str>,
+}
+
+/// A Mesh prim's creases or corners: each named point or chain and how sharp it is.
+fn creases(prim: &Prim) -> (BTreeMap<(u32, u32), f64>, BTreeMap<u32, f64>) {
+    let numbers = |name: &str| -> Vec<u32> {
+        let found = attr_value(prim, name).as_ref().and_then(ints).unwrap_or_default();
+        found.into_iter().map(|i| u32::try_from(i).unwrap_or(u32::MAX)).collect()
+    };
+    let sharpness = |name: &str| attr_value(prim, name).as_ref().and_then(floats).unwrap_or_default();
+    let (indices, lengths) = (numbers("creaseIndices"), numbers("creaseLengths"));
+    let sharp = sharpness("creaseSharpnesses");
+    // One sharpness for each chain, or one for each of their edges.
+    let edges: usize = lengths.iter().map(|&n| (n as usize).saturating_sub(1)).sum();
+    let per_edge = sharp.len() == edges && edges != lengths.len();
+    let mut out = BTreeMap::new();
+    let (mut at, mut edge) = (0, 0);
+    for (chain, &length) in lengths.iter().enumerate() {
+        let Some(points) = indices.get(at..at + length as usize) else { break };
+        at += length as usize;
+        for pair in points.windows(2) {
+            if let Some(&s) = sharp.get(if per_edge { edge } else { chain }) {
+                out.insert((pair[0].min(pair[1]), pair[0].max(pair[1])), s);
+            }
+            edge += 1;
+        }
+    }
+    let corners = numbers("cornerIndices").into_iter().zip(sharpness("cornerSharpnesses")).collect();
+    (out, corners)
+}
+
+/// The triangles of a Mesh prim, with the normals and texture coordinates it authors, or
+/// of the surface it subdivides to.
 fn mesh(
     scene: &mut Scene,
     prim: &Prim,
     name: &str,
     coordinates: Option<&Coordinates>,
-) -> Result<Option<(Read, String)>, ImportError> {
+) -> Result<Option<(Read, Option<Subdivided>)>, ImportError> {
     let Some(points) = attr_value(prim, "points").as_ref().and_then(vec3s) else { return Ok(None) };
     let counts: Vec<usize> = attr_value(prim, "faceVertexCounts")
         .as_ref()
@@ -681,10 +741,81 @@ fn mesh(
         scene.note("meshes with no faces to draw were left out");
         return Ok(None);
     }
-    // Subdivision surfaces come in as their control polygons; bilinear is the polygons.
-    let scheme = attr_token(prim, "subdivisionScheme")
-        .filter(|s| s == "catmullClark" || s == "loop")
-        .unwrap_or_else(|| "none".into());
+    // A mesh is a Catmull-Clark surface unless it says otherwise; bilinear is the polygons.
+    let named = attr_token(prim, "subdivisionScheme");
+    let scheme = match named.as_deref() {
+        None | Some("catmullClark") => Some(Scheme::CatmullClark),
+        Some("loop") => Some(Scheme::Loop),
+        _ => None,
+    };
+    let mut subdivided = None;
+    if let Some(scheme) = scheme {
+        // Each flat corner, as a triangle of its own for spreading primvars over.
+        let each: Vec<[u32; 3]> = indices.iter().map(|&i| [i; 3]).collect();
+        let flat: Vec<[usize; 3]> = (0..indices.len()).map(|c| [c; 3]).collect();
+        let spread = Corners { triangles: &each, corners: &flat, face_of: &face_of };
+        let uvs: Option<Vec<[f64; 2]>> = coordinates.and_then(|c| {
+            let found = primvar(prim, &format!("primvars:{}", c.primvar), vec2s)?;
+            Some(spread.spread(&found)?.into_iter().step_by(3).map(|uv| c.place(uv)).collect())
+        });
+        let mut control = Control {
+            points: points.clone(),
+            faces: Vec::with_capacity(counts.len()),
+            uvs: uvs.as_ref().map(|_| Vec::with_capacity(counts.len())),
+            creases: BTreeMap::new(),
+            corners: BTreeMap::new(),
+            holes: (0..counts.len()).map(|f| holes.contains(&f)).collect(),
+        };
+        (control.creases, control.corners) = creases(prim);
+        let mut at = 0;
+        for &n in &counts {
+            let mut face = indices[at..at + n].to_vec();
+            let mut coordinates = uvs.as_ref().map(|uvs| uvs[at..at + n].to_vec());
+            if left {
+                face.reverse();
+                coordinates.iter_mut().for_each(|c| c.reverse());
+            }
+            control.faces.push(face);
+            if let (Some(all), Some(own)) = (&mut control.uvs, coordinates) {
+                all.push(own);
+            }
+            at += n;
+        }
+        let boundary = match attr_token(prim, "interpolateBoundary").as_deref() {
+            Some("none") => Boundary::None,
+            Some("edgeOnly") => Boundary::EdgeOnly,
+            _ => Boundary::EdgeAndCorner,
+        };
+        if attr_token(prim, "triangleSubdivisionRule").as_deref() == Some("smooth") {
+            scene.note("the smooth rule for triangles is not followed; their subdivision takes Catmull and Clark's");
+        }
+        // The schema gives a fallback for a scheme the file does not write.
+        let authored = prim.authored_properties().is_ok_and(|(a, _)| a.iter().any(|a| a.name() == "subdivisionScheme"));
+        let defaulted = !authored;
+        match subdivide::surface(&control, scheme, boundary) {
+            Ok(surface) if surface.triangles.is_empty() => {
+                scene.note("meshes with no faces to draw were left out");
+                return Ok(None);
+            }
+            Ok(surface) => {
+                let cage = subdivide::cage(&control, scheme).map(|(points, faces)| SubdivisionCage { points, faces });
+                if coordinates.is_some() && surface.uvs.is_none() {
+                    scene.note("meshes with no texture coordinates are shown by their material's constant colour");
+                }
+                let mesh = Mesh {
+                    name: name.to_owned(),
+                    positions: surface.points,
+                    triangles: surface.triangles,
+                    corner_normals: Some(surface.normals),
+                    corner_uvs: surface.uvs,
+                    face_materials: None,
+                };
+                let read = Read { mesh, face_of_triangle: surface.face_of };
+                return Ok(Some((read, Some(Subdivided { defaulted, cage, refused: None }))));
+            }
+            Err(why) => subdivided = Some(Subdivided { defaulted, cage: None, refused: Some(why) }),
+        }
+    }
     let corner = Corners { triangles: &triangles, corners: &corners, face_of: &face_of };
     // Normals: `primvars:normals` wins over `normals`. An authored normal is a direction
     // in the mesh's frame: the orientation turns the winding, not the normals.
@@ -705,7 +836,7 @@ fn mesh(
     let face_of_triangle = corners.iter().map(|c| face_of[c[0]]).collect();
     let mesh =
         Mesh { name: name.to_owned(), positions: points, triangles, corner_normals, corner_uvs, face_materials: None };
-    Ok(Some((Read { mesh, face_of_triangle }, scheme)))
+    Ok(Some((Read { mesh, face_of_triangle }, subdivided)))
 }
 
 /// A primvar: its values, what they are per, and its indices.
@@ -859,6 +990,14 @@ pub(crate) fn vec3(v: &Value) -> Option<DVec3> {
         Value::Vec3f(p) => Some(DVec3::new(f64::from(p.x), f64::from(p.y), f64::from(p.z))),
         Value::Vec3d(p) => Some(DVec3::new(p.x, p.y, p.z)),
         Value::Vec3h(p) => Some(DVec3::new(p.x.to_f64(), p.y.to_f64(), p.z.to_f64())),
+        _ => None,
+    }
+}
+
+fn floats(v: &Value) -> Option<Vec<f64>> {
+    match v {
+        Value::FloatVec(v) => Some(v.iter().map(|f| f64::from(*f)).collect()),
+        Value::DoubleVec(v) => Some(v.to_vec()),
         _ => None,
     }
 }

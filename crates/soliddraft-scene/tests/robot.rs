@@ -356,6 +356,16 @@ fn an_arm_and_gripper_export_with_their_joints_masses_and_collision_shapes() {
             .collect();
         let expected = serde_json::json!({ "links": links, "joints": joints, "total": whole.kg.without_mark() });
         std::fs::write(out.join("expected.json"), serde_json::to_string_pretty(&expected).unwrap()).unwrap();
+        // The same arm kept as an assembly, with limits on what its drives give, for the
+        // app to export and a simulator to run (soliddraft-app's live_link_simulator).
+        std::fs::create_dir_all(out.join("rig")).unwrap();
+        let mut kept = rig(out.join("rig"), None).doc;
+        let model = weigh(|w| export::articulate(&mut kept, w)).unwrap();
+        for (child, most) in [("upper", 0.05), ("forearm", 0.05), ("palm", 0.02), ("left", 0.5), ("right", 0.5)] {
+            let id = joint(&model, child).0.id.clone();
+            export::set_values(&mut kept, &model, &id, &[(export::Quantity::Effort, Some(most))]).unwrap();
+        }
+        kept.save(None).unwrap();
     }
 
     // A part no mate holds, inside the forearm and with no material: both are said.
@@ -1058,7 +1068,7 @@ fn export_text(doc: &mut AssemblyDocument, dir: &Path, name: &str) -> String {
 }
 
 fn read_text(doc: &mut AssemblyDocument, name: &str, text: &str) -> Result<export::ReadBack, String> {
-    weigh(|w| export::read_values_from(doc, Path::new(name), text, w))
+    weigh(|w| export::read_values_from(doc, Path::new(name), text.as_bytes(), w))
 }
 
 /// `text` with `add` before the end of its root element.

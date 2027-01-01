@@ -802,6 +802,26 @@ fn explore_assembly_step_pmi() {
 }
 
 #[test]
+fn explore_negative_scale_copy() {
+    let source = mapped_assembly(&pin_step());
+    let text = String::from_utf8(source).unwrap();
+    let old = "#9011=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','','',$,$,#9002,2.,$);";
+    assert!(text.contains(old));
+    let negative = text.replace(old, "#9011=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','','',$,$,#9002,-1.,$);");
+    let structure = kernel().read_step_structure(negative.as_bytes()).unwrap();
+    let components = match &structure.definitions[structure.root].content {
+        StepContent::Assembly(c) => c.clone(),
+        _ => Vec::new(),
+    };
+    panic!(
+        "NEG defs={:?} problems={:?} components={:?}",
+        structure.definitions.iter().map(|d| d.name.clone()).collect::<Vec<_>>(),
+        structure.problems,
+        components
+    );
+}
+
+#[test]
 fn explore_bracket_assembly_pmi() {
     let bracket = include_bytes!("../../../ci/fixtures/pmi/p1-bracket-pmi.step");
     let single = kernel().read_step_pmi(bracket).unwrap();

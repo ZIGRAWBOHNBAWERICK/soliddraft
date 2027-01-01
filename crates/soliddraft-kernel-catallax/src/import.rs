@@ -104,55 +104,14 @@ pub(super) fn source_solids(kernel: &CatallaxKernel, format: ImportFormat, sourc
         let bodies = opened.source().bodies();
         return Ok(tolerant::required_shapes(&opened)?.iter().map(|index| bodies[*index].name().to_owned()).collect());
     }
-    if format == ImportFormat::Iges {
-        let prepared = crate::iges_planes::planes_as_surfaces(source);
-        let bytes = prepared.as_deref().unwrap_or(source);
-        return match source_format(format).solid_entities(bytes) {
-            Ok(names) if !names.is_empty() => Ok(names),
-            other => {
-                if prepared.is_some()
-                    && let Ok(opened) = catallax_import::open_iges(
-                        bytes,
-                        &catallax_import::sha256_hex(bytes),
-                        "",
-                        &iges_repair_policy(),
-                        &Decider::default(),
-                    )
-                {
-                    let names: Vec<String> = opened.file().solids.iter().map(|solid| solid.name.clone()).collect();
-                    if !names.is_empty() {
-                        return Ok(names);
-                    }
-                }
-                other.map_err(|error| refusal(format, error))
-            }
-        };
-    }
     source_format(format).solid_entities(source).map_err(|error| refusal(format, error))
-}
-
-/// The conservative policy for OpenCASCADE trimmed-face files: reconcile written constraints and
-/// close trim gaps within one micron; nothing is inferred for other IGES files.
-fn iges_repair_policy() -> catallax_import::IgesRepairPolicy {
-    use catallax_import::{
-        IgesRepairOperation::CloseTrimGaps, IgesRepairOperation::ReconcileConstraints, IgesRepairPolicy,
-    };
-    IgesRepairPolicy::new(&[ReconcileConstraints, CloseTrimGaps], "0.001", "SolidDraft's IGES reader")
-        .beyond_resolution()
 }
 
 /// The names the file gives its bodies, by the keys [`source_solids`] gives.
 pub(super) fn source_body_labels(format: ImportFormat, source: &[u8]) -> KernelResult<BTreeMap<String, String>> {
     let labels = match format {
         ImportFormat::Mesh => BTreeMap::new(),
-        ImportFormat::Iges => {
-            let prepared = crate::iges_planes::planes_as_surfaces(source);
-            match catallax_import::read_iges_names(prepared.as_deref().unwrap_or(source)) {
-                Ok(names) => names,
-                Err(_) if prepared.is_some() => BTreeMap::new(),
-                Err(error) => return Err(refusal(format, error)),
-            }
-        }
+        ImportFormat::Iges => catallax_import::read_iges_names(source).map_err(|error| refusal(format, error))?,
         ImportFormat::Step => crate::approximate::step_body_names(source),
     };
     // A name a writer gives every body says nothing of this one.
@@ -532,18 +491,6 @@ impl CatallaxKernel {
     /// The body: exact where its faces and edges meet exactly, and otherwise opened within a
     /// tolerance, as a body of a STEP file is.
     fn import_iges_body(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {
-        if let Some(prepared) = crate::iges_planes::planes_as_surfaces(request.source) {
-            let sha = catallax_import::sha256_hex(&prepared);
-            let read = ImportStepRequest { source: &prepared, sha256: &sha, ..*request };
-            let mut imported = self.import_exact_iges(tag, &read).or_else(|refused| {
-                self.import_loose_iges(tag, &read).or_else(|loose| {
-                    log::warn!("{}: not opened strictly: {loose}", request.name);
-                    self.import_repaired_iges(tag, &read).map_err(|_| refused)
-                })
-            })?;
-            imported.record.source.sha256 = request.sha256.into();
-            return Ok(imported);
-        }
         if request.was_exact == Some(false)
             && !request.prove
             && let Ok(loose) = self.import_loose_iges(tag, request)
@@ -601,20 +548,7 @@ impl CatallaxKernel {
         let [(name, _)] = &imported.bodies[..] else {
             return Err(KernelError::InvalidInput("Choose one source solid for each imported body.".into()));
         };
-        self.build_imported_body(OpKind::ImportIges, tag, request, wire(&imported.record)?, name, None)
-    }
-
-    /// An IGES file of trimmed faces opened by Catallax's explicit repair route under the
-    /// conservative policy of [`iges_repair_policy`].
-    fn import_repaired_iges(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {
-        let policy = iges_repair_policy();
-        let mut model = catallax_topology::Model::new();
-        let imported = catallax_import::apply_iges_repair(&mut model, request.source, request.name, &policy, None)
-            .map_err(|error| refusal(ImportFormat::Iges, error))?;
-        let [(name, _)] = &imported.bodies[..] else {
-            return Err(KernelError::InvalidInput("Choose one source solid for each imported body.".into()));
-        };
-        self.build_imported_body(OpKind::ImportIges, tag, request, wire(&imported.record)?, name, Some(&policy))
+        self.build_imported_body(OpKind::ImportIges, tag, request, wire(&imported.record)?, name)
     }
 
     fn import_mesh_body(&self, tag: &OpTag, request: &ImportStepRequest<'_>) -> KernelResult<ImportStepResult> {
@@ -626,7 +560,7 @@ impl CatallaxKernel {
             tolerant: None,
             iges_repair: None,
         };
-        let built = self.build_imported_body(OpKind::ImportMesh, tag, request, record, request.name, None);
+        let built = self.build_imported_body(OpKind::ImportMesh, tag, request, record, request.name);
         // The build reads and checks the mesh itself. Only a refused one is read again, to say why.
         built.or_else(|refused| checked_mesh(request.source).and(Err(refused)))
     }
@@ -639,7 +573,6 @@ impl CatallaxKernel {
         request: &ImportStepRequest<'_>,
         record: RepairRecord,
         name: &str,
-        repair: Option<&catallax_import::IgesRepairPolicy>,
     ) -> KernelResult<ImportStepResult> {
         let mut state = self.state()?;
         let seq = state.id();
@@ -650,9 +583,6 @@ impl CatallaxKernel {
             "pose":pose(request)});
         if let Some(entity) = request.source_solid {
             step["source_solid"] = json!(entity);
-        }
-        if let Some(policy) = repair {
-            step["repair"] = serde_json::to_value(policy).map_err(|e| KernelError::InvalidInput(e.to_string()))?;
         }
         if kind == OpKind::ImportMesh {
             step["scale"] = json!("1");

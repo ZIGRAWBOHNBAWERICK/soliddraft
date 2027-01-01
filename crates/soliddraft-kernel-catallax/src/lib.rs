@@ -24,7 +24,6 @@ mod frames;
 pub mod gpu_preview;
 mod identity;
 mod iges;
-mod iges_planes;
 mod import;
 mod lattice;
 mod loft;

@@ -19,6 +19,12 @@ const STRETCHED: &[u8] = include_bytes!("../../../ci/fixtures/import/stretched-s
 const TRIMMED_BOX: &[u8] = include_bytes!("data/occ-trimmed-box.igs");
 const TRIMMED_SPHERE: &[u8] = include_bytes!("data/occ-trimmed-sphere.igs");
 const TRIMMED_CYLINDER: &[u8] = include_bytes!("data/occ-trimmed-cylinder.igs");
+const CONE: &[u8] = include_bytes!("data/sd-occ_faces_cone.igs");
+const TUBE: &[u8] = include_bytes!("data/sd-occ_faces_tube.igs");
+const RING: &[u8] = include_bytes!("data/sd-occ_faces_ring.igs");
+const HALF_BALL: &[u8] = include_bytes!("data/sd-occ_faces_half_ball.igs");
+const TWO_BODIES: &[u8] = include_bytes!("data/sd-occ_faces_two_bodies.igs");
+const SOLIDS_TWO_BODIES: &[u8] = include_bytes!("data/sd-occ_solids_two_bodies.igs");
 const REFUSAL: &str =
     "This IGES file uses a transform that changes lengths or angles. It cannot be imported without changing the shape.";
 
@@ -42,6 +48,58 @@ fn a_trimmed_plane_iges_box_opens_weighs_and_reopens() {
     let volume = reopened.kernel().mass_properties(body).unwrap().volume.without_mark();
     assert!((volume - 6000.0).abs() < 1e-6, "{volume}");
     let _ = std::fs::remove_file(&path);
+}
+
+/// Loose OpenCASCADE faces of a cone, tube, ring and half ball open with their weights and
+/// survive a saved part.
+#[test]
+fn opencascade_loose_faces_of_cones_tubes_rings_and_half_balls_open_and_reopen() {
+    let pi = std::f64::consts::PI;
+    for (name, source, volume) in [
+        ("cone", CONE, pi * 20.0 * (12.0 * 12.0 + 12.0 * 5.0 + 5.0 * 5.0) / 3.0),
+        ("tube", TUBE, pi * (12.0 * 12.0 - 8.0 * 8.0) * 25.0),
+        ("ring", RING, 2.0 * pi * pi * 20.0 * 5.0 * 5.0),
+        ("half ball", HALF_BALL, 2.0 / 3.0 * pi * 10.0 * 10.0 * 10.0),
+    ] {
+        let mut doc = Document::new(name, soliddraft_app::startup::kernel());
+        let preview = Preview::from_source(&doc, &format!("occ-{name}.igs"), source.to_vec(), ImportFormat::Iges)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        commit(&mut doc, &preview).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let body = doc.display_body().unwrap();
+        let got = doc.kernel().mass_properties(body).unwrap().volume.without_mark();
+        assert!((got - volume).abs() < 1e-3, "{name}: {got} not {volume}");
+
+        let path = std::env::temp_dir().join(format!("sd-occ-{name}-{}.dwprt", std::process::id()));
+        soliddraft_app::file::save(&mut doc, &path).unwrap();
+        let reopened = soliddraft_app::file::open(&path, soliddraft_app::startup::kernel(), None).unwrap();
+        let body = reopened.display_body().unwrap();
+        let got = reopened.kernel().mass_properties(body).unwrap().volume.without_mark();
+        assert!((got - volume).abs() < 1e-3, "{name} reopened: {got} not {volume}");
+        let _ = std::fs::remove_file(&path);
+    }
+}
+
+/// An IGES file holding two bodies, written as loose faces or as solid entities, opens both.
+#[test]
+fn two_bodies_in_one_iges_file_open_as_two_bodies() {
+    let pi = std::f64::consts::PI;
+    for (name, source) in [("loose faces two bodies", TWO_BODIES), ("solids two bodies", SOLIDS_TWO_BODIES)] {
+        let mut doc = Document::new(name, soliddraft_app::startup::kernel());
+        let preview = Preview::from_source(&doc, "two-bodies.igs", source.to_vec(), ImportFormat::Iges)
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        commit(&mut doc, &preview).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let bodies = doc.model().live_bodies();
+        assert_eq!(bodies.len(), 2, "{name}");
+        let mut volumes: Vec<f64> = bodies
+            .into_iter()
+            .map(|(_, body)| doc.kernel().mass_properties(body).unwrap().volume.without_mark())
+            .collect();
+        volumes.sort_by(f64::total_cmp);
+        let expected = [pi * 4.0 * 4.0 * 12.0, 20.0 * 10.0 * 5.0];
+        for (got, expected) in volumes.into_iter().zip(expected) {
+            assert!((got - expected).abs() < 1e-3, "{name}: {got} not {expected}");
+        }
+    }
 }
 
 /// A sphere written as a surface of revolution and a cylinder whose trim turns nearly a full

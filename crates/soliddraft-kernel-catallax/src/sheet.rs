@@ -76,7 +76,7 @@ impl Sheet {
         let source = source.into_clamped(dec)?;
         let edit = laid_out(name, &source, dec)?;
         let shells = edit.one_shell();
-        let body = FittedBody::measured(edit, BodyKind::Sheet, &shells, options, dec)?;
+        let body = FittedBody::measured(edit, BodyKind::Surface, &shells, options, dec)?;
         Ok(Self { name: name.into(), source, body })
     }
 

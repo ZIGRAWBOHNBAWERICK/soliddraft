@@ -905,7 +905,7 @@ impl Approximate {
             }
             return (true, None);
         }
-        let tolerance_mm = self.body().map(|body| body.options().tolerance_mm.to_f64_nearest()).unwrap_or(0.0);
+        let tolerance_mm = self.body().map(|body| body.options.tolerance_mm.to_f64_nearest()).unwrap_or(0.0);
         (self.opened_solid(), Some(ApproximateStep { tolerance_mm, max_length_rounding_mm: 0.0 }))
     }
 
@@ -963,7 +963,7 @@ impl Approximate {
                 warnings: Vec::new(),
                 tolerant: self.opened_solid(),
                 approximate: Some(ApproximateStep {
-                    tolerance_mm: body.options().tolerance_mm.to_f64_nearest(),
+                    tolerance_mm: body.options.tolerance_mm.to_f64_nearest(),
                     max_length_rounding_mm: crate::step::f64_up(&written.rounding_mm),
                 }),
             },

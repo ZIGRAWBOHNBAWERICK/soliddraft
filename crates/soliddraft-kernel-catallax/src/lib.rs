@@ -933,6 +933,7 @@ impl CatallaxKernel {
         // builds from one, or as it stands.
         let approximate_of = |body: &BodyId| state.bodies.get(body).and_then(|s| s.approximate.as_ref());
         let approximates = || inputs.iter().chain(context).filter_map(approximate_of);
+        let all_exact = approximates().next().is_none();
         // Every body known only within a tolerance goes on through the engine's own
         // construction for these steps, whether opened, fitted or a model body.
         let on_face = step["native"]["op"] == "extrude_on_face";
@@ -968,6 +969,7 @@ impl CatallaxKernel {
         let copies = step["op"] == "feature_pattern";
         let mut history = BTreeMap::new();
         let mut parents = Vec::new();
+        let mut file_fallbacks: Vec<(String, Option<Arc<Solid>>)> = Vec::new();
         for body in context.iter().chain(inputs) {
             let stored = state.get(*body)?;
             steps.extend(stored.steps.clone());
@@ -1003,7 +1005,7 @@ impl CatallaxKernel {
         step["id"] = result.clone().into();
         // What the build does after it has read the bodies.
         let mut last: Vec<Value> = Vec::new();
-        if copies {
+        if copies && !all_exact {
             let graph: Vec<&str> = step["graph"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             let own = |step: &Value| step["id"].as_str().is_some_and(|id| graph.contains(&id));
             last.extend(
@@ -1042,9 +1044,39 @@ impl CatallaxKernel {
         let stand_in = state.stand_in.clone();
         let approximate_from_file =
             inputs.iter().chain(context).any(|body| state.bodies.get(body).is_some_and(Stored::directly_from_file));
+        for body in inputs.iter().chain(context) {
+            let stored = state.get(*body)?;
+            let Some(solid) = &stored.solid else { continue };
+            for source in stored.steps.values() {
+                let Some(sha) = source["file"]["sha256"].as_str() else { continue };
+                if source["op"] == "import_step" {
+                    file_fallbacks.push((sha.to_owned(), None));
+                } else if source["op"] == "import_iges"
+                    && source["source_solid"].is_null()
+                    && stored.directly_from_file()
+                {
+                    file_fallbacks.push((sha.to_owned(), Some(solid.clone())));
+                }
+            }
+        }
         drop(state);
         let mut before = Vec::with_capacity(standing.len());
         let mut opened = catallax_features::OpenedFiles::new();
+        for (sha, exact) in file_fallbacks {
+            if opened.contains_key(&sha) {
+                continue;
+            }
+            if let Some(solid) = exact {
+                let built = solid.app.checkpoint.built();
+                let published = approximate::on_request_allowance(RequestPolicy::Edit, "write_body", |dec| {
+                    catallax_import::tolerant::edit::EditSolid::of_model(&built.model, built.result, dec)?.publish(dec)
+                })
+                .map_err(|refusal| crate::query_error("write_body", refusal))?;
+                opened.insert(sha, published.opened);
+            } else if let Some(bytes) = sources.get(&sha) {
+                opened.insert(sha, self.opened_step(bytes)?);
+            }
+        }
         for (step, body) in standing {
             // Catallax takes the opened body, and asks for the bytes its hash is of.
             let bytes = format!("The body of {step}").into_bytes();

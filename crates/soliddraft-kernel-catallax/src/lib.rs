@@ -746,8 +746,20 @@ impl CatallaxKernel {
         step: Value,
     ) -> KernelResult<OpResult> {
         let (mut state, evaluated) = self.evaluate(state, op, inputs, context, step)?;
-        let Evaluated { app, key, handed, names, steps, mut history, parents, before, area_prefix, seq, result } =
-            evaluated;
+        let Evaluated {
+            app,
+            key,
+            handed,
+            names,
+            steps,
+            mut history,
+            parents,
+            before,
+            exact_file_tolerant,
+            area_prefix,
+            seq,
+            result,
+        } = evaluated;
         // Catallax names faces by recipe step; the interface uses the caller's tag.
         let mut tags: BTreeMap<String, OpTag> = names
             .into_iter()

@@ -419,7 +419,9 @@ fn known(message: &str) -> Option<String> {
         "SolidDraft could not build a closed, sound print surface from this part, so try another size."
     } else if says(&["field.print-disconnected"]) {
         "The print output has disconnected pieces, so edit the part before exporting."
-    } else if says(&["distance.planar-domain"]) {
+    } else if says(&["distance.planar-domain", "field.recipe: recipe.wrong-role"]) {
+        // The second is a lattice or gyroid on an imported body with features added: their
+        // steps name faces of the import that the field cannot rebuild.
         return Some(cannot(
             "A shape with curved faces, or an import with features added, cannot be filled this way",
             "use a shape with flat faces only",
@@ -596,6 +598,13 @@ mod tests {
         for internal in ["the offset is not certified", "unsupported: a curved wall", "extrude failed in the kernel"] {
             assert_ne!(for_user(internal), internal);
         }
+    }
+
+    #[test]
+    fn a_field_on_an_import_with_features_says_what_it_can_fill() {
+        let raw = "lattice failed (status 0): field.recipe: recipe.wrong-role: step op_44 names a imported face of \
+                   op_29, which makes none";
+        assert!(for_user(raw).contains("use a shape with flat faces only"), "{}", for_user(raw));
     }
 
     #[test]

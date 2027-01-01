@@ -290,7 +290,33 @@
         }
       ],
       "same_geometry_as_step": 6,
-      "checked_step_export": "{bundle}/imported.dwprt"
+      "exports": [
+        {
+          "format": "step",
+          "sentinel": "existing export sentinel\n",
+          "refused": "STEP export refused: the file's distance from the part is not known"
+        }
+      ]
+    },
+    {
+      "tool": "export_step",
+      "arguments": {
+        "path": "{bundle}/reopened.step"
+      },
+      "checks": [
+        {
+          "pointer": "/result/evidence/solids",
+          "equals": 1
+        },
+        {
+          "pointer": "/result/evidence/faces",
+          "equals": 6
+        },
+        {
+          "pointer": "/result/evidence/edges",
+          "equals": 12
+        }
+      ]
     }
   ]
 }

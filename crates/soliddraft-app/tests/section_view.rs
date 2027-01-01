@@ -455,15 +455,7 @@ fn drag_stencils_closed_caps_on_p1() {
 
 #[test]
 fn drag_stencils_closed_caps_on_p5() {
-    check_drag(
-        "p5",
-        include_str!("../../../ci/scenarios/canonical-p5.json"),
-        4,
-        SectionPlane::ZX,
-        Vec3::Y,
-        12.5,
-        Some("boolean.parametric-query"),
-    );
+    check_drag("p5", include_str!("../../../ci/scenarios/canonical-p5.json"), 4, SectionPlane::ZX, Vec3::Y, 12.5, None);
 }
 
 #[test]

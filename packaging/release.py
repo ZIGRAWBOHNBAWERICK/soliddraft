@@ -202,10 +202,11 @@ def known_gap_notes():
     lines = ["## Known limitations", ""]
     slow = sorted({SLOW_CHANGES[entry["tool"]] for entry in policy["steps"]})
     if slow:
-        lines += [f"Changing {' or '.join(slow)} can take more than a second on some parts.", "",
+        lines += [f"Changing {' or '.join(slow)} can take more than a second on some parts "
+                  f"([follow-up]({policy['follow_up']})).", "",
                   "<details>", "<summary>The measured steps, for developers</summary>", "",
                   "These application steps took longer than the 1,000 ms feature click budget when measured; "
-                  f"this is not a claim of meeting the budget. Follow-up: {policy['follow_up']}.", "",
+                  "this is not a claim of meeting the budget.", "",
                   *[f"- {scenario}: steps {', '.join(numbers)}." for scenario, numbers in steps.items()],
                   "", "</details>", ""]
     if version() == "0.7.0":

@@ -5,7 +5,156 @@ use catallax_recipe::{ElementId, LoftSection, Number, Operation};
 use catallax_shapes::{Curve, PointDef, Surface};
 use catallax_topology::{Loop, Sense};
 use serde_json::{Value, json};
+use soliddraft_kernel_api::drawing::Curve3;
 use soliddraft_kernel_api::*;
+
+/// A flat face of a body known only within a tolerance, as a sketch profile on the
+/// face's plane. Straight edges stay lines; arcs, circles and sampled splines follow.
+pub(super) fn held_face_profile(face: &FaceInfo, loops: Vec<Vec<Curve3>>) -> KernelResult<Profile> {
+    let refuse = || {
+        KernelError::InvalidInput(
+            "Loft can use only a flat face here. Pick a flat face or use a closed sketch for this profile".into(),
+        )
+    };
+    let normal = face.normal.ok_or_else(refuse)?;
+    let normal = normal.normalized().ok_or_else(refuse)?;
+    let origin = face.centroid;
+    let axis = [Vec3::X, Vec3::Y, Vec3::Z]
+        .into_iter()
+        .min_by(|a, b| normal.dot(*a).abs().total_cmp(&normal.dot(*b).abs()))
+        .expect("three axes");
+    let x_dir = (axis - normal * axis.dot(normal)).normalized().ok_or_else(refuse)?;
+    let plane = Plane { origin, normal, x_dir };
+    let y_dir = plane.y_dir();
+    let to2 = |p: Vec3| {
+        let d = p - origin;
+        Point2::new(d.dot(x_dir), d.dot(y_dir))
+    };
+    let apart = |a: Point2, b: Point2| ((a.u - b.u).powi(2) + (a.v - b.v).powi(2)).sqrt();
+    let mut profile_loops: Vec<soliddraft_kernel_api::Loop> = Vec::new();
+    for chain in loops {
+        let mut segments = Vec::new();
+        for curve in chain {
+            match curve {
+                Curve3::Line { a, b } => {
+                    let (from, to) = (to2(a), to2(b));
+                    if apart(from, to) > 1e-9 {
+                        segments.push(Segment::Line { from, to });
+                    }
+                }
+                Curve3::Arc { center, normal: arc_normal, x_axis, radius, start_deg, end_deg } => {
+                    let angle = |deg: f64| deg.to_radians();
+                    let at = |deg: f64| {
+                        center
+                            + x_axis * (radius * angle(deg).cos())
+                            + arc_normal.cross(x_axis) * (radius * angle(deg).sin())
+                    };
+                    let (from, to) = (to2(at(start_deg)), to2(at(end_deg)));
+                    if apart(from, to) > 1e-9 {
+                        segments.push(Segment::Arc {
+                            center: to2(center),
+                            from,
+                            to,
+                            clockwise: arc_normal.dot(normal) < 0.0,
+                        });
+                    }
+                }
+                Curve3::Circle { center, radius, .. } => {
+                    segments.push(Segment::Circle { center: to2(center), radius });
+                }
+                Curve3::Polyline { points } => {
+                    for pair in points.windows(2) {
+                        let (from, to) = (to2(pair[0]), to2(pair[1]));
+                        if apart(from, to) > 1e-9 {
+                            segments.push(Segment::Line { from, to });
+                        }
+                    }
+                }
+                Curve3::Nurbs { degree, knots, points, weights } => {
+                    let samples = sample_nurbs(degree, &knots, &points, &weights);
+                    for pair in samples.windows(2) {
+                        let (from, to) = (to2(pair[0]), to2(pair[1]));
+                        if apart(from, to) > 1e-9 {
+                            segments.push(Segment::Line { from, to });
+                        }
+                    }
+                }
+            }
+        }
+        if !segments.is_empty() {
+            profile_loops.push(soliddraft_kernel_api::Loop(segments));
+        }
+    }
+    let mut loops = profile_loops.into_iter();
+    let outer = loops.next().ok_or_else(refuse)?;
+    let profile = Profile { plane, outer, holes: loops.collect() };
+    profile.check().map_err(|error| KernelError::InvalidInput(format!("Loft could not use this face: {error}")))?;
+    Ok(profile)
+}
+
+/// Samples a rational or polynomial B-spline curve in model space.
+fn sample_nurbs(degree: u32, knots: &[f64], points: &[Vec3], weights: &[f64]) -> Vec<Vec3> {
+    if points.len() <= 1 {
+        return points.to_vec();
+    }
+    let Some(&start) = knots.get(degree as usize) else { return points.to_vec() };
+    let Some(&end) = knots.get(points.len()) else { return points.to_vec() };
+    if !(end > start) || !end.is_finite() || !start.is_finite() {
+        return points.to_vec();
+    }
+    let mut spots = vec![start];
+    let mut internal: Vec<f64> =
+        knots.iter().copied().filter(|&knot| knot > start && knot < end && knot.is_finite()).collect();
+    internal.sort_by(f64::total_cmp);
+    internal.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
+    let steps = if degree <= 1 { 1 } else { 8 };
+    for &knot in &internal {
+        spots.push(knot);
+    }
+    spots.push(end);
+    let mut sampled = Vec::new();
+    for pair in spots.windows(2) {
+        let (a, b) = (pair[0], pair[1]);
+        for step in 0..steps {
+            let u = a + (b - a) * f64::from(step) / f64::from(steps);
+            sampled.push(nurbs_at(degree, knots, points, weights, u));
+        }
+    }
+    sampled.push(nurbs_at(degree, knots, points, weights, end));
+    sampled
+}
+
+fn nurbs_at(degree: u32, knots: &[f64], points: &[Vec3], weights: &[f64], u: f64) -> Vec3 {
+    let last = points.len().saturating_sub(1);
+    if last == 0 {
+        return points[0];
+    }
+    let mut span = degree as usize;
+    while span < last && u >= knots.get(span + 1).copied().unwrap_or(f64::INFINITY) {
+        span += 1;
+    }
+    let weight = |i: usize| weights.get(i).copied().unwrap_or(1.0);
+    let homogeneous = |i: usize| {
+        let w = weight(i);
+        [points[i].x * w, points[i].y * w, points[i].z * w, w]
+    };
+    let first = span.saturating_sub(degree as usize);
+    let mut work: Vec<[f64; 4]> = (first..=span).map(homogeneous).collect();
+    for level in 1..=degree as usize {
+        for j in (level..work.len()).rev() {
+            let i = first + j - level;
+            let low = knots.get(i).copied().unwrap_or(0.0);
+            let high = knots.get(i + degree as usize - level + 1).copied().unwrap_or(0.0);
+            let alpha = if (high - low).abs() > 1e-15 { (u - low) / (high - low) } else { 0.0 };
+            let prev = work[j - 1];
+            let own = work[j];
+            work[j] = std::array::from_fn(|k| prev[k] * (1.0 - alpha) + own[k] * alpha);
+        }
+        work.remove(0);
+    }
+    let [x, y, z, w] = work.last().copied().unwrap_or([0.0; 4]);
+    if w.abs() <= 1e-15 { Vec3::new(x, y, z) } else { Vec3::new(x / w, y / w, z / w) }
+}
 
 use crate::Solid;
 

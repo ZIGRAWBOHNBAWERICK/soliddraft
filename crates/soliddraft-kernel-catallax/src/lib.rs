@@ -2799,6 +2799,13 @@ impl Kernel for CatallaxKernel {
 
     fn create_profile_from_face(&self, tag: &OpTag, body: BodyId, face: FaceId) -> KernelResult<OpResult> {
         self.observe("create_profile_from_face", || {
+            if self.approximate(body)?.is_some() {
+                let topology = self.topology(body)?;
+                let info = topology.face(face).cloned().ok_or(KernelError::UnknownFace { body, face })?;
+                let loops = self.face_loops(body, face)?;
+                let profile = loft::held_face_profile(&info, loops)?;
+                return self.create_body_from_profile(tag, &profile);
+            }
             let native = loft::face_profile(self.solid(body)?.as_ref(), body, face)?;
             let mut state = self.state()?;
             let mut step = json!({"op":"native_profile","native":native});

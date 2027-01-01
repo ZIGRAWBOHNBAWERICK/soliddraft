@@ -431,6 +431,46 @@ fn thicken_and_up_to_next_refusals_name_the_face() {
     assert!(!why.contains("another depth"), "{why}");
 }
 
+/// A flat face of an opened part is a loft section at either end of the profile list, and the
+/// loft joins the part it was built on.
+#[test]
+fn an_opened_flat_face_is_a_loft_section_at_either_end() {
+    let one_section = 3.0 / 3.0 * (16.0 * 6.0 + 8.0 * 4.0 + (16.0 * 6.0_f64 * 8.0 * 4.0).sqrt());
+    for face_first in [true, false] {
+        let mut part = Part::opened("loft face", BLOCK);
+        let face = part.face(Vec3::X);
+        part.ok(
+            "sketch",
+            json!({ "plane": "right", "offset": 13, "shapes": [
+                { "shape": "rectangle", "center": [0, 3], "width": 8, "height": 4 }
+            ] }),
+        );
+        let sketch = part.doc.features.last().unwrap().name.clone();
+        let profiles = if face_first { json!([face, sketch]) } else { json!([sketch, face]) };
+        part.ok("loft", json!({ "profiles": profiles, "shape": "ruled" }));
+        part.is("loft from a face", WHOLE + one_section);
+        assert!(part.doc.kernel().validate(part.body()).unwrap().manifold_solid);
+    }
+}
+
+/// An opened box whose edges are rounded is hollowed by the app's own shell command.
+#[test]
+fn an_opened_rounded_box_is_hollowed_through_the_app_command() {
+    let mut part = Part::opened("rounded hollow", BLOCK);
+    let corner = part.edge(Vec3::new(10.0, 8.0, 3.0));
+    part.ok("fillet", json!({ "edges": [corner], "radius": 2 }));
+    let before = part.volume();
+    let top = part.face(Vec3::Z);
+    part.ok("shell", json!({ "open_faces": [top], "thickness": 1 }));
+    part.tolerant();
+    let after = part.volume();
+    assert!(after < before - 500.0 && after > 0.0, "hollowed {before} to {after}");
+    assert!(part.doc.kernel().validate(part.body()).unwrap().manifold_solid);
+    let reopened = part.reopened();
+    assert!((reopened.volume() - after).abs() < 2e-3, "{} vs {after}", reopened.volume());
+    assert_eq!(reopened.names(), part.names());
+}
+
 /// A step that would leave a wall or a gap with no thickness is refused, with the same words on a
 /// part made here, on one read from either kind of file and on one known within a tolerance. One
 /// that stays a hair clear of it is made.

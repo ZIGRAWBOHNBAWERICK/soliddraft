@@ -899,9 +899,8 @@ fn a_part_is_written_when_its_information_cannot_be() {
     let mut state = AppState::new(Document::new("Part1", kernel()));
     call(&mut state, "new_part", json!({}));
     let shown = call(&mut state, "preview_import", json!({ "path": sheet }));
-    let imported = call(&mut state, "import_step", json!({ "path": sheet, "preview_token": shown["token"] }));
-    let face = format!("{} · {}", imported["features"][0]["name"].as_str().unwrap(), "face 1");
-    let face = state.doc.faces.first().and_then(|f| state.doc.face_label(f.id)).map_or(face, |label| label.text);
+    call(&mut state, "import_step", json!({ "path": sheet, "preview_token": shown["token"] }));
+    let face = state.doc.model().face_label(state.doc.faces[0].id).expect("the face has a name").text;
     call(&mut state, "pmi_add", json!({ "kind": "datum", "faces": [face] }));
     let out = dir.join("out.step");
     let written = call(&mut state, "export_step", json!({ "path": out }));

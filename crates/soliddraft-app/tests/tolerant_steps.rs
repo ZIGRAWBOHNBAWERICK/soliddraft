@@ -435,7 +435,9 @@ fn thicken_and_up_to_next_refusals_name_the_face() {
 /// loft joins the part it was built on.
 #[test]
 fn an_opened_flat_face_is_a_loft_section_at_either_end() {
-    let one_section = 3.0 / 3.0 * (16.0 * 6.0 + 8.0 * 4.0 + (16.0 * 6.0_f64 * 8.0 * 4.0).sqrt());
+    // The rectangles taper linearly over 3 mm: height * (A0 + A1 + sqrt(A0*A1)) is not the
+    // ruled loft's volume; integrating (16 - 8s)(6 - 2s) gives 3 * (96 - 40 + 16/3).
+    let one_section = 3.0 * (16.0 * 6.0 - 40.0 + 16.0 / 3.0);
     for face_first in [true, false] {
         let mut part = Part::opened("loft face", BLOCK);
         let face = part.face(Vec3::X);
@@ -1466,12 +1468,12 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
             .map(String::as_str)
             .unwrap_or_else(|| panic!("{label}: {name}"))
     }
-    for name in ["loft from a face", "wrap", "imprint body", "imprint path"] {
+    for name in ["wrap", "imprint body", "imprint path"] {
         let said = refusal(&refusals, "opened", name);
         assert!(said.contains("known only within a tolerance"), "opened, {name}: wrong cause: {said}");
         assert!(!said.contains("add it before"), "opened, {name}: impossible next step: {said}");
     }
-    for name in ["loft from a face", "wrap", "imprint body", "imprint path"] {
+    for name in ["wrap", "imprint body", "imprint path"] {
         let said = refusal(&refusals, "fitted round", name);
         assert!(said.contains("known only within a tolerance"), "fitted round, {name}: wrong cause: {said}");
     }
@@ -1493,6 +1495,7 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
     // What already worked on an opened part before this job still does.
     for name in [
         "sketch on a face",
+        "loft from a face",
         "extrude boss",
         "extrude cut",
         "extrude up to a face",
@@ -1509,7 +1512,7 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
         assert_eq!(results.get(&("opened", name)), Some(&true), "opened: {name}");
     }
     for label in ["opened", "fitted round"] {
-        for name in ["bend", "twist", "extrude up to next", "thicken", "fill face"] {
+        for name in ["loft from a face", "bend", "twist", "extrude up to next", "thicken", "fill face"] {
             assert_eq!(results.get(&(label, name)), Some(&true), "{label}: {name}");
         }
     }

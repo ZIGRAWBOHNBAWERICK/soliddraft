@@ -68,6 +68,14 @@ class ReleaseSourceTests(unittest.TestCase):
                 with self.assertRaises(subprocess.CalledProcessError):
                     release.check_source("v0.1.0")
                 git("update-ref", "refs/remotes/origin/release/0.1.0", "HEAD")
+                with self.assertRaisesRegex(ValueError, "release notes for users"):
+                    release.check_source("v0.1.0")
+                notes = root / "docs/release-notes/0.1.0.md"
+                notes.parent.mkdir(parents=True)
+                notes.write_text("<!-- to be written -->\n")
+                with self.assertRaisesRegex(ValueError, "release notes for users"):
+                    release.check_source("v0.1.0")
+                notes.write_text("## What you can do now\n")
                 self.assertEqual(release.check_source("v0.1.0"), "release/0.1.0")
                 (root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.1.0"\n# release-only pin\n')
                 git("add", "Cargo.toml")
@@ -111,6 +119,26 @@ class ReleaseHistoryTests(unittest.TestCase):
         self.git("add", ".")
         self.git("commit", "-m", message)
         return self.git("rev-parse", "HEAD")
+
+    def test_user_notes_come_first_and_keep_their_comments_to_themselves(self):
+        written = self.root / "docs/release-notes/0.2.0.md"
+        written.parent.mkdir(parents=True)
+        written.write_text("<!--\nRELEASE DAY: not landed\n-->\n## What you can do now\n\n- Open a file.\n")
+        pulls = self.root / "pulls.json"
+        pulls.write_text("[[]]")
+        with patch.object(release, "ROOT", self.root), \
+                patch.object(release, "source_revisions", return_value=("a", "b")), \
+                patch.object(release, "known_gap_notes", return_value=[]):
+            release.notes(pulls, None, False)
+        notes = (self.root / "dist/release-notes.md").read_text()
+        self.assertNotIn("RELEASE DAY", notes)
+        self.assertLess(notes.index("- Open a file."), notes.index("## Source revisions"))
+
+    def test_slow_changes_are_named_in_plain_words(self):
+        notes = "\n".join(release.known_gap_notes())
+        plain = notes.split("<details>")[0]
+        self.assertIn("Changing a dimension or an extrusion can take more than a second", plain)
+        self.assertNotIn("edit_", plain)
 
     def test_previous_published_version_need_not_be_an_ancestor(self):
         self.git("checkout", "-b", "old-release")

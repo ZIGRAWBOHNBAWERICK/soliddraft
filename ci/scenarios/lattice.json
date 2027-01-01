@@ -230,19 +230,19 @@
             },
             {
               "pointer": "/report/vertices",
-              "equals": 149522
+              "equals": 45374
             },
             {
               "pointer": "/report/triangles",
-              "equals": 299160
+              "equals": 90864
             },
             {
               "pointer": "/bytes",
-              "equals": 14958084
+              "equals": 4543284
             },
             {
               "pointer": "/report/sha256",
-              "equals": "79790ed211669b811cd3b0086f24dab3a333ea779bdecf9000441ca138de3fd0"
+              "equals": "8df5f5b101d2941b7abdad4a3f7ded6adefeb932da27b5b4efabccc621fa5c8d"
             }
           ],
           "oracle": {
@@ -273,7 +273,7 @@
             },
             {
               "pointer": "/report/sha256",
-              "equals": "79790ed211669b811cd3b0086f24dab3a333ea779bdecf9000441ca138de3fd0"
+              "equals": "8df5f5b101d2941b7abdad4a3f7ded6adefeb932da27b5b4efabccc621fa5c8d"
             }
           ]
         },
@@ -459,19 +459,19 @@
             },
             {
               "pointer": "/report/vertices",
-              "equals": 217518
+              "equals": 67506
             },
             {
               "pointer": "/report/triangles",
-              "equals": 435240
+              "equals": 135216
             },
             {
               "pointer": "/bytes",
-              "equals": 21762084
+              "equals": 6760884
             },
             {
               "pointer": "/report/sha256",
-              "equals": "a6cc0e31ed490b193a0cb45ea3e5f6e149003c8ba71fd5e49fdf1d09d742a386"
+              "equals": "a6a3240796ace301d7f0698a77ebc92438af1d47189657ef6c9d8763b7a789fc"
             }
           ],
           "oracle": {
@@ -638,19 +638,19 @@
             },
             {
               "pointer": "/report/vertices",
-              "equals": 263346
+              "equals": 64434
             },
             {
               "pointer": "/report/triangles",
-              "equals": 526896
+              "equals": 129072
             },
             {
               "pointer": "/bytes",
-              "equals": 26344884
+              "equals": 6453684
             },
             {
               "pointer": "/report/sha256",
-              "equals": "dedc73ca8eb8d1288b2658f1406296badbe06d202526b9b61985c968170cfe30"
+              "equals": "1552bf3d74ab0dccdb728da4eeebac29f817adbd515655718de58023645d6da2"
             }
           ],
           "oracle": {
@@ -865,7 +865,7 @@
           "checks": [
             {
               "pointer": "/report/sha256",
-              "equals": "dedc73ca8eb8d1288b2658f1406296badbe06d202526b9b61985c968170cfe30"
+              "equals": "1552bf3d74ab0dccdb728da4eeebac29f817adbd515655718de58023645d6da2"
             }
           ]
         }

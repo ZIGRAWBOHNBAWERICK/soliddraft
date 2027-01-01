@@ -933,7 +933,6 @@ impl CatallaxKernel {
         // builds from one, or as it stands.
         let approximate_of = |body: &BodyId| state.bodies.get(body).and_then(|s| s.approximate.as_ref());
         let approximates = || inputs.iter().chain(context).filter_map(approximate_of);
-        let by_recipe = false;
         // Every body known only within a tolerance goes on through the engine's own
         // construction for these steps, whether opened, fitted or a model body.
         let on_face = step["native"]["op"] == "extrude_on_face";
@@ -973,7 +972,7 @@ impl CatallaxKernel {
             let stored = state.get(*body)?;
             steps.extend(stored.steps.clone());
             let approximate = stored.approximate.is_some();
-            if !(approximate && !by_recipe) {
+            if !approximate {
                 read.extend(stored.steps.clone());
                 continue;
             }
@@ -1004,7 +1003,7 @@ impl CatallaxKernel {
         step["id"] = result.clone().into();
         // What the build does after it has read the bodies.
         let mut last: Vec<Value> = Vec::new();
-        if copies && !by_recipe {
+        if copies {
             let graph: Vec<&str> = step["graph"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
             let own = |step: &Value| step["id"].as_str().is_some_and(|id| graph.contains(&id));
             last.extend(
@@ -1751,7 +1750,16 @@ fn build(
     };
     #[cfg(not(feature = "numerical-stand-in"))]
     let _ = stand_in;
-    Ok((outcome.into(), converted.steps, key, None, continued))
+    let outcome = match outcome {
+        EvaluatedApplicationOutcome::Model(body) => {
+            if let Some(app) = catallax_app::EvaluatedApplicationBody::of(&body) {
+                Outcome::Exact(app.into())
+            } else {
+                Outcome::Model(body)
+            }
+        }
+    };
+    Ok((outcome, converted.steps, key, None, continued))
 }
 
 /// What a Catallax fillet refusal writes before each face of the input body the fillet
@@ -2591,20 +2599,14 @@ impl Kernel for CatallaxKernel {
             let state = self.state()?;
             let origin = match state.within_tolerance(support.body) {
                 Some(approximate) => {
-                    if let Some(origin) =
-                        approximate.recipe_origins.get(&support.face).and_then(|origins| origins.first())
-                    {
-                        origin.clone()
-                    } else {
-                        let key = approximate
-                            .faces
-                            .iter()
-                            .find_map(|(key, id)| (*id == support.face).then_some(key.clone()))
-                            .ok_or(KernelError::UnknownFace { body: support.body, face: support.face })?;
-                        catallax_recipe::Origin {
-                            step: state.step(support.body)?,
-                            role: catallax_recipe::Role::Imported { key },
-                        }
+                    let key = approximate
+                        .faces
+                        .iter()
+                        .find_map(|(key, id)| (*id == support.face).then_some(key.clone()))
+                        .ok_or(KernelError::UnknownFace { body: support.body, face: support.face })?;
+                    catallax_recipe::Origin {
+                        step: state.step(support.body)?,
+                        role: catallax_recipe::Role::Imported { key },
                     }
                 }
                 None => {

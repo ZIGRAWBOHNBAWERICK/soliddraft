@@ -605,11 +605,20 @@ impl Approximate {
             face_roles,
         };
         let tolerance = body.tolerance_mm();
-        let stated = if step.before.iter().any(|before| matches!(before.accuracy, BodyAccuracy::Tolerant)) {
+        let mut stated = if step.before.iter().any(|before| matches!(before.accuracy, BodyAccuracy::Tolerant)) {
             BodyAccuracy::Tolerant
         } else {
             BodyAccuracy::Approximate { tolerance_mm: super::decimal(tolerance) }
         };
+        let stated_number = |stated: &BodyAccuracy| match stated {
+            BodyAccuracy::Approximate { tolerance_mm } => tolerance_mm.parse::<f64>().unwrap_or(0.0),
+            _ => f64::INFINITY,
+        };
+        for before in step.before {
+            if stated_number(&before.accuracy) >= stated_number(&stated) {
+                stated = before.accuracy.clone();
+            }
+        }
         let recipe_built = matches!(stated, BodyAccuracy::Approximate { .. });
         // What is left of a file's faces is as far off as the file let it be.
         let file_mm = step.before.iter().filter_map(|before| before.file_mm).max_by(f64::total_cmp);
@@ -620,8 +629,6 @@ impl Approximate {
         };
         let touches =
             if let Some(published) = &published { published.touches.clone() } else { body.touches().to_vec() };
-        let recipe_origins: BTreeMap<FaceId, Vec<catallax_recipe::Origin>> =
-            faces.iter().filter_map(|(key, face)| Some((*face, origins.get(key)?.clone()))).collect();
         let made = Approximate {
             geometry: Geometry::Opened(Opened {
                 file,
@@ -634,7 +641,7 @@ impl Approximate {
             }),
             recipe_built,
             rounding_mm: None,
-            recipe_origins,
+            recipe_origins: BTreeMap::new(),
             faces,
             edges,
             vertices,

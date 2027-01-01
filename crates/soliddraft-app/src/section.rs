@@ -585,7 +585,7 @@ mod tests {
     }
 
     #[test]
-    fn a_body_built_within_a_tolerance_is_cut_on_its_mesh_and_capped() {
+    fn a_body_built_within_a_tolerance_is_cut_and_capped() {
         let kernel = soliddraft_kernel_catallax::CatallaxKernel::with_numerical_stand_in(&[
             soliddraft_kernel_api::OpKind::Extrude,
         ]);

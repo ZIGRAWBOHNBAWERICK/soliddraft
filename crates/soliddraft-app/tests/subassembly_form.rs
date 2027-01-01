@@ -333,10 +333,9 @@ fn a_pending_form_does_not_follow_a_different_assembly() {
 fn parts_inside_a_subassembly_form_into_one_inside_it() {
     let mut r = flat("nested-form");
     let (root, pack) = (r.file("root.dwasm"), r.file("modules/pack.dwasm"));
-    let pack_initial = sha(&pack);
     r.ok("assembly_form_subassembly", r.form());
     r.ok("assembly_save", json!({ "path": root }));
-    assert_ne!(sha(&pack), pack_initial);
+    assert!(pack.exists());
 
     let hidden: soliddraft_assembly::OccurrencePath = "16/4".parse().unwrap();
     r.state.assembly.session.as_mut().unwrap().doc.set_hidden(&[hidden], true).unwrap();

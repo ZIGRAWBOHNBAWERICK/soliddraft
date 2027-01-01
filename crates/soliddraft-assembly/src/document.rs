@@ -3034,18 +3034,6 @@ impl AssemblyDocument {
             .with_open(self.options.open.iter().cloned())
     }
 
-    /// What a reference held by the file at `referencing` finds now, and its path if it
-    /// was found.
-    pub(crate) fn resolved_at(&self, referencing: Option<&Path>, r: &DocRef) -> (Option<ContentHash>, Option<PathBuf>) {
-        match self.resolver_at(referencing).resolve(r) {
-            Resolution::Found(t) => {
-                let file = t.path().map(PathBuf::from);
-                (t.revision().cloned(), file)
-            }
-            Resolution::Missing(_) => (None, None),
-        }
-    }
-
     /// The sub-assembly files a root path passes through, each of them on disk at the
     /// revision its parent pins. The path's last step is included.
     pub(crate) fn subassembly_chain(

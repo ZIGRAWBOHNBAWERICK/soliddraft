@@ -983,6 +983,7 @@ impl CatallaxKernel {
         let mut history = BTreeMap::new();
         let mut parents = Vec::new();
         let mut file_fallbacks: Vec<(String, Option<Arc<Solid>>)> = Vec::new();
+        let mut iges_steps: Vec<(u64, String)> = Vec::new();
         for body in context.iter().chain(inputs) {
             let stored = state.get(*body)?;
             steps.extend(stored.steps.clone());
@@ -1060,7 +1061,7 @@ impl CatallaxKernel {
         for body in inputs.iter().chain(context) {
             let stored = state.get(*body)?;
             let Some(solid) = &stored.solid else { continue };
-            for source in stored.steps.values() {
+            for (seq, source) in &stored.steps {
                 let Some(sha) = source["file"]["sha256"].as_str() else { continue };
                 if source["op"] == "import_step" {
                     file_fallbacks.push((sha.to_owned(), None));
@@ -1069,6 +1070,7 @@ impl CatallaxKernel {
                     && stored.directly_from_file()
                 {
                     file_fallbacks.push((sha.to_owned(), Some(solid.clone())));
+                    iges_steps.push((*seq, sha.to_owned()));
                 }
             }
         }
@@ -1101,7 +1103,7 @@ impl CatallaxKernel {
             sources.insert(sha, bytes.into());
             before.push(body);
         }
-        let reads = read.values().cloned().chain(before.iter().map(standing_step)).chain(last);
+        let reads = read.values().cloned().chain(before.iter().map(standing_step)).chain(last.iter().cloned());
         input["steps"] = reads.collect();
         let mut questions = Vec::new();
         let files = sources.iter().map(|(sha, bytes)| (sha.clone(), &bytes[..])).collect();
@@ -1120,36 +1122,54 @@ impl CatallaxKernel {
         )
         .map_err(|error| tolerance_refusal(op, approximate_parent.as_deref(), approximate_from_file, error));
         let mut exact_file_fallback = false;
-        eprintln!(
-            "DBG fallback err={:?} no_construction={} file_opened={} op={op:?}",
-            built.as_ref().err().map(ToString::to_string),
-            NO_CONSTRUCTION.get(),
-            file_opened.len()
-        );
         if built.is_err()
             && NO_CONSTRUCTION.get()
             && !file_opened.is_empty()
             && !matches!(op, OpKind::Bend | OpKind::Twist)
         {
-            eprintln!("DBG retrying with {} opened", file_opened.len());
-            opened.extend(file_opened);
+            let mut retry_input = input.clone();
+            let mut retry_sources = sources.clone();
+            let mut retry_opened = opened.clone();
+            for (sha, file) in &file_opened {
+                retry_opened.insert(sha.clone(), file.clone());
+            }
+            if !iges_steps.is_empty() {
+                let mut retry_read = read.clone();
+                for (seq, original) in &iges_steps {
+                    let id = retry_read[seq]["id"].clone();
+                    let bytes = format!("The body of {}", id.as_str().unwrap_or_default()).into_bytes();
+                    let sha = catallax_import::sha256_hex(&bytes);
+                    retry_sources.insert(sha.clone(), bytes.into());
+                    if let Some(file) = file_opened.get(original) {
+                        retry_opened.insert(sha.clone(), file.clone());
+                    }
+                    retry_read.insert(
+                        *seq,
+                        json!({"id": id, "op": "import_step", "file": {"name": "body.step", "sha256": sha},
+                            "pose": {"rotation": ["1", "0", "0", "0"], "translation": ["0", "0", "0"]}}),
+                    );
+                }
+                let reads =
+                    retry_read.values().cloned().chain(before.iter().map(standing_step)).chain(last.iter().cloned());
+                retry_input["steps"] = reads.collect();
+            }
+            let retry_files = retry_sources.iter().map(|(sha, bytes)| (sha.clone(), &bytes[..])).collect();
             NO_CONSTRUCTION.set(false);
             exact_file_fallback = true;
             built = build(
-                &input,
+                &retry_input,
                 op,
                 &parents,
                 prefix.as_ref().map(|solid| &solid.app),
                 retained.as_ref().map(|solid| &solid.app),
-                &files,
-                &opened,
+                &retry_files,
+                &retry_opened,
                 capture.then_some(&mut questions),
                 &offered,
                 &stand_in,
             )
             .map_err(|error| tolerance_refusal(op, approximate_parent.as_deref(), approximate_from_file, error));
         }
-        eprintln!("DBG after retry={:?}", built.as_ref().map(|_| "ok").map_err(ToString::to_string));
         // A build made here is kept for hand-over outside the lock; an offered one is not.
         let kept = match &built {
             Ok((Outcome::Exact(app), _, key, _, _)) if keeping && matches!(app.checkpoint, Exact::Checkpoint(_)) => {

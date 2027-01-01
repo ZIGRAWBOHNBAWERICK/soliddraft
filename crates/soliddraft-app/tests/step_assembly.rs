@@ -904,7 +904,7 @@ fn a_part_is_written_when_its_information_cannot_be() {
     call(&mut state, "pmi_add", json!({ "kind": "datum", "faces": [face] }));
     let out = dir.join("out.step");
     let written = call(&mut state, "export_step", json!({ "path": out }));
-    assert_eq!(written["pmi"]["left_out"][0][0], "Datum A", "{written}");
+    assert_eq!(written["manufacturing_information"]["left_out"][0][0], "Datum A", "{written}");
     assert!(std::fs::read_to_string(&out).unwrap().contains("OPEN_SHELL"));
     let _ = std::fs::remove_dir_all(dir);
 }
@@ -938,7 +938,8 @@ fn an_assembly_dimension_with_no_value_is_named_and_the_file_written() {
     };
     let notes = PartNotes { material: Some("Steel".into()), ..Default::default() };
     let pmi = Pmi { items: vec![size("Bore"), size("Other")], part: notes };
-    structure.notes.insert(1, StepProductNotes { pmi, holes: Default::default(), stated: Default::default() });
+    let stated = ["Bore", "Other"].map(|id| (id.to_owned(), vec![6.0])).into();
+    structure.notes.insert(1, StepProductNotes { pmi, holes: Default::default(), stated });
     let text = String::from_utf8(kernel().write_step_structure(&structure).unwrap()).unwrap();
     // The first dimension loses its value.
     let first = text.lines().position(|line| line.contains("=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(")).unwrap();

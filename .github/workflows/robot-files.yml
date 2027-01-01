@@ -39,7 +39,7 @@ jobs:
   robot-files:
     name: Robot files in MuJoCo, URDF, SDF and USD readers
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:

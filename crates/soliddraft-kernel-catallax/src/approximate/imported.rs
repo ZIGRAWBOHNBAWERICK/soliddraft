@@ -272,7 +272,7 @@ pub(super) fn topology(this: &Approximate, opened: &Opened) -> KernelResult<Topo
     let options = catallax_mesh::MeshOptions::default();
     let chord = options.chord_tolerance.to_f64_nearest();
     let sample = this.sample(&options)?;
-    if sample.triangles.is_empty() {
+    if sample.triangles.is_empty() && sample.edges.is_empty() {
         return Err(KernelError::InvalidInput(
             "None of the imported faces could be displayed. The file was not imported.".into(),
         ));

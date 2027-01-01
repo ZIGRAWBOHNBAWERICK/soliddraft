@@ -507,7 +507,7 @@ fn smooth_rounds_variable_rounds_wrap_and_imprint_build_on_held_parts() {
     use soliddraft_kernel_api::{FilletStyle, SetbackFit};
     for opened in [true, false] {
         let label = if opened { "opened" } else { "fitted round" };
-        let mut make = || if opened { Part::opened("held", BLOCK) } else { Part::fitted() };
+        let make = || if opened { Part::opened("held", BLOCK) } else { Part::fitted() };
 
         let mut part = make();
         let top = part.face(Vec3::Z);
@@ -1183,8 +1183,8 @@ fn second_body(part: &mut Part) {
     part.ok(
         "sketch",
         json!({ "plane": "top", "offset": 3, "shapes": [
-            { "shape": "rectangle", "center": [0, 0, 3], "width": 4, "height": 4 }
-        ] }),
+                { "shape": "rectangle", "center": [6, 0, 3], "width": 4, "height": 4 }
+            ] }),
     );
     let sketch = last_sketch(part);
     part.ok("extrude", json!({ "sketch": sketch, "depth": 4, "flip": false }));

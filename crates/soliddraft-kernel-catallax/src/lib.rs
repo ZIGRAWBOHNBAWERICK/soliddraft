@@ -1122,6 +1122,16 @@ impl CatallaxKernel {
         )
         .map_err(|error| tolerance_refusal(op, approximate_parent.as_deref(), approximate_from_file, error));
         let mut exact_file_fallback = false;
+        if built.is_err() {
+            eprintln!(
+                "DBG err={:?} no_con={()} files={} iges={} first_opened={:?}",
+                built.as_ref().err().map(ToString::to_string),
+                NO_CONSTRUCTION.get(),
+                file_opened.len(),
+                iges_steps.len(),
+                opened.keys().collect::<Vec<_>>()
+            );
+        }
         if built.is_err()
             && NO_CONSTRUCTION.get()
             && !file_opened.is_empty()
@@ -1153,7 +1163,13 @@ impl CatallaxKernel {
                     retry_read.values().cloned().chain(before.iter().map(standing_step)).chain(last.iter().cloned());
                 retry_input["steps"] = reads.collect();
             }
-            let retry_files = retry_sources.iter().map(|(sha, bytes)| (sha.clone(), &bytes[..])).collect();
+            let retry_files: catallax_features::ImportFiles<'_> =
+                retry_sources.iter().map(|(sha, bytes)| (sha.clone(), &bytes[..])).collect();
+            eprintln!(
+                "DBG retry opened={:?} files={:?}",
+                retry_opened.keys().collect::<Vec<_>>(),
+                retry_sources.keys().collect::<Vec<_>>()
+            );
             NO_CONSTRUCTION.set(false);
             exact_file_fallback = true;
             built = build(
@@ -1169,6 +1185,9 @@ impl CatallaxKernel {
                 &stand_in,
             )
             .map_err(|error| tolerance_refusal(op, approximate_parent.as_deref(), approximate_from_file, error));
+        }
+        if exact_file_fallback {
+            eprintln!("DBG retried={:?}", built.as_ref().map(|_| "ok").map_err(ToString::to_string));
         }
         // A build made here is kept for hand-over outside the lock; an offered one is not.
         let kept = match &built {

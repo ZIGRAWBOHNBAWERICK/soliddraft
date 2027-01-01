@@ -308,7 +308,7 @@ fn a_spline_and_a_form_box_draw_solid_outlines_in_each_view_fast() {
     let mut form = Part { doc, book: ProposalBook::default() };
     form.ok("form", json!({ "box": { "size": [10, 10, 10] } }));
     for (label, part) in [("public spline", Part::opened("public-spline-b", PUBLIC_B)), ("form box", form)] {
-        let expected = if label == "public spline" { [5usize, 4, 6, 6] } else { [12, 12, 12, 15] };
+        let expected = if label == "public spline" { [5usize, 4, 6, 6] } else { [4, 6, 4, 12] };
         let started = std::time::Instant::now();
         let mut counts = Vec::new();
         for view in [

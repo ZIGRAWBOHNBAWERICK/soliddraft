@@ -418,6 +418,8 @@ pub(crate) struct Step<'a> {
     pub selected: &'a [EdgeId],
     /// A step that had to go on from an exact file body as an opened body.
     pub exact_file_tolerant: bool,
+    /// Written STEP face keys mapped back to the exact file's face keys.
+    pub renamed_origins: &'a BTreeMap<String, String>,
 }
 
 impl Step<'_> {
@@ -457,7 +459,19 @@ impl Approximate {
             return Err(KernelError::Unsupported(NOTHING_LEFT.into()));
         }
         let names = step.names();
-        let origins = if let Some(published) = &published { published.origins.clone() } else { body.face_origins() };
+        let mut origins =
+            if let Some(published) = &published { published.origins.clone() } else { body.face_origins() };
+        if !step.renamed_origins.is_empty() {
+            for values in origins.values_mut() {
+                for origin in values {
+                    if let catallax_recipe::Role::Imported { key } = &mut origin.role
+                        && let Some(old) = step.renamed_origins.get(key)
+                    {
+                        *key = old.clone();
+                    }
+                }
+            }
+        }
         let mut id = || {
             *next += 1;
             *next

@@ -756,6 +756,7 @@ impl CatallaxKernel {
             parents,
             before,
             exact_file_tolerant,
+            renamed_origins,
             area_prefix,
             seq,
             result,
@@ -799,6 +800,7 @@ impl CatallaxKernel {
                         tags: &tags,
                         selected: selected_edges,
                         exact_file_tolerant,
+                        renamed_origins: &renamed_origins,
                     };
                     let (approximate, record) = approximate::Approximate::made(&model, &step, &mut state.next)?;
                     let bored = |at: usize| {
@@ -1130,6 +1132,7 @@ impl CatallaxKernel {
         )
         .map_err(|error| tolerance_refusal(op, approximate_parent.as_deref(), approximate_from_file, error));
         let mut exact_file_fallback = false;
+        let mut renamed_origins: BTreeMap<String, String> = BTreeMap::new();
         if built.is_err()
             && NO_CONSTRUCTION.get()
             && !file_opened.is_empty()
@@ -1180,6 +1183,7 @@ impl CatallaxKernel {
                 &stand_in,
             )
             .map_err(|error| tolerance_refusal(op, approximate_parent.as_deref(), approximate_from_file, error));
+            renamed_origins = iges_renames.iter().map(|(old, new)| (new.clone(), old.clone())).collect();
         }
         // A build made here is kept for hand-over outside the lock; an offered one is not.
         let kept = match &built {
@@ -1216,6 +1220,7 @@ impl CatallaxKernel {
                 parents,
                 before,
                 exact_file_tolerant: exact_file_fallback,
+                renamed_origins,
                 area_prefix,
                 seq,
                 result,
@@ -1439,6 +1444,7 @@ struct Evaluated {
     /// The bodies the step went on from as they stood.
     before: Vec<approximate::Before>,
     exact_file_tolerant: bool,
+    renamed_origins: BTreeMap<String, String>,
     area_prefix: Weak<Solid>,
     seq: u64,
     result: String,

@@ -477,6 +477,23 @@ fn an_opened_rounded_box_is_hollowed_through_the_app_command() {
     assert_eq!(reopened.names(), part.names());
 }
 
+fn apply_styled(
+    part: &mut Part,
+    ids: &[soliddraft_kernel_api::EdgeId],
+    radius: f64,
+    style: soliddraft_kernel_api::FilletStyle,
+) {
+    let edges = ids.iter().map(|&id| part.doc.edge_ref(id).expect("an edge ref on a held part")).collect();
+    let command = Command::AddFillet { params: soliddraft_app::document::FilletParams { edges, radius, style } };
+    let id = part
+        .doc
+        .apply_form(command)
+        .unwrap_or_else(|error| panic!("styled fillet: {}", soliddraft_app::geometry_message::for_user(&error)))
+        .expect("the fillet adds a feature");
+    assert_eq!(part.doc.feature(id).unwrap().status, FeatureStatus::Ok);
+    part.sound("styled fillet");
+}
+
 fn styled_fillet(part: &mut Part, middles: &[Vec3], radius: f64, style: soliddraft_kernel_api::FilletStyle) {
     let topology = part.doc.kernel().topology(part.body()).unwrap();
     let ids: Vec<_> = middles
@@ -488,15 +505,18 @@ fn styled_fillet(part: &mut Part, middles: &[Vec3], radius: f64, style: soliddra
             edge.id
         })
         .collect();
-    let edges = ids.iter().map(|&id| part.doc.edge_ref(id).expect("an edge ref on a held part")).collect();
-    let command = Command::AddFillet { params: soliddraft_app::document::FilletParams { edges, radius, style } };
-    let id = part
-        .doc
-        .apply_form(command)
-        .unwrap_or_else(|error| panic!("styled fillet: {}", soliddraft_app::geometry_message::for_user(&error)))
-        .expect("the fillet adds a feature");
-    assert_eq!(part.doc.feature(id).unwrap().status, FeatureStatus::Ok);
-    part.sound("styled fillet");
+    apply_styled(part, &ids, radius, style);
+}
+
+fn styled_corner(part: &mut Part, corner: Vec3, radius: f64, style: soliddraft_kernel_api::FilletStyle) {
+    let topology = part.doc.kernel().topology(part.body()).unwrap();
+    let away = |at: Vec3| at.distance(corner);
+    let vertex = topology.vertices.iter().min_by(|a, b| away(a.position).total_cmp(&away(b.position))).unwrap();
+    assert!(away(vertex.position) < 0.01, "no corner at {corner:?}");
+    let ids: Vec<_> =
+        topology.edges.iter().filter(|edge| edge.vertices.contains(&vertex.id)).map(|edge| edge.id).collect();
+    assert_eq!(ids.len(), 3, "corner at {corner:?} has {} edges", ids.len());
+    apply_styled(part, &ids, radius, style);
 }
 
 fn held(part: &Part, step: &str) {
@@ -545,13 +565,17 @@ fn smooth_rounds_variable_rounds_wrap_and_imprint_build_on_held_parts() {
         held(&part, &format!("{label} variable round"));
 
         let mut part = make();
-        styled_fillet(
+        styled_corner(
             &mut part,
-            &[Vec3::new(0.0, 8.0, 6.0), Vec3::new(-10.0, 0.0, 6.0), Vec3::new(-10.0, 8.0, 3.0)],
+            Vec3::new(-10.0, 8.0, 6.0),
             1.0,
             FilletStyle::CurvatureContinuousSetback { setback: 1.5, fit: SetbackFit::Keep },
         );
         held(&part, &format!("{label} smooth corner"));
+
+        let mut part = make();
+        styled_corner(&mut part, Vec3::new(-10.0, 8.0, 6.0), 1.0, FilletStyle::CurvatureContinuousCorner);
+        held(&part, &format!("{label} smooth corner patch"));
     }
 }
 

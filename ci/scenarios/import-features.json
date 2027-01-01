@@ -87,7 +87,7 @@
       "tool": "chamfer",
       "arguments": {
         "edges": [
-          "Import1 \u00b7 Edge 11"
+          "Import1 \u00b7 Edge 6"
         ],
         "distance": 1.5
       },

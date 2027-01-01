@@ -85,7 +85,7 @@
           "equals": "catallax-import-repair/2"
         },
         {
-          "pointer": "/summary/features/0/record/changes",
+          "pointer": "/summary/features/0/record/face_tolerances",
           "equals": []
         },
         {

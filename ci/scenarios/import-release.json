@@ -85,7 +85,13 @@
       "arguments": {
         "path": "ci/fixtures/import/block-seam-20um.step",
         "feature": "Import1"
-      }
+      },
+      "checks": [
+        {
+          "pointer": "/result/needs_repair/0/owner",
+          "equals": "Fillet1"
+        }
+      ]
     },
     {
       "tool": "replace_import",
@@ -109,7 +115,7 @@
           "pointer": "/result/token"
         }
       },
-      "repair": [
+      "failed": [
         "Fillet1"
       ]
     },

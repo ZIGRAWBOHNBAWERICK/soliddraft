@@ -731,7 +731,6 @@ impl CatallaxKernel {
                     topology: OnceLock::new(),
                     measured: OnceLock::new(),
                     mass: OnceLock::new(),
-                    standing: OnceLock::new(),
                 }))),
                 approximate: None,
             },

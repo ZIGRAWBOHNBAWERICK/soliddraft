@@ -238,6 +238,7 @@ impl Assembly {
             collision: &self.collision,
             cuts: &self.cuts,
             simulation: &self.simulation,
+            pmi: &self.pmi,
             next_id: self.next_id,
             next_configured_id: self.next_configured_id,
         };
@@ -538,6 +539,8 @@ struct TruthOut<'a> {
     cuts: &'a [crate::cuts::AssemblyCut],
     #[serde(skip_serializing_if = "crate::simulation::Simulation::is_empty")]
     simulation: &'a crate::simulation::Simulation,
+    #[serde(skip_serializing_if = "crate::schema::AssemblyPmi::is_empty")]
+    pmi: &'a crate::schema::AssemblyPmi,
     next_id: u32,
     #[serde(skip_serializing_if = "is_first_id")]
     next_configured_id: u32,

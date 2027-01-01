@@ -305,7 +305,7 @@ fn a_hole_series_writes_into_parts_inside_a_subassembly() {
 fn a_hole_series_two_subassemblies_deep_asks_only_about_other_assemblies() {
     let dir: PathBuf = std::env::temp_dir().join(format!("soliddraft-app-deep-cuts-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("other")).unwrap();
+    std::fs::create_dir_all(&dir).unwrap();
     let mut state = AppState::new(soliddraft_app::startup::new_document());
     let [one, two, three] = ["p1", "p2", "p3"].map(|name| dir.join(format!("{name}.dwprt")));
     let square = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 40, "height": 40 });
@@ -356,17 +356,13 @@ fn a_hole_series_two_subassemblies_deep_asks_only_about_other_assemblies() {
     assert!((volume(&mut state) - holed).abs() < 0.5, "{}", volume(&mut state));
     tool(&mut state, "undo", json!({}));
 
-    let other = dir.join("other").join("other.dwasm");
     tool(&mut state, "open", json!({ "path": two }));
     tool(&mut state, "make_assembly", json!({}));
-    tool(&mut state, "assembly_save", json!({ "path": other }));
-    // Beside the other files, where an assembly that uses the part is looked for.
-    let beside = dir.join("other.dwasm");
-    std::fs::rename(&other, &beside).unwrap();
+    tool(&mut state, "assembly_save", json!({ "path": dir.join("other.dwasm") }));
     tool(&mut state, "open", json!({ "path": root }));
     let before = [&two, &inner, &mid].map(|file| std::fs::read(file).unwrap());
-    tool(&mut state, "assembly_hole_series", series);
-    assert!(copy.exists());
+    let made = tool(&mut state, "assembly_hole_series", series);
+    assert!(copy.exists(), "{made}");
     assert_eq!(std::fs::read(&two).unwrap(), before[0], "the other assembly's plate is as it was");
     assert_ne!(std::fs::read(&inner).unwrap(), before[1], "the sub-assembly places the copy");
     assert_ne!(std::fs::read(&mid).unwrap(), before[2], "and the one above follows");

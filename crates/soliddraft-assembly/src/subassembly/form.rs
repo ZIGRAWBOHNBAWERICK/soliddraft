@@ -8,7 +8,7 @@ use soliddraft_document::resolve::{Location, Resolution};
 use soliddraft_document::{ContentHash, DocKind, DocRef, DocumentId};
 
 use crate::cuts::files::{FileChange, save_all, take_back};
-use crate::document::{AssemblyDocument, ChainError, ChainLink, Edited};
+use crate::document::{AssemblyDocument, ChainError, Edited};
 use crate::file::AssemblyPackage;
 use crate::load::LoadError;
 use crate::mates::bodies::{Scope, locals};
@@ -354,9 +354,6 @@ impl AssemblyDocument {
                     local_remaps = remaps;
                     parent
                 };
-                if !truth_i.mates.is_empty() && i != links.len() - 1 {
-                    truth_i.normalize();
-                }
                 truth_i.normalize();
                 truth_i.validate().map_err(|e| unsupported(format!("{}: {}", link.file.display(), e.0)))?;
                 let (bytes, revision, package) = self

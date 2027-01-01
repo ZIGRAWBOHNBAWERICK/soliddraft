@@ -3083,7 +3083,7 @@ impl AssemblyDocument {
             {
                 return Err(ChainError::Stale(file));
             }
-            let truth = (*package.assembly()).clone();
+            let truth = (**package.assembly()).clone();
             let called = soliddraft_document::stated_name(std::io::Cursor::new(&bytes));
             links.push(ChainLink {
                 id: document.id.unwrap_or_else(|| package.id()),

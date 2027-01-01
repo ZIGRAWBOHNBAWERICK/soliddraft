@@ -49,11 +49,18 @@ impl Approximate {
         let left_out = left_out.flatten().map(|face| (FaceId::from_raw(id()), format!("{}: {}", face.face, face.why)));
         let left_out = left_out.collect();
         Ok(Self {
-            geometry: Geometry::Opened(Opened { file: opened, bodies: vec![index], written: None, left_out, sheet }),
+            geometry: Geometry::Opened(Opened {
+                file: opened,
+                bodies: vec![index],
+                written: None,
+                left_out,
+                sheet,
+                accuracy: BodyAccuracy::Tolerant,
+                touches: Vec::new(),
+            }),
             recipe_built: false,
             rounding_mm: None,
             recipe_origins: BTreeMap::new(),
-            stated: Some(BodyAccuracy::Tolerant),
             faces,
             edges,
             vertices,
@@ -64,101 +71,6 @@ impl Approximate {
             mass: OnceLock::new(),
             input: OnceLock::new(),
             file_mm,
-            readings: OnceLock::new(),
-            fit: OnceLock::new(),
-        })
-    }
-}
-
-impl Approximate {
-    /// A fitted body held as one body of the model, kept as the file every solid
-    /// built within a tolerance is written to.
-    pub(crate) fn fitted_model(
-        body: &catallax_features::model_body::ModelBody,
-        parents: &[&crate::convert::Ids],
-        before: Option<&Self>,
-        tags: &BTreeMap<String, OpTag>,
-        selected_edges: &[EdgeId],
-        next: &mut u64,
-    ) -> KernelResult<Self> {
-        let mut dec = Decider::default();
-        let (published, _) = crate::RequestPolicy::Edit.run(|| body.publish(&mut dec));
-        let published = published.map_err(|refusal| crate::query_error("model_body", refusal))?;
-        let file = Arc::clone(&published.opened);
-        let bodies: Vec<usize> = (0..file.bodies().len()).collect();
-        let sheet = bodies.iter().all(|&index| {
-            file.bodies()
-                .get(index)
-                .is_some_and(|body| body.tier() == catallax_import::tolerant::opened::Tier::SurfaceBody)
-                && file
-                    .solid(index, &mut dec)
-                    .is_ok_and(|filled| filled.model.body(filled.body).kind == catallax_topology::BodyKind::Surface)
-        });
-        let outline = steps::Outline::of(&file, &bodies, &mut dec)?;
-        if outline.faces.is_empty() {
-            return Err(KernelError::Unsupported(NOTHING_LEFT.into()));
-        }
-        let mut id = || {
-            *next += 1;
-            *next
-        };
-        let faces =
-            entity_ids(outline.faces.iter().map(|face| &face.key), before.map(|b| &b.faces), || FaceId::from_raw(id()));
-        let edges =
-            entity_ids(outline.edges.iter().map(|edge| &edge.key), before.map(|b| &b.edges), || EdgeId::from_raw(id()));
-        let vertices = entity_ids(outline.vertices.iter().map(|vertex| &vertex.0), before.map(|b| &b.vertices), || {
-            VertexId::from_raw(id())
-        });
-        let recipe_origins: BTreeMap<FaceId, Vec<catallax_recipe::Origin>> =
-            faces.iter().filter_map(|(key, face)| Some((*face, published.origins.get(key)?.clone()))).collect();
-        let before_origins: BTreeMap<catallax_recipe::Origin, Vec<Origin>> = before
-            .into_iter()
-            .flat_map(|before| {
-                before.recipe_origins.iter().flat_map(|(face, origins)| {
-                    let named = before.face_origins.get(face).cloned().unwrap_or_default();
-                    origins.iter().map(move |origin| (origin.clone(), named.clone()))
-                })
-            })
-            .collect();
-        let face_origins = faces
-            .iter()
-            .map(|(key, face)| {
-                let mut named = Vec::new();
-                for origin in published.origins.get(key).into_iter().flatten() {
-                    if let Some(origin) = convert::named_origin_for_edges(origin, parents, tags, selected_edges) {
-                        named.push(origin);
-                    } else if let Some(carried) = before_origins.get(origin) {
-                        named.extend(carried.iter().cloned());
-                    }
-                }
-                named.extend(before.and_then(|b| b.face_origins.get(face)).into_iter().flatten().cloned());
-                named.sort();
-                named.dedup();
-                (*face, named)
-            })
-            .collect();
-        Ok(Self {
-            geometry: Geometry::Opened(Opened {
-                file,
-                bodies,
-                written: Some(Arc::new(published.bytes)),
-                left_out: Vec::new(),
-                sheet,
-            }),
-            recipe_built: true,
-            rounding_mm: Some(published.rounding_mm),
-            recipe_origins,
-            stated: Some(BodyAccuracy::Approximate { tolerance_mm: super::decimal(body.tolerance_mm()) }),
-            faces,
-            edges,
-            vertices,
-            face_origins,
-            samples: crate::MeshCache::new(),
-            topology: OnceLock::new(),
-            reading: OnceLock::new(),
-            mass: OnceLock::new(),
-            input: OnceLock::new(),
-            file_mm: Some(published.tolerance_mm.to_f64_nearest()),
             readings: OnceLock::new(),
             fit: OnceLock::new(),
         })

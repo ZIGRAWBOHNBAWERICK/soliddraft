@@ -121,9 +121,6 @@ pub(crate) struct Approximate {
     rounding_mm: Option<Rational>,
     /// The engine origins of each face, for naming an edge in a replayed recipe.
     recipe_origins: BTreeMap<FaceId, Vec<catallax_recipe::Origin>>,
-    /// What a body held as an opened file states of its accuracy. Steps go on from the body
-    /// as it stands, not from its recipe.
-    stated: Option<BodyAccuracy>,
     pub faces: BTreeMap<String, FaceId>,
     pub edges: BTreeMap<String, EdgeId>,
     pub vertices: BTreeMap<String, VertexId>,
@@ -197,7 +194,7 @@ impl Approximate {
     /// What a command that reads an exact body says of this one. The body knows whether a
     /// file or an earlier feature made it approximate, and the caller does not.
     pub(crate) fn needs_exact(&self) -> KernelError {
-        if self.stated == Some(BodyAccuracy::Tolerant) {
+        if matches!(self.accuracy(), BodyAccuracy::Tolerant) {
             KernelError::cannot(
                 "This operation needs a shape known exactly, and this one is known only within a tolerance",
                 "use another shape",
@@ -224,7 +221,6 @@ impl Approximate {
             recipe_built: false,
             rounding_mm: None,
             recipe_origins: BTreeMap::new(),
-            stated: None,
             face_origins: BTreeMap::new(),
             samples: crate::MeshCache::new(),
             topology: OnceLock::new(),
@@ -318,12 +314,18 @@ impl Approximate {
     }
 
     pub(crate) fn accuracy(&self) -> BodyAccuracy {
-        if let Some(stated) = &self.stated {
-            return stated.clone();
-        }
         match &self.geometry {
             Geometry::Sheet(sheet) => within(sheet.body()),
-            Geometry::Opened(_) | Geometry::Direct(_) => unreachable!("an opened body states its accuracy"),
+            Geometry::Opened(opened) => opened.accuracy.clone(),
+            Geometry::Direct(solid) => {
+                if solid.stated().is_some() {
+                    BodyAccuracy::Tolerant
+                } else if let Some(sewn) = solid.admission() {
+                    within(sewn.body())
+                } else {
+                    BodyAccuracy::Tolerant
+                }
+            }
         }
     }
 
@@ -411,7 +413,6 @@ impl Approximate {
             recipe_built: false,
             rounding_mm: None,
             recipe_origins: BTreeMap::new(),
-            stated,
             faces,
             edges,
             vertices,
@@ -448,7 +449,7 @@ impl Approximate {
     /// Whether the body is held as an opened file: an import, or what a step made on a body
     /// known only within a tolerance.
     pub(crate) fn opened_solid(&self) -> bool {
-        self.stated.is_some()
+        !matches!(self.geometry, Geometry::Sheet(_))
     }
 
     /// The support plane of a planar face, in exact numbers: its
@@ -694,7 +695,7 @@ impl Approximate {
         }
         let mut computed = self.compute_topology()?;
         if self.recipe_built
-            && let Some(BodyAccuracy::Approximate { tolerance_mm }) = &self.stated
+            && let BodyAccuracy::Approximate { tolerance_mm } = self.accuracy()
             && let Ok(tolerance) = tolerance_mm.parse::<f64>()
         {
             for face in &mut computed.faces {
@@ -913,8 +914,8 @@ impl Approximate {
     pub(crate) fn pmi_report(&self) -> (bool, Option<ApproximateStep>) {
         if matches!(self.geometry, Geometry::Opened(_)) {
             if self.recipe_built {
-                let tolerance_mm = match &self.stated {
-                    Some(BodyAccuracy::Approximate { tolerance_mm }) => tolerance_mm.parse().unwrap_or(0.0),
+                let tolerance_mm = match self.accuracy() {
+                    BodyAccuracy::Approximate { tolerance_mm } => tolerance_mm.parse().unwrap_or(0.0),
                     _ => 0.0,
                 };
                 return (
@@ -937,8 +938,8 @@ impl Approximate {
         if let Geometry::Opened(opened) = &self.geometry {
             let mut export = imported::export_step(opened, options)?;
             if self.recipe_built {
-                let tolerance_mm = match &self.stated {
-                    Some(BodyAccuracy::Approximate { tolerance_mm }) => tolerance_mm.parse().unwrap_or(0.0),
+                let tolerance_mm = match self.accuracy() {
+                    BodyAccuracy::Approximate { tolerance_mm } => tolerance_mm.parse().unwrap_or(0.0),
                     _ => 0.0,
                 };
                 export.report.approximate = Some(ApproximateStep {

@@ -834,67 +834,45 @@ impl CatallaxKernel {
         let app = match app {
             Outcome::Exact(app) => app,
             Outcome::Model(model) => {
-                let parent_ids = parents.iter().map(|p| &p.ids).collect::<Vec<_>>();
-                let before = approximate_parent.as_deref();
-                let approximate = approximate::Approximate::fitted_model(
-                    &model,
-                    &parent_ids,
-                    before,
-                    &tags,
-                    selected_edges,
-                    &mut state.next,
-                )?;
-                let record = approximate.record(seq, tag, op, &parent_ids, before);
-                history.insert(seq, record.clone());
-                let body = BodyId::from_raw(state.id());
-                state.bodies.insert(
-                    body,
-                    Stored {
-                        steps,
-                        result,
-                        history: history.into_values().collect(),
-                        solid: None,
-                        approximate: Some(Arc::new(approximate)),
-                    },
-                );
-                return Ok(OpResult { body, record });
-            }
-            Outcome::Tolerant(made) => {
-                let exact = parents.iter().map(|p| &p.ids).collect::<Vec<_>>();
-                let step = approximate::Step {
-                    seq,
-                    tag,
-                    op,
-                    before: &before,
-                    exact: &exact,
-                    tags: &tags,
-                    selected: selected_edges,
-                };
-                let (approximate, record) = approximate::Approximate::made(&made, &step, &mut state.next)?;
-                let bored = |at: usize| {
-                    let role = |origin: &FaceOrigin| matches!(origin.role, FaceRole::Hole { placement, .. } if placement as usize == at);
-                    record.face_roles.iter().any(role)
-                };
-                if op == OpKind::Hole && !(0..drilled(&steps, seq)).all(bored) {
-                    return Err(KernelError::InvalidInput("The hole does not meet the part. Move it".into()));
+                if let Some(app) = catallax_app::EvaluatedApplicationBody::of(&model).map(AppBody::from) {
+                    app
+                } else {
+                    let exact = parents.iter().map(|p| &p.ids).collect::<Vec<_>>();
+                    let step = approximate::Step {
+                        seq,
+                        tag,
+                        op,
+                        before: &before,
+                        exact: &exact,
+                        tags: &tags,
+                        selected: selected_edges,
+                    };
+                    let (approximate, record) = approximate::Approximate::made(&model, &step, &mut state.next)?;
+                    let bored = |at: usize| {
+                        let role = |origin: &FaceOrigin| matches!(origin.role, FaceRole::Hole { placement, .. } if placement as usize == at);
+                        record.face_roles.iter().any(role)
+                    };
+                    if op == OpKind::Hole && !(0..drilled(&steps, seq)).all(bored) {
+                        return Err(KernelError::InvalidInput("The hole does not meet the part. Move it".into()));
+                    }
+                    // Judging the body takes a display of it, which nothing else needs to wait for.
+                    drop(state);
+                    approximate.judged(&step)?;
+                    let mut state = self.state()?;
+                    history.insert(seq, record.clone());
+                    let body = BodyId::from_raw(state.id());
+                    state.bodies.insert(
+                        body,
+                        Stored {
+                            steps,
+                            result,
+                            history: history.into_values().collect(),
+                            solid: None,
+                            approximate: Some(Arc::new(approximate)),
+                        },
+                    );
+                    return Ok(OpResult { body, record });
                 }
-                // Judging the body takes a display of it, which nothing else needs to wait for.
-                drop(state);
-                approximate.judged(&made, &step)?;
-                let mut state = self.state()?;
-                history.insert(seq, record.clone());
-                let body = BodyId::from_raw(state.id());
-                state.bodies.insert(
-                    body,
-                    Stored {
-                        steps,
-                        result,
-                        history: history.into_values().collect(),
-                        solid: None,
-                        approximate: Some(Arc::new(approximate)),
-                    },
-                );
-                return Ok(OpResult { body, record });
             }
         };
         if op == OpKind::Fillet
@@ -1783,18 +1761,15 @@ fn converted_recipe(input: &Value, op: OpKind) -> KernelResult<catallax_app::sol
 
 /// What a build made: exact geometry, or geometry built within a stated tolerance.
 enum Outcome {
+    /// A build handed over by another kernel, already read as an exact checkpoint.
     Exact(AppBody),
-    /// What a step made on a body as it stood, within a stated tolerance.
-    Tolerant(Arc<catallax_features::TolerantEvaluation>),
-    /// A fitted body held as one body of the model.
+    /// What a build gave: one body of a model, exact or held within a tolerance.
     Model(Arc<catallax_features::model_body::ModelBody>),
 }
 
 impl From<EvaluatedApplicationOutcome> for Outcome {
     fn from(outcome: EvaluatedApplicationOutcome) -> Self {
         match outcome {
-            EvaluatedApplicationOutcome::Exact(app) => Outcome::Exact(app.into()),
-            EvaluatedApplicationOutcome::Tolerant(body) => Outcome::Tolerant(body),
             EvaluatedApplicationOutcome::Model(body) => Outcome::Model(body),
         }
     }

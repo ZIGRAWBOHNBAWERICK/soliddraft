@@ -9,7 +9,6 @@
 //! In the recipe of a step the body is an import, whose faces have their names in that file.
 //! The names those stand for, with what made each face, are the ones the body here carries.
 
-use catallax_features::TolerantEvaluation;
 use catallax_import::tolerant::Filled;
 use catallax_import::tolerant::edit::EditSolid;
 use catallax_import::tolerant::opened::{OpenedStep, Tier};
@@ -34,6 +33,10 @@ pub(super) struct Opened {
     pub left_out: Vec<(FaceId, String)>,
     /// Whether every body of the file that is held is a surface body.
     pub sheet: bool,
+    /// What the body states of its accuracy, as the one solid records it.
+    pub accuracy: BodyAccuracy,
+    /// Places where the body touches itself without a thickness between.
+    pub touches: Vec<[f64; 3]>,
 }
 
 impl Opened {
@@ -489,11 +492,19 @@ impl Approximate {
     /// What a step made. A face, edge or corner the step left keeps its id, and a face has the
     /// names of every face it came from.
     pub(crate) fn made(
-        evaluation: &TolerantEvaluation,
+        body: &catallax_features::model_body::ModelBody,
         step: &Step<'_>,
         next: &mut u64,
     ) -> KernelResult<(Self, HistoryRecord)> {
-        let file = evaluation.opened().clone();
+        let published;
+        let file = if let Some(file) = body.opened() {
+            file.clone()
+        } else {
+            published = Some(
+                body.publish(&mut Decider::default()).map_err(|refusal| crate::query_error("write_body", refusal))?,
+            );
+            published.as_ref().expect("just published").opened.clone()
+        };
         let bodies: Vec<usize> = (0..file.bodies().len()).collect();
         let mut sheet_dec = Decider::default();
         let sheet = bodies.iter().all(|index| {
@@ -507,6 +518,7 @@ impl Approximate {
             return Err(KernelError::Unsupported(NOTHING_LEFT.into()));
         }
         let names = step.names();
+        let origins = if let Some(published) = &published { published.origins.clone() } else { body.face_origins() };
         let mut id = || {
             *next += 1;
             *next
@@ -516,7 +528,7 @@ impl Approximate {
         let mut were: Vec<Vec<FaceId>> = Vec::with_capacity(outline.faces.len());
         let mut became: BTreeMap<FaceId, Vec<usize>> = BTreeMap::new();
         for (place, face) in outline.faces.iter().enumerate() {
-            let origins = evaluation.face_origins().get(&face.key).into_iter().flatten();
+            let origins = origins.get(&face.key).into_iter().flatten();
             let mut was: Vec<FaceId> = origins.filter_map(|origin| names.was(origin)).collect();
             was.sort_unstable();
             was.dedup();
@@ -535,7 +547,7 @@ impl Approximate {
             if were[place].is_empty() {
                 face_changes.created.push(own);
             }
-            let origins = evaluation.face_origins().get(&face.key).into_iter().flatten();
+            let origins = origins.get(&face.key).into_iter().flatten();
             let mut named: Vec<Origin> = origins.flat_map(|origin| names.named(origin)).collect();
             named.sort();
             named.dedup();
@@ -655,16 +667,35 @@ impl Approximate {
             vertices: vertex_changes,
             face_roles,
         };
-        let stated = stated_after(evaluation.tolerance_mm().to_f64_nearest(), step.before);
+        let tolerance =
+            if let Some(published) = &published { published.tolerance_mm.clone() } else { body.tolerance_mm().clone() };
+        let tolerance_mm = super::decimal(&tolerance);
+        let opened_part =
+            origins.values().flatten().any(|origin| matches!(origin.role, catallax_recipe::Role::Imported { .. }));
+        let stated = if opened_part { BodyAccuracy::Tolerant } else { BodyAccuracy::Approximate { tolerance_mm } };
+        let recipe_built = matches!(stated, BodyAccuracy::Approximate { .. });
         // What is left of a file's faces is as far off as the file let it be.
         let file_mm = step.before.iter().filter_map(|before| before.file_mm).max_by(f64::total_cmp);
-        let written = evaluation.step_bytes().map(|bytes| Arc::new(bytes.to_vec()));
+        let written = if let Some(published) = &published {
+            Some(Arc::new(published.bytes.clone()))
+        } else {
+            body.step_bytes().map(|bytes| Arc::new(bytes.to_vec()))
+        };
+        let touches =
+            if let Some(published) = &published { published.touches.clone() } else { body.touches().to_vec() };
         let made = Approximate {
-            geometry: Geometry::Opened(Opened { file, bodies, written, left_out: Vec::new(), sheet }),
-            recipe_built: false,
+            geometry: Geometry::Opened(Opened {
+                file,
+                bodies,
+                written,
+                left_out: Vec::new(),
+                sheet,
+                accuracy: stated,
+                touches,
+            }),
+            recipe_built,
             rounding_mm: None,
             recipe_origins: BTreeMap::new(),
-            stated: Some(stated),
             faces,
             edges,
             vertices,
@@ -739,11 +770,12 @@ impl Approximate {
                 written: Some(Arc::new(stated.bytes.clone())),
                 left_out: Vec::new(),
                 sheet,
+                accuracy: BodyAccuracy::Tolerant,
+                touches: Vec::new(),
             }),
             recipe_built: false,
             rounding_mm: None,
             recipe_origins: BTreeMap::new(),
-            stated: Some(BodyAccuracy::Tolerant),
             faces,
             edges,
             vertices,
@@ -792,8 +824,12 @@ impl Approximate {
     /// Refuses a result that touches itself, so that a wall or a gap has no thickness there. The
     /// same step on a part made here is refused for it. Two pieces may touch, as those of such a
     /// part may.
-    pub(crate) fn judged(&self, evaluation: &TolerantEvaluation, step: &Step<'_>) -> KernelResult<()> {
-        if evaluation.touches().is_empty() {
+    pub(crate) fn judged(&self, step: &Step<'_>) -> KernelResult<()> {
+        let touches = match &self.geometry {
+            Geometry::Opened(opened) => opened.touches.as_slice(),
+            _ => &[],
+        };
+        if touches.is_empty() {
             return Ok(());
         }
         let refused = || Err(KernelError::Failed { op: step.op, code: 0, message: TOUCHES.into() });
@@ -804,7 +840,7 @@ impl Approximate {
         };
         let pieces = self.pieces();
         let two = |at: &[f64; 3]| self.pieces_at(&sample, &pieces, Vec3::from(*at)) > 1;
-        if evaluation.touches().iter().all(two) { Ok(()) } else { refused() }
+        if touches.iter().all(two) { Ok(()) } else { refused() }
     }
 }
 
@@ -826,43 +862,9 @@ fn from_triangle(at: Vec3, [a, b, c]: [Vec3; 3]) -> f64 {
     }
 }
 
-/// What a step's result states of its accuracy, with the tolerance its edges were measured to
-/// hold. A part read from a file within its own tolerances goes on saying so, and one that
-/// states a tolerance never states a smaller one after a step.
-fn stated_after(measured: f64, before: &[Before]) -> BodyAccuracy {
-    let mut widest = BodyAccuracy::Approximate { tolerance_mm: rounded_up(measured) };
-    let number = |stated: &BodyAccuracy| match stated {
-        BodyAccuracy::Approximate { tolerance_mm } => tolerance_mm.parse().unwrap_or(0.0),
-        _ => f64::INFINITY,
-    };
-    for body in before {
-        if number(&body.accuracy) >= number(&widest) {
-            widest = body.accuracy.clone();
-        }
-    }
-    widest
-}
-
-/// A measured tolerance to two digits, never less than it is.
-fn rounded_up(tolerance: f64) -> String {
-    if tolerance <= 0.0 || !tolerance.is_finite() {
-        return "0".into();
-    }
-    let digits = (1 - tolerance.log10().floor() as i32).clamp(0, 15) as usize;
-    let unit = 10f64.powi(digits as i32);
-    format!("{:.digits$}", (tolerance * unit).ceil() / unit)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_stated_tolerance_is_never_less_than_the_measured_one() {
-        for (measured, said) in [(0.0, "0"), (1.234e-5, "0.000013"), (0.01, "0.010"), (0.0199, "0.020"), (2.5, "2.5")] {
-            assert_eq!(rounded_up(measured), said);
-        }
-    }
 
     #[test]
     fn a_corner_is_found_across_a_cell() {

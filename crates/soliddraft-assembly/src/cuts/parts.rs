@@ -408,7 +408,14 @@ impl AssemblyDocument {
             .flat_map(|c| c.written.iter().flatten().map(|w| (c.id, w.clone())))
             .filter(|(_, w)| {
                 let placed = wants.stands.iter().any(|s| s.document == w.document && s.places.contains(&w.path));
+                let under_suppressed = w
+                    .path
+                    .steps()
+                    .first()
+                    .and_then(|step| truth.component(step.component))
+                    .is_some_and(|component| component.suppressed);
                 placed
+                    || under_suppressed
                     || self.resting_documents(&truth, &wants).iter().any(|(c, d)| {
                         *d == w.document && written_component(&w.path) == *c
                     })

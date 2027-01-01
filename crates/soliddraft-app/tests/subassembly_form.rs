@@ -417,7 +417,8 @@ fn parts_inside_a_subassembly_form_into_one_inside_it() {
     let child = r.ok("open", json!({ "path": inner }))["assembly"].clone();
     assert_eq!(at(&child, "4"), json!([0.0, 0.0, 0.0]), "the origin part is at the new file's origin");
     assert!(child["occurrences"].get("5").is_some(), "the second part is in the new file");
-    assert_eq!(child["solver"]["remaining_dof"], 12);
+    assert!(child["mates"].as_array().unwrap().iter().all(|m| m["status"] == "ok"), "{child}");
+    assert_eq!(child["solver"]["remaining_dof"], 6);
 
     // Parts of different sub-assemblies cannot be formed together, and it says what to choose.
     r.ok("open", json!({ "path": root }));

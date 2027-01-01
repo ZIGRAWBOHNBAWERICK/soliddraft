@@ -17,20 +17,17 @@ class SourceRevisionsTests(unittest.TestCase):
     def test_rejects_inconsistent_kernel_sources(self):
         kernel, other = "a" * 40, "b" * 40
         cases = (
-            (other, kernel, kernel, "dependencies"),
-            (kernel, other, kernel, "backend identity"),
-            (kernel, kernel, other, "Locked"),
+            (other, kernel, "dependencies"),
+            (kernel, other, "Locked"),
         )
-        for dependency, declared, locked, error in cases:
+        for dependency, locked, error in cases:
             with self.subTest(error=error), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
                 adapter = root / "crates/soliddraft-kernel-catallax"
-                (adapter / "src").mkdir(parents=True)
+                adapter.mkdir(parents=True)
                 (adapter / "Cargo.toml").write_text(
                     f'[dependencies]\ncatallax-app = {{ rev = "{kernel}" }}\n'
                     f'catallax-mesh = {{ rev = "{dependency}" }}\n')
-                (adapter / "src/lib.rs").write_text(
-                    f'pub const CATALLAX_REVISION: &str = "{declared}";\n')
                 (root / "Cargo.lock").write_text(
                     '[[package]]\nname = "catallax-app"\n'
                     f'source = "git+https://github.com/BohnBawerick/catallax?rev={kernel}#{locked}"\n')
@@ -38,6 +35,17 @@ class SourceRevisionsTests(unittest.TestCase):
                         release.subprocess, "check_output", return_value="c" * 40 + "\n"):
                     with self.assertRaisesRegex(ValueError, error):
                         release.source_revisions()
+
+
+    def test_the_adapters_manifest_names_the_kernel_commit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            adapter = Path(directory) / "crates/soliddraft-kernel-catallax"
+            adapter.mkdir(parents=True)
+            (adapter / "Cargo.toml").write_text(f'[dependencies]\ncatallax-app = {{ rev = "{"d" * 40}" }}\n')
+            self.assertEqual(release.catallax_revision(Path(directory)), "d" * 40)
+            (adapter / "Cargo.toml").write_text('[dependencies]\ncatallax-app = { rev = "v0.9.0" }\n')
+            with self.assertRaisesRegex(ValueError, "full commit"):
+                release.catallax_revision(Path(directory))
 
 
 class ReleaseSourceTests(unittest.TestCase):

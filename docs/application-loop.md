@@ -15,8 +15,8 @@ python3 ci/run-scenarios.py ci/scenarios/bracket.json \
   --out /tmp/bracket-run
 ```
 
-Build `catallax-verify` from `CATALLAX_REVISION` in
-`crates/soliddraft-kernel-catallax/src/lib.rs`. Hosted CI checks out that exact
+Build `catallax-verify` from the commit that
+`python3 packaging/release.py catallax` prints. Hosted CI checks out that exact
 revision and builds its `catallax-cli` package. A verifier from a different
 revision is not evidence of matching behavior. The workflow uploads both
 successful and failed bundles as `application-loop`.

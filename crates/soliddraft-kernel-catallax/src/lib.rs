@@ -969,6 +969,8 @@ impl CatallaxKernel {
                     | OpKind::Fill
                     | OpKind::Bend
                     | OpKind::Twist
+                    | OpKind::Wrap
+                    | OpKind::Imprint
             );
         if !goes_on && let Some(body) = approximates().max_by_key(|a| a.opened_solid()) {
             return Err(if body.opened_solid() { body.needs_exact() } else { approximate::feature_after() });
@@ -2094,9 +2096,21 @@ fn build_error(op: OpKind, error: Error) -> KernelError {
         return refused;
     }
     if matches!(op, OpKind::Bend | OpKind::Twist | OpKind::Split | OpKind::Imprint) {
+        if error.code() == "imprint.tool" && error.to_string().contains("Coming soon") {
+            return KernelError::cannot(
+                "Imprinting this way is not available yet on a part that is not exact",
+                "imprint a body or a straight path on a flat face for now",
+            );
+        }
         return shape::refusal(error.code());
     }
     if op == OpKind::Wrap && error.code().starts_with("wrap.") {
+        if error.code() == "wrap.face" && error.to_string().contains("Coming soon") {
+            return KernelError::cannot(
+                "Wrapping onto this kind of face is not available yet",
+                "use a flat face, or a whole round face along X, Y or Z for now",
+            );
+        }
         return shape::wrap_refusal(error.code());
     }
     if op == OpKind::Fill && (error.code().starts_with("fill.") || error.code() == "shapes.rational-patch-unproven") {
@@ -3013,30 +3027,25 @@ impl Kernel for CatallaxKernel {
                             _ => None,
                         },
                     },
-                    FilletStyle::CurvatureContinuous => {
-                        if state.within_tolerance(body).is_some() {
-                            return Err(only_round());
-                        }
-                        Operation::FilletG2 {
-                            body: input,
-                            edges: EdgeSelection::Refs(refs),
-                            radius: radius.clone(),
-                            fullness: None,
-                        }
-                    }
+                    FilletStyle::CurvatureContinuous => Operation::FilletG2 {
+                        body: input,
+                        edges: EdgeSelection::Refs(refs),
+                        radius: radius.clone(),
+                        fullness: None,
+                    },
                     FilletStyle::Variable { end_radius, reverse } => {
                         let end = native::number(end_radius, "end radius")?;
-                        if state.within_tolerance(body).is_some() {
-                            return Err(only_round());
-                        }
-                        let solid = state.solid(body)?;
                         let edges = refs
                             .into_iter()
                             .zip(edges)
                             .map(|(edge, &id)| {
+                                let from = match state.within_tolerance(body) {
+                                    Some(approximate) => approximate.variable_start(&input, body, id, reverse)?,
+                                    None => state.solid(body)?.variable_start(body, id, reverse)?,
+                                };
                                 Ok(VariableFilletEdge {
                                     edge,
-                                    from: solid.variable_start(body, id, reverse)?,
+                                    from,
                                     radius: RadiusLaw::Linear { start: radius.clone(), end: end.clone() },
                                 })
                             })
@@ -3057,6 +3066,22 @@ impl Kernel for CatallaxKernel {
                     Err(KernelError::cannot(
                         "This fillet style cannot turn the corner where these edges meet",
                         "use a round fillet or pick fewer edges",
+                    ))
+                }
+                Err(KernelError::Failed { message, .. })
+                    if !style.is_circular() && message.contains("fillet.tolerant-support") =>
+                {
+                    Err(KernelError::cannot(
+                        "Changing the radius along this kind of edge is not available yet",
+                        "use one radius on this edge for now",
+                    ))
+                }
+                Err(KernelError::Failed { message, .. })
+                    if !style.is_circular() && message.contains("fillet.tolerant-g2") =>
+                {
+                    Err(KernelError::cannot(
+                        "Smooth rounds are not available on this shape yet",
+                        "use a round fillet for now",
                     ))
                 }
                 Err(KernelError::Failed { message, .. })
@@ -3115,7 +3140,7 @@ impl Kernel for CatallaxKernel {
             drop(state);
             let empty = match &evaluated.app {
                 Outcome::Exact(app) => is_empty(app),
-                Outcome::Model(model) => model.counts().faces == 0,
+                Outcome::Model(model) => model.counts().is_some_and(|counts| counts.faces == 0),
             };
             if empty {
                 Ok(())

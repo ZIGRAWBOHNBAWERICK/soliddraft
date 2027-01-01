@@ -365,7 +365,6 @@ fn what_cannot_be_done_on_a_tolerant_part_says_so() {
     let depth = part.doc.undo_depth();
     for (tool, input, says) in [
         ("shell", json!({ "open_faces": [top], "thickness": 7 }), "too thick"),
-        ("imprint", json!({ "path": { "start": [-5, -8, 6], "end": [-5, 8, 6] } }), "known only within a tolerance"),
         ("hole", json!({ "face": top, "points": [[40, 0, 6]], "diameter": 2 }), "does not meet the part"),
         ("fillet", json!({ "edges": [edge], "radius": 30 }), "radius"),
     ] {
@@ -471,6 +470,84 @@ fn an_opened_rounded_box_is_hollowed_through_the_app_command() {
     let reopened = part.reopened();
     assert!((reopened.volume() - after).abs() < 2e-3, "{} vs {after}", reopened.volume());
     assert_eq!(reopened.names(), part.names());
+}
+
+fn styled_fillet(part: &mut Part, middles: &[Vec3], radius: f64, style: soliddraft_kernel_api::FilletStyle) {
+    let topology = part.doc.kernel().topology(part.body()).unwrap();
+    let ids: Vec<_> = middles
+        .iter()
+        .map(|&middle| {
+            let away = |at: Vec3| at.distance(middle);
+            let edge = topology.edges.iter().min_by(|a, b| away(a.midpoint).total_cmp(&away(b.midpoint))).unwrap();
+            assert!(away(edge.midpoint) < 0.01, "no edge at {middle:?}");
+            edge.id
+        })
+        .collect();
+    let edges = ids.iter().map(|&id| part.doc.edge_ref(id).expect("an edge ref on a held part")).collect();
+    let command = Command::AddFillet { params: soliddraft_app::document::FilletParams { edges, radius, style } };
+    let id = part
+        .doc
+        .apply_form(command)
+        .unwrap_or_else(|error| panic!("styled fillet: {}", soliddraft_app::geometry_message::for_user(&error)))
+        .expect("the fillet adds a feature");
+    assert_eq!(part.doc.feature(id).unwrap().status, FeatureStatus::Ok);
+    part.sound("styled fillet");
+}
+
+fn held(part: &Part, step: &str) {
+    let accuracy = part.doc.kernel().body_accuracy(part.body()).unwrap();
+    assert!(matches!(accuracy, BodyAccuracy::Tolerant | BodyAccuracy::Approximate { .. }), "{step}: {accuracy:?}");
+    assert!(part.doc.kernel().validate(part.body()).unwrap().manifold_solid, "{step}");
+}
+
+/// Wrapping, imprinting, smooth rounds, a corner of smooth rounds and a variable round all
+/// build on an opened part and on a part fitted within a tolerance.
+#[test]
+fn smooth_rounds_variable_rounds_wrap_and_imprint_build_on_held_parts() {
+    use soliddraft_kernel_api::{FilletStyle, SetbackFit};
+    for opened in [true, false] {
+        let label = if opened { "opened" } else { "fitted round" };
+        let mut make = || if opened { Part::opened("held", BLOCK) } else { Part::fitted() };
+
+        let mut part = make();
+        let top = part.face(Vec3::Z);
+        wrap_sketch(&mut part);
+        let sketch = last_sketch(&part);
+        part.ok("wrap", json!({ "sketch": sketch, "face": top, "mode": "emboss", "height": 1 }));
+        held(&part, &format!("{label} wrap"));
+
+        let mut part = make();
+        part.ok("imprint", json!({ "path": { "start": [-5, -8, 6], "end": [-5, 8, 6] } }));
+        held(&part, &format!("{label} imprint path"));
+
+        let mut part = make();
+        second_body(&mut part);
+        let tool = part.doc.model().live_bodies().into_iter().find(|(key, _)| *key != 0).map(|(key, _)| key).unwrap();
+        part.ok("imprint", json!({ "tool_body": tool }));
+        held(&part, &format!("{label} imprint body"));
+
+        let mut part = make();
+        styled_fillet(&mut part, &[Vec3::new(0.0, 8.0, 0.0)], 1.0, FilletStyle::CurvatureContinuous);
+        held(&part, &format!("{label} smooth round"));
+
+        let mut part = make();
+        styled_fillet(
+            &mut part,
+            &[Vec3::new(-10.0, 0.0, 6.0)],
+            1.0,
+            FilletStyle::Variable { end_radius: 2.0, reverse: false },
+        );
+        held(&part, &format!("{label} variable round"));
+
+        let mut part = make();
+        styled_fillet(
+            &mut part,
+            &[Vec3::new(0.0, -8.0, 6.0), Vec3::new(-10.0, 0.0, 6.0), Vec3::new(-10.0, -8.0, 3.0)],
+            1.0,
+            FilletStyle::CurvatureContinuousSetback { setback: 1.5, fit: SetbackFit::Keep },
+        );
+        held(&part, &format!("{label} smooth corner"));
+    }
 }
 
 /// A step that would leave a wall or a gap with no thickness is refused, with the same words on a
@@ -1468,15 +1545,6 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
             .map(String::as_str)
             .unwrap_or_else(|| panic!("{label}: {name}"))
     }
-    for name in ["wrap", "imprint body", "imprint path"] {
-        let said = refusal(&refusals, "opened", name);
-        assert!(said.contains("known only within a tolerance"), "opened, {name}: wrong cause: {said}");
-        assert!(!said.contains("add it before"), "opened, {name}: impossible next step: {said}");
-    }
-    for name in ["wrap", "imprint body", "imprint path"] {
-        let said = refusal(&refusals, "fitted round", name);
-        assert!(said.contains("known only within a tolerance"), "fitted round, {name}: wrong cause: {said}");
-    }
     let said = refusal(&refusals, "opened", "loft from a face");
     assert!(said.contains("matching closed regions"), "opened, loft from a face: wrong cause: {said}");
     assert!(!said.contains("known only within a tolerance"), "opened, loft from a face: {said}");
@@ -1516,7 +1584,9 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
         assert_eq!(results.get(&("opened", name)), Some(&true), "opened: {name}");
     }
     for label in ["opened", "fitted round"] {
-        for name in ["bend", "twist", "extrude up to next", "thicken", "fill face"] {
+        for name in
+            ["bend", "twist", "extrude up to next", "thicken", "fill face", "wrap", "imprint body", "imprint path"]
+        {
             assert_eq!(results.get(&(label, name)), Some(&true), "{label}: {name}");
         }
     }

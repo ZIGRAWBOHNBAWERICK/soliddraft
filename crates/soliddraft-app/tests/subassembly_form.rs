@@ -428,3 +428,52 @@ fn parts_inside_a_subassembly_form_into_one_inside_it() {
     assert!(refused["message"].as_str().unwrap().contains("one sub-assembly"), "{refused}");
     assert!(!r.file("modules/wrong.dwasm").exists());
 }
+
+/// Forming inside a sub-assembly that is also placed at another depth rewrites every file that
+/// places it, and a mate into the other place follows.
+#[test]
+fn forming_inside_a_subassembly_placed_twice_keeps_every_place_and_mate() {
+    let mut r = flat("form-twice");
+    let (root, base, pack) = (r.file("root.dwasm"), r.file("parts/base.dwprt"), r.file("modules/pack.dwasm"));
+    r.ok("assembly_form_subassembly", r.form());
+    r.ok("assembly_save", json!({ "path": root }));
+    let insert = |r: &mut Rig, file: &Path, x: i32, z: i32| {
+        let placement = json!({ "translation": [x, 0, z], "rotation": [0, 0, 0, 1] });
+        let placed = r.ok("insert_component", json!({ "paths": [file], "placement": placement }));
+        placed["inserted"].as_str().unwrap().to_owned()
+    };
+    let (outer, top) = (r.file("modules/outer.dwasm"), r.file("top.dwasm"));
+    r.ok("open", json!({ "path": base }));
+    r.ok("make_assembly", json!({}));
+    let within = insert(&mut r, &pack, 0, 40);
+    r.ok("assembly_save", json!({ "path": outer }));
+    r.ok("open", json!({ "path": base }));
+    r.ok("make_assembly", json!({}));
+    let direct = insert(&mut r, &pack, 0, 30);
+    let through = insert(&mut r, &outer, 120, 0);
+    let mate = json!({ "name": "direct", "a": cap(2, "end_cap"),
+        "b": { "component": format!("{direct}/4"), "feature": "Boss-Extrude1", "generator": "start_cap" },
+        "distance": "20 mm", "alignment": "opposed" });
+    r.ok("assembly_mate_distance", mate);
+    r.ok("assembly_save", json!({ "path": top }));
+    let before = r.assembly();
+
+    let deep = format!("{through}/{within}");
+    let request = json!({ "paths": [format!("{deep}/4"), format!("{deep}/5")],
+        "path": r.file("modules/inner.dwasm"), "origin": format!("{deep}/4") });
+    let formed = r.ok("assembly_form_subassembly", request);
+    let component = formed["formed"]["migration"]["component"].as_u64().unwrap();
+    r.ok("assembly_save", json!({ "path": top }));
+
+    let reopened = r.ok("open", json!({ "path": top }))["assembly"].clone();
+    for held in reopened["components"].as_array().unwrap() {
+        assert_eq!(held["status"], "current", "{}", reopened["components"]);
+    }
+    assert!(reopened["mates"].as_array().unwrap().iter().all(|m| m["status"] == "ok"), "{}", reopened["mates"]);
+    for place in [&direct, &deep] {
+        for part in [4, 5] {
+            let now = at(&reopened, &format!("{place}/{component}/{part}"));
+            assert_eq!(now, at(&before, &format!("{place}/{part}")), "{place}/{part} stays where it was");
+        }
+    }
+}

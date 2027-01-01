@@ -297,3 +297,82 @@ fn a_hole_series_writes_into_parts_inside_a_subassembly() {
     assert_eq!(result_paths, paths.iter().cloned().collect(), "{summary}");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// Holes into a plate two sub-assemblies deep. The assembly's own sub-assembly files are no
+/// other users of it, and a copy saved for another assembly's sake reaches the file that
+/// places it.
+#[test]
+fn a_hole_series_two_subassemblies_deep_asks_only_about_other_assemblies() {
+    let dir: PathBuf = std::env::temp_dir().join(format!("soliddraft-app-deep-cuts-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("other")).unwrap();
+    let mut state = AppState::new(soliddraft_app::startup::new_document());
+    let [one, two, three] = ["p1", "p2", "p3"].map(|name| dir.join(format!("{name}.dwprt")));
+    let square = json!({ "shape": "rectangle", "center": [0, 0, 0], "width": 40, "height": 40 });
+    for part in [&one, &two, &three] {
+        tool(&mut state, "new_part", json!({}));
+        tool(&mut state, "sketch", json!({ "plane": "top", "shapes": [square] }));
+        tool(&mut state, "extrude", json!({ "sketch": "Sketch1", "depth": 5, "flip": false }));
+        tool(&mut state, "save", json!({ "path": part }));
+    }
+    let insert = |state: &mut AppState, file: &Path, z: i32| {
+        let placement = json!({ "translation": [0, 0, z], "rotation": [0, 0, 0, 1] });
+        let placed = tool(state, "insert_component", json!({ "paths": [file], "placement": placement }));
+        placed["inserted"].as_str().unwrap().to_owned()
+    };
+    let first = |state: &mut AppState| {
+        let summary = tool(state, "model_summary", json!({}));
+        let occurrences = summary["assembly"]["occurrences"].as_object().unwrap();
+        occurrences.keys().find(|path| !path.contains('/')).unwrap().clone()
+    };
+    let (inner, mid, root) = (dir.join("inner.dwasm"), dir.join("mid.dwasm"), dir.join("root.dwasm"));
+    tool(&mut state, "open", json!({ "path": two }));
+    tool(&mut state, "make_assembly", json!({}));
+    tool(&mut state, "assembly_save", json!({ "path": inner }));
+    tool(&mut state, "open", json!({ "path": one }));
+    tool(&mut state, "make_assembly", json!({}));
+    let held = first(&mut state);
+    insert(&mut state, &inner, 0);
+    tool(&mut state, "assembly_delete_component", json!({ "paths": [held] }));
+    tool(&mut state, "assembly_save", json!({ "path": mid }));
+    tool(&mut state, "open", json!({ "path": one }));
+    tool(&mut state, "make_assembly", json!({}));
+    let bottom = first(&mut state);
+    insert(&mut state, &mid, 5);
+    let top = insert(&mut state, &three, 10);
+    tool(&mut state, "assembly_save", json!({ "path": root }));
+    let summary = tool(&mut state, "model_summary", json!({}));
+    let occurrences = summary["assembly"]["occurrences"].as_object().unwrap();
+    let deep = occurrences.values().find(|v| v["kind"] == "part" && v["path"].as_str().unwrap().contains('/'));
+    let deep = deep.unwrap()["path"].as_str().unwrap().to_owned();
+    let holed = 24000.0 - PI / 4.0 * 5.0 * (2.0 * 6.6 * 6.6 + 25.0);
+    let series = json!({ "path": top, "point": [10, 5, 15], "parts": [bottom, deep, top], "size": "M6",
+        "into": "parts", "used_elsewhere": "save_copy" });
+    let copy = dir.join("p2 (holes).dwprt");
+
+    // Only this assembly's own sub-assembly places p2: nothing is copied.
+    tool(&mut state, "assembly_hole_series", series.clone());
+    assert!(!copy.exists(), "p2 is used nowhere else");
+    assert!((volume(&mut state) - holed).abs() < 0.5, "{}", volume(&mut state));
+    tool(&mut state, "undo", json!({}));
+
+    let other = dir.join("other").join("other.dwasm");
+    tool(&mut state, "open", json!({ "path": two }));
+    tool(&mut state, "make_assembly", json!({}));
+    tool(&mut state, "assembly_save", json!({ "path": other }));
+    // Beside the other files, where an assembly that uses the part is looked for.
+    let beside = dir.join("other.dwasm");
+    std::fs::rename(&other, &beside).unwrap();
+    tool(&mut state, "open", json!({ "path": root }));
+    let before = [&two, &inner, &mid].map(|file| std::fs::read(file).unwrap());
+    tool(&mut state, "assembly_hole_series", series);
+    assert!(copy.exists());
+    assert_eq!(std::fs::read(&two).unwrap(), before[0], "the other assembly's plate is as it was");
+    assert_ne!(std::fs::read(&inner).unwrap(), before[1], "the sub-assembly places the copy");
+    assert_ne!(std::fs::read(&mid).unwrap(), before[2], "and the one above follows");
+    assert!((volume(&mut state) - holed).abs() < 0.5, "{}", volume(&mut state));
+    tool(&mut state, "assembly_save", json!({ "path": root }));
+    tool(&mut state, "open", json!({ "path": root }));
+    assert!((volume(&mut state) - holed).abs() < 0.5, "{}", volume(&mut state));
+    let _ = std::fs::remove_dir_all(dir);
+}

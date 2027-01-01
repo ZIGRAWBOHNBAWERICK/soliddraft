@@ -684,6 +684,8 @@ impl Approximate {
         };
         let touches =
             if let Some(published) = &published { published.touches.clone() } else { body.touches().to_vec() };
+        let recipe_origins: BTreeMap<FaceId, Vec<catallax_recipe::Origin>> =
+            faces.iter().filter_map(|(key, face)| Some((*face, origins.get(key)?.clone()))).collect();
         let made = Approximate {
             geometry: Geometry::Opened(Opened {
                 file,
@@ -696,7 +698,7 @@ impl Approximate {
             }),
             recipe_built,
             rounding_mm: None,
-            recipe_origins: BTreeMap::new(),
+            recipe_origins,
             faces,
             edges,
             vertices,

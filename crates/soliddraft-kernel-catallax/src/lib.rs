@@ -2649,27 +2649,41 @@ impl Kernel for CatallaxKernel {
         distance: f64,
     ) -> KernelResult<OpResult> {
         profile.check()?;
-        if self.approximate(support.body)?.is_some() {
-            // The recipe names a face of an exact body to stand on. Here the sketch stands where
-            // the face's plane is, and the sweep runs along the sketch's normal.
-            let sheet = self.create_profile_on_face(&OpTag::new(format!("{}.profile", tag.0)), profile, support)?;
-            let along = profile.plane.normal * distance.signum();
-            let result = self.extrude(tag, sheet.body, &Extrude { distance: distance.abs(), direction: Some(along) });
-            let _ = self.release(sheet.body);
-            return result;
-        }
+        let plane = self.face_plane(support.body, support.face)?;
         let local = Profile { plane: Plane::XY, ..profile.clone() };
         let sheet = self.create_body_from_profile(&OpTag::new(format!("{}.profile", tag.0)), &local)?;
         let result = self.observe("extrude_on_face", || {
             let state = self.state()?;
-            let solid = state.feature_solid(support.body)?;
-            let face = solid.cat_face(support.face, support.body)?;
-            let origin = solid.app.names.faces[&face]
-                .first()
-                .ok_or_else(|| KernelError::InvalidInput("the supporting face has no origin".into()))?;
+            let origin = match state.within_tolerance(support.body) {
+                Some(approximate) => {
+                    if let Some(origin) =
+                        approximate.recipe_origins.get(&support.face).and_then(|origins| origins.first())
+                    {
+                        origin.clone()
+                    } else {
+                        let key = approximate
+                            .faces
+                            .iter()
+                            .find_map(|(key, id)| (*id == support.face).then_some(key.clone()))
+                            .ok_or(KernelError::UnknownFace { body: support.body, face: support.face })?;
+                        catallax_recipe::Origin {
+                            step: state.step(support.body)?,
+                            role: catallax_recipe::Role::Imported { key },
+                        }
+                    }
+                }
+                None => {
+                    let solid = state.feature_solid(support.body)?;
+                    let face = solid.cat_face(support.face, support.body)?;
+                    solid.app.names.faces[&face]
+                        .first()
+                        .cloned()
+                        .ok_or_else(|| KernelError::InvalidInput("the supporting face has no origin".into()))?
+                }
+            };
             // Exact axes on the face keep every number of the sweep rational.
-            let x_direction = match solid.face_plane(support.body, support.face)? {
-                Some(plane) => native::sketch_axis(&plane, profile.plane.x_dir)?,
+            let x_direction = match plane.as_ref() {
+                Some(plane) => native::sketch_axis(plane, profile.plane.x_dir)?,
                 None => None,
             };
             let x_direction = match x_direction {
@@ -2679,24 +2693,14 @@ impl Kernel for CatallaxKernel {
             let native = catallax_recipe::Operation::ExtrudeOnFace {
                 profile: state.step(sheet.body)?,
                 body: state.step(support.body)?,
-                face: native::pattern(origin),
+                face: native::pattern(&origin),
                 normal_direction: native::vector(profile.plane.normal, "sketch normal direction")?,
                 x_direction,
                 offset: native::number(support.offset, "sketch offset")?,
                 distance: native::number(distance, "extrusion distance")?,
                 placement: catallax_recipe::Pose::identity(),
             };
-            self.native(
-                state,
-                tag,
-                OpKind::Extrude,
-                support.body,
-                &[support.body, sheet.body],
-                native,
-                None,
-                &[],
-                Way::Recipe,
-            )
+            self.native(state, tag, OpKind::Extrude, support.body, &[support.body, sheet.body], native, None, &[])
         });
         let _ = self.release(sheet.body);
         result

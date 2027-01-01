@@ -589,7 +589,7 @@ fn mapped_assembly(pin: &[u8]) -> Vec<u8> {
 #9006=AXIS2_PLACEMENT_3D('',#9002,#9003,#9005);
 #9007=REPRESENTATION_MAP({origin},{representation});
 #9008=MAPPED_ITEM('placed',#9007,#9006);
-#9009=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','','',#9003,#9004,#9002,1.,#9005);
+#9009=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','','',$,$,#9002,-1.,$);
 #9010=MAPPED_ITEM('mirrored',#9007,#9009);
 #9011=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','','',$,$,#9002,2.,$);
 #9012=MAPPED_ITEM('scaled',#9007,#9011);
@@ -707,7 +707,7 @@ fn a_step_assembly_imports_mirrored_and_scaled_copies() {
     doc.finish_loading();
     let half = std::f64::consts::FRAC_1_SQRT_2;
     let expected: Vec<(String, String, [f64; 3], [f64; 4])> = vec![
-        ("mirrored".into(), "Part1 (mirrored).dwprt".into(), [100.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]),
+        ("mirrored".into(), "Part1 (mirrored).dwprt".into(), [100.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]),
         ("placed".into(), "Part1.dwprt".into(), [100.0, 0.0, 0.0], [half, 0.0, half, 0.0]),
         ("scaled".into(), "Part1 (scale 2).dwprt".into(), [100.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
     ];

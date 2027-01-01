@@ -536,9 +536,12 @@ mod tests {
                 let on = [b * z - c * y, c * x - a * z, a * y - b * x];
                 let columns: &[f64] = if self.spanned { &[-100.0, 0.0, 100.0] } else { &[-100.0, 100.0] };
                 let rows = [-100.0, 100.0].map(|u| {
-                    let row = columns.iter().map(|v| {
-                        self.triple("CARTESIAN_POINT", std::array::from_fn(|k| at[k] + u * across[k] + v * on[k]))
-                    });
+                    let row: Vec<_> = columns
+                        .iter()
+                        .map(|v| {
+                            self.triple("CARTESIAN_POINT", std::array::from_fn(|k| at[k] + u * across[k] + v * on[k]))
+                        })
+                        .collect();
                     format!("({})", Self::list(&row))
                 });
                 let (multiplicities, knots) = if self.spanned {

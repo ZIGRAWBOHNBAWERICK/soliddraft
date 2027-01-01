@@ -933,7 +933,7 @@ impl CatallaxKernel {
         // builds from one, or as it stands.
         let approximate_of = |body: &BodyId| state.bodies.get(body).and_then(|s| s.approximate.as_ref());
         let approximates = || inputs.iter().chain(context).filter_map(approximate_of);
-        let by_recipe = approximates().all(|a| a.numerical());
+        let by_recipe = false;
         // Every body known only within a tolerance goes on through the engine's own
         // construction for these steps, whether opened, fitted or a model body.
         let on_face = step["native"]["op"] == "extrude_on_face";

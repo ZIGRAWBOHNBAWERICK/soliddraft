@@ -738,6 +738,15 @@ fn flat(surface: &Surface, within: f64) -> Result<Option<(Vec3, Option<Vec3>)>, 
             let net: Vec<Vec<Vec3>> = points.chunks(spline.control_count()[1]).map(<[Vec3]>::to_vec).collect();
             level(&net, within).map(|(point, normal)| (point, Some(normal)))
         }
+        Surface::Charted(catallax_shapes::ChartedSurface::Spline(spline)) => {
+            let count = spline.control_count();
+            if count[0] < 2 || count[1] < 2 {
+                return Ok(None);
+            }
+            let points = spline.controls().iter().map(position).collect::<Result<Vec<_>, _>>()?;
+            let net: Vec<Vec<Vec3>> = points.chunks(count[1]).map(<[Vec3]>::to_vec).collect();
+            level(&net, within).map(|(point, normal)| (point, Some(normal)))
+        }
         _ => None,
     })
 }
@@ -753,30 +762,72 @@ pub(super) fn outward_plane(
     Ok((Some(origin), normal.map(|n| if sense == Sense::Same { n } else { -n })))
 }
 
-/// A circular cylinder's axis and radius, as the nearest doubles.
-fn cylinder_axis(surface: &Surface) -> Result<Option<FaceAxis>, catallax_numbers::Refusal> {
-    let Surface::Cylinder(cylinder) = surface else { return Ok(None) };
-    let (o, a) = (&cylinder.origin, &cylinder.axis);
-    let direction = Vec3::new(nearest(&a.x)?, nearest(&a.y)?, nearest(&a.z)?).normalized();
-    Ok(direction.map(|direction| FaceAxis {
-        point: Vec3::new(nearest(&o.x).unwrap_or(0.0), nearest(&o.y).unwrap_or(0.0), nearest(&o.z).unwrap_or(0.0)),
-        direction,
-        radius: cylinder.radius_sq.to_f64().sqrt(),
-    }))
-}
-
-pub(super) fn surface_kind(surface: &Surface, within: f64) -> SurfaceKind {
-    match surface.kind() {
+/// A face's supporting point, outward normal and surface kind, with its flat check read once.
+pub(super) fn plane_and_kind(
+    surface: &Surface,
+    sense: Sense,
+    within: f64,
+) -> Result<(Option<Vec3>, Option<Vec3>, SurfaceKind), catallax_numbers::Refusal> {
+    let plane = flat(surface, within)?;
+    let (origin, normal) = match &plane {
+        Some((origin, normal)) => (Some(*origin), normal.map(|n| if sense == Sense::Same { n } else { -n })),
+        None => (None, None),
+    };
+    let kind = match surface.kind() {
         CatSurface::Plane => SurfaceKind::Plane,
-        // A sheet whose points cannot be read is left the spline it is written as.
-        CatSurface::BSpline if flat(surface, within).is_ok_and(|flat| flat.is_some()) => SurfaceKind::Plane,
+        CatSurface::BSpline | CatSurface::Spline if plane.is_some() => SurfaceKind::Plane,
+        CatSurface::Spline => SurfaceKind::Spline,
+        CatSurface::Extruded if extruded_circle(surface).is_some() => SurfaceKind::Cylinder,
         CatSurface::Cylinder => SurfaceKind::Cylinder,
         CatSurface::Cone => SurfaceKind::Cone,
         CatSurface::Sphere => SurfaceKind::Sphere,
         CatSurface::Torus => SurfaceKind::Torus,
         CatSurface::BSpline => SurfaceKind::Spline,
         _ => SurfaceKind::Other,
+    };
+    Ok((origin, normal, kind))
+}
+
+/// A circle swept along its normal is a cylinder, wherever the file wrote it as a charted sweep.
+fn extruded_circle(surface: &Surface) -> Option<(&catallax_shapes::Circle, &catallax_shapes::Vector3)> {
+    let Surface::Charted(catallax_shapes::ChartedSurface::Extruded(extruded)) = surface else { return None };
+    let catallax_shapes::Curve::Circle(circle) = extruded.curve() else { return None };
+    let along = extruded.direction();
+    let cross = along.cross(&circle.normal);
+    let small = [&cross.x, &cross.y, &cross.z].into_iter().all(|value| {
+        value.rational_ref().map_or_else(
+            || {
+                nearest(value)
+                    .is_ok_and(|x| x.abs() <= 1e-12 * nearest(&along.x).map(|x| x.abs()).unwrap_or(1.0).max(1.0))
+            },
+            |value| value.is_zero(),
+        )
+    });
+    small.then_some((circle, along))
+}
+
+/// A circular cylinder's axis and radius, as the nearest doubles.
+fn cylinder_axis(surface: &Surface) -> Result<Option<FaceAxis>, catallax_numbers::Refusal> {
+    if let Surface::Cylinder(cylinder) = surface {
+        let (o, a) = (&cylinder.origin, &cylinder.axis);
+        let direction = Vec3::new(nearest(&a.x)?, nearest(&a.y)?, nearest(&a.z)?).normalized();
+        return Ok(direction.map(|direction| FaceAxis {
+            point: Vec3::new(nearest(&o.x).unwrap_or(0.0), nearest(&o.y).unwrap_or(0.0), nearest(&o.z).unwrap_or(0.0)),
+            direction,
+            radius: cylinder.radius_sq.to_f64().sqrt(),
+        }));
     }
+    let Some((circle, along)) = extruded_circle(surface) else { return Ok(None) };
+    let direction = Vec3::new(nearest(&along.x)?, nearest(&along.y)?, nearest(&along.z)?).normalized();
+    Ok(direction.map(|direction| FaceAxis {
+        point: Vec3::new(
+            nearest(&circle.center.x).unwrap_or(0.0),
+            nearest(&circle.center.y).unwrap_or(0.0),
+            nearest(&circle.center.z).unwrap_or(0.0),
+        ),
+        direction,
+        radius: circle.radius_sq.to_f64().sqrt(),
+    }))
 }
 
 /// Read the producer's bound, never infer accuracy from the display mesh or area.
@@ -999,7 +1050,7 @@ fn topology_view(
             adjacency.entry(edge).or_default().push(ids.faces[&id]);
         }
         let surface = model.geom().surface(face.surface);
-        let (on_plane, normal) = outward_plane(surface, face.sense, 0.0).map_err(|e| query("face_plane", e))?;
+        let (on_plane, normal, kind) = plane_and_kind(surface, face.sense, 0.0).map_err(|e| query("face_plane", e))?;
         // A sketch on a planar face takes its plane's offset from the centroid, so an
         // estimate is moved onto the face's exact plane: an offset of a hair would make
         // the sketch miss faces it should meet.
@@ -1009,7 +1060,7 @@ fn topology_view(
         };
         faces.push(FaceInfo {
             id: ids.faces[&id],
-            surface: surface_kind(surface, 0.0),
+            surface: kind,
             accuracy: face_accuracy(surface),
             area,
             centroid,
@@ -1120,17 +1171,11 @@ pub(super) fn face_carriers(app: &AppBody, ids: &Ids) -> KernelResult<Vec<FaceCa
     let carrier = |cat: CatFace| {
         let face = model.face(cat);
         let surface = model.geom().surface(face.surface);
-        let (on_plane, normal) = outward_plane(surface, face.sense, 0.0).map_err(|e| query_error("face_plane", e))?;
+        let (on_plane, normal, kind) =
+            plane_and_kind(surface, face.sense, 0.0).map_err(|e| query_error("face_plane", e))?;
         let axis = cylinder_axis(surface).map_err(|e| query_error("face_axis", e))?;
         let id = ids.faces[&cat];
-        Ok(FaceCarrier {
-            id,
-            surface: surface_kind(surface, 0.0),
-            normal,
-            on_plane,
-            axis,
-            origins: ids.face_origins[&id].clone(),
-        })
+        Ok(FaceCarrier { id, surface: kind, normal, on_plane, axis, origins: ids.face_origins[&id].clone() })
     };
     model.faces_of_body(built.result).into_iter().map(carrier).collect()
 }

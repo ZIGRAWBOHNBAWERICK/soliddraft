@@ -1,11 +1,11 @@
 //! A profile swept up to a chosen face, or to the next one. Up to a chosen face it goes on as well
 //! on a body known only within a tolerance, or on a file's exact body where the exact step has no
-//! answer. Up to the next face needs an exact body.
+//! answer. Up to the next face goes on as well.
 
 use serde_json::json;
 use soliddraft_kernel_api::*;
 
-use crate::{CatallaxKernel, Way, native};
+use crate::{CatallaxKernel, native};
 
 pub(crate) fn extrude(
     kernel: &CatallaxKernel,
@@ -54,15 +54,12 @@ pub(crate) fn extrude(
         // The swept solid's history starts at the profile: the target is only read.
         kernel.operation_reading(state, tag, OpKind::ExtrudeTo, &[profile], &[target], &[], step, way)
     };
-    match limit {
-        ExtrudeLimit::UpToNext => run(Way::Recipe),
-        ExtrudeLimit::UpToFace { .. } => kernel.either_way(&[target], false, run).map_err(|refused| match refused {
-            // A place on the body too thin or too close for the sweep to be told from it.
-            KernelError::Failed { message, .. } if message.starts_with("tolerant.") => KernelError::cannot(
-                "The extrusion could not be built up to that face",
-                "move the sketch a little, pick another face or give it a depth",
-            ),
-            other => other,
-        }),
-    }
+    kernel.either_way(&[target], false, run).map_err(|refused| match refused {
+        // A place on the body too thin or too close for the sweep to be told from it.
+        KernelError::Failed { message, .. } if message.starts_with("tolerant.") => KernelError::cannot(
+            "The extrusion could not be built up to that face",
+            "move the sketch a little, pick another face or give it a depth",
+        ),
+        other => other,
+    })
 }

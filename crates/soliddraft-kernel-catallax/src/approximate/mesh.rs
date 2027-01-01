@@ -6,8 +6,8 @@
 
 use std::collections::HashMap;
 
-use catallax_import::tolerant::native::{NativeLocation, NativeSurface};
 use catallax_numbers::{Decider, Refusal};
+use catallax_shapes::binary64::SurfaceForm;
 
 use super::*;
 
@@ -23,46 +23,39 @@ const INSIDE: [[f64; 3]; 4] = [
     [1.0 / 6.0, 1.0 / 6.0, 2.0 / 3.0],
 ];
 
-/// A face's surface: one the file holds, or one read back from a written body.
-pub(crate) enum Surface<'a> {
-    Held(&'a NativeSurface),
-    Read(Box<NativeSurface>),
+/// A face's surface as the binary64 carrier the engine describes.
+pub(crate) struct Surface {
+    form: SurfaceForm,
+    region: [[f64; 2]; 2],
 }
 
-impl Surface<'_> {
-    fn native(&self) -> &NativeSurface {
-        match self {
-            Self::Held(surface) => surface,
-            Self::Read(surface) => surface,
-        }
+impl Surface {
+    pub(crate) fn of(
+        model: &catallax_topology::Model,
+        face: catallax_topology::FaceId,
+        dec: &mut Decider,
+    ) -> Option<Self> {
+        let surface = model.geom().surface(model.face(face).surface);
+        let form = SurfaceForm::of(surface, dec).ok()?;
+        let region = form.limits().map(|limits| limits.unwrap_or([-1.0e6, 1.0e6]));
+        Some(Self { form, region })
     }
 
     /// The point of the whole surface nearest `point`. A place near it saves work and keeps the
     /// parameters on the same turn.
-    fn foot(&self, point: Vec3, near: Option<NativeLocation>, dec: &mut Decider) -> Result<Option<Foot>, Refusal> {
-        match self.native().project([point.x, point.y, point.z], near, dec).map_err(imported::error) {
-            Ok(found) => {
-                let on = Vec3::from(found.sample.point_mm);
-                Ok(on.distance(point).is_finite().then_some(Foot { point: on, at: found.location }))
-            }
-            Err(refusal) if ran_out(&refusal) => Err(refusal),
-            Err(_) => Ok(None),
-        }
+    fn foot(&self, point: Vec3, near: Option<[f64; 2]>, _dec: &mut Decider) -> Result<Option<Foot>, Refusal> {
+        let found = self.form.nearest(self.region, [point.x, point.y, point.z], near, || true);
+        Ok(found.map(|found| Foot { point: Vec3::from(found.at.p), at: found.at.uv }))
     }
 }
 
 /// Each face's surface by the face's key.
-pub(crate) type Surfaces<'a> = BTreeMap<String, Surface<'a>>;
+pub(crate) type Surfaces = BTreeMap<String, Surface>;
 
 /// The nearest point of a surface, and where on it that is.
 struct Foot {
     point: Vec3,
-    at: NativeLocation,
-}
-
-/// Whether a refusal says the allowance ended, and nothing about the geometry.
-fn ran_out(refusal: &Refusal) -> bool {
-    refusal.code.contains("budget") || refusal.code.contains("deadline")
+    at: [f64; 2],
 }
 
 /// Triangles on their faces: the points, and each triangle's corners and face.
@@ -75,17 +68,21 @@ pub(super) struct Fitted {
 
 /// A side by its corners, lowest first.
 type Side = [usize; 2];
+/// A point on these faces, with the place on each.
+type OnFaces = (Vec3, Vec<[f64; 2]>);
+/// A point on these faces, with the placed points and how far it was off.
+type MiddleFoot = (Vec3, Vec<[f64; 2]>, f64);
 
 fn side(a: usize, b: usize) -> Side {
     [a.min(b), a.max(b)]
 }
 
-struct Net<'a, 's> {
-    surfaces: &'a Surfaces<'s>,
+struct Net<'a> {
+    surfaces: &'a Surfaces,
     keys: Vec<&'a str>,
     points: Vec<Vec3>,
     triangles: Vec<([usize; 3], usize)>,
-    seeds: HashMap<(usize, usize), NativeLocation>,
+    seeds: HashMap<(usize, usize), [f64; 2]>,
     /// How far each corner is from each of its faces.
     corners: HashMap<(usize, usize), Option<f64>>,
     /// How far each side's middle, and each triangle's inside, was found to be.
@@ -94,7 +91,7 @@ struct Net<'a, 's> {
     chord: f64,
 }
 
-impl Net<'_, '_> {
+impl Net<'_> {
     /// The point of these faces nearest `point`: of one face, or where two or more meet.
     fn onto(
         &mut self,
@@ -102,8 +99,8 @@ impl Net<'_, '_> {
         faces: &[usize],
         near: &[usize],
         dec: &mut Decider,
-    ) -> Result<Option<(Vec3, Vec<NativeLocation>)>, Refusal> {
-        let mut seeds: Vec<Option<NativeLocation>> = faces
+    ) -> Result<Option<OnFaces>, Refusal> {
+        let mut seeds: Vec<Option<[f64; 2]>> = faces
             .iter()
             .map(|face| near.iter().find_map(|corner| self.seeds.get(&(*corner, *face)).copied()))
             .collect();
@@ -199,12 +196,7 @@ impl Net<'_, '_> {
 
     /// The point that halves a side, carried onto its faces, and how far the side's own
     /// middle is from it.
-    fn middle(
-        &mut self,
-        pair: Side,
-        faces: &[usize],
-        dec: &mut Decider,
-    ) -> Result<Option<(Vec3, Vec<NativeLocation>, f64)>, Refusal> {
+    fn middle(&mut self, pair: Side, faces: &[usize], dec: &mut Decider) -> Result<Option<MiddleFoot>, Refusal> {
         let middle = (self.points[pair[0]] + self.points[pair[1]]) * 0.5;
         Ok(self.onto(middle, faces, &pair, dec)?.map(|(on, at)| (on, at, on.distance(middle))))
     }
@@ -310,7 +302,7 @@ impl Net<'_, '_> {
         pair: Side,
         faces: &[usize],
         on: Vec3,
-        at: &[NativeLocation],
+        at: &[[f64; 2]],
         off: f64,
     ) {
         let [a, b] = pair.map(|corner| self.points[corner]);
@@ -416,7 +408,7 @@ fn closing(positions: &[Vec3], triangles: &[[usize; 3]]) -> Option<(Vec<usize>, 
 
 /// The display's triangles brought to within `chord` of `surfaces` where they allow, and
 /// measured there.
-pub(super) fn fit(sample: &Sample, surfaces: &Surfaces<'_>, chord: f64, dec: &mut Decider) -> Result<Fitted, Refusal> {
+pub(super) fn fit(sample: &Sample, surfaces: &Surfaces, chord: f64, dec: &mut Decider) -> Result<Fitted, Refusal> {
     let positions: Vec<Vec3> = sample.positions.iter().copied().map(Vec3::from).collect();
     let corners: Vec<[usize; 3]> = sample.triangles.iter().map(|t| t.vertices).collect();
     // An open display is written whole.

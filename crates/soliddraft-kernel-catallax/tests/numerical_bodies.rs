@@ -133,10 +133,13 @@ fn an_edge_edit_goes_on_from_a_numerical_body_and_stays_approximate() {
     let hollow = k.shell(&OpTag::new("shell"), body, &[], 1.0).unwrap().body;
     let volume = k.mass_properties(hollow).unwrap().volume;
     assert!((volume - (480.0 - 8.0 * 6.0 * 4.0)).abs() < 1e-3, "{volume}");
-    // A step that has no way on from such a body still says so.
-    let thicken = Thicken { faces: vec![topology.faces[0].id], thickness: 1.0, side: ThickenSide::Front };
-    let error = k.thicken(&OpTag::new("thicken"), body, &thicken).unwrap_err().to_string();
-    assert!(error.contains(AFTER_APPROXIMATE_BODY), "{error}");
+    // A flat face thickens from such a body as it stands, and stays approximate.
+    let top = topology.faces.iter().find(|face| face.normal == Some(Vec3::Z)).unwrap().id;
+    let thicken = Thicken { faces: vec![top], thickness: 1.0, side: ThickenSide::Front };
+    let thickened = k.thicken(&OpTag::new("thicken"), body, &thicken).unwrap().body;
+    assert!(matches!(k.body_accuracy(thickened).unwrap(), BodyAccuracy::Approximate { .. }));
+    let volume = k.mass_properties(thickened).unwrap().volume;
+    assert!((volume - 80.0).abs() < 1e-3, "{volume}");
     // A command that only reads the body adds no feature on a model body either.
     let carriers = k.face_carriers(body).unwrap();
     assert!(!carriers.is_empty());

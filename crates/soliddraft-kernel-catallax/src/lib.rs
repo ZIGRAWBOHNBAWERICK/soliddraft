@@ -1034,6 +1034,7 @@ impl CatallaxKernel {
                 | OpKind::Draft
                 | OpKind::Split
                 | OpKind::ExtrudeTo
+                | OpKind::Thicken
                 | OpKind::Bend
                 | OpKind::Twist
         );
@@ -2168,6 +2169,18 @@ fn build_error(op: OpKind, error: Error) -> KernelError {
     if op == OpKind::Sweep {
         return sweep::refusal(error.code());
     }
+    if op == OpKind::Thicken && error.code() == "tolerant.thicken" {
+        return KernelError::cannot(
+            "Thicken cannot add a wall to a curved face or a face written as a spline sheet",
+            "pick a flat face with straight edges",
+        );
+    }
+    if op == OpKind::ExtrudeTo && error.code() == "extrude.no-finite-cap" {
+        return KernelError::cannot(
+            "The extrusion does not meet a next face all the way round",
+            "pick a face limit or give it a depth",
+        );
+    }
     if matches!(op, OpKind::Offset | OpKind::Thicken) {
         return distance::refusal(op, error.code());
     }
@@ -3264,10 +3277,15 @@ impl Kernel for CatallaxKernel {
 
     fn thicken(&self, tag: &OpTag, body: BodyId, params: &Thicken) -> KernelResult<OpResult> {
         self.observe("thicken", || {
-            let state = self.state()?;
-            let solid = state.feature_solid(body)?;
-            let operation = distance::thicken(state.step(body)?, params, |face| solid.face_ref(face, body))?;
-            self.native(state, tag, OpKind::Thicken, body, &[body], operation, None, &[], Way::Recipe)
+            self.either_way(&[body], false, |way| {
+                let refs = self.face_edit_refs(body, &params.faces, way)?;
+                let state = self.state()?;
+                let mut refs = refs.into_iter();
+                let operation = distance::thicken(state.step(body)?, params, |_| {
+                    refs.next().ok_or_else(|| KernelError::InvalidInput("Select at least one face to thicken".into()))
+                })?;
+                self.native(state, tag, OpKind::Thicken, body, &[body], operation, None, &[], way)
+            })
         })
         .map_err(|error| match error {
             KernelError::Unavailable(_) => distance::refusal(OpKind::Thicken, ""),

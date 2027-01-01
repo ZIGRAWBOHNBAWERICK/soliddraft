@@ -7,7 +7,7 @@ use crate::{CatallaxKernel, Outcome, RequestPolicy, build, numerical, query_erro
 use catallax_iges::{IgesAppearance, IgesError};
 use catallax_import::tolerant::Error as ImportError;
 use catallax_import::tolerant::edit::write_iges;
-use catallax_import::tolerant::opened::{BodyView, OpenedStep, open_step};
+use catallax_import::tolerant::opened::{OpenedStep, open_step};
 use catallax_numbers::{Answer, Rational, Refusal};
 use catallax_recipe::StepId;
 use serde_json::json;
@@ -188,7 +188,7 @@ fn one_file(kernel: &CatallaxKernel, bodies: &[BodyId]) -> KernelResult<Arc<Open
         places.sort_unstable();
         // A healed body is its checked model, which the file it came from does not hold.
         if places.iter().copied().eq(0..first.bodies().len())
-            && !places.iter().any(|&place| matches!(first.body(place), Some(BodyView::Certified { .. })))
+            && !places.iter().any(|&place| first.exact(place).is_some())
         {
             return Ok(first.clone());
         }

@@ -10,10 +10,10 @@
 //! The names those stand for, with what made each face, are the ones the body here carries.
 
 use catallax_features::TolerantEvaluation;
+use catallax_import::tolerant::Filled;
 use catallax_import::tolerant::edit::EditSolid;
-use catallax_import::tolerant::opened::{BodyView, OpenedStep};
+use catallax_import::tolerant::opened::{OpenedStep, Tier};
 use catallax_recipe::{EdgeName, Origin as Named, Role, StepId};
-use catallax_topology::Model;
 
 use super::*;
 
@@ -32,44 +32,19 @@ pub(super) struct Opened {
     pub written: Option<Arc<Vec<u8>>>,
     /// The faces the file has and the body does not, as they could not be read, with why.
     pub left_out: Vec<(FaceId, String)>,
+    /// Whether every body of the file that is held is a surface body.
+    pub sheet: bool,
 }
 
 impl Opened {
-    /// The checked model of a healed import.
-    pub fn healed(&self) -> Option<(&Model, catallax_topology::BodyId)> {
-        match (&self.bodies[..], self.view(0)) {
-            ([_], Some(BodyView::Certified { model, body })) => Some((model, body)),
-            _ => None,
-        }
-    }
-
     /// Whether the body is surfaces that close nothing.
     pub fn is_sheet(&self) -> bool {
-        self.bodies.iter().all(|index| match self.file.body(*index) {
-            Some(BodyView::Certified { model, body }) => model.body(body).kind == catallax_topology::BodyKind::Surface,
-            Some(BodyView::Numerical(body)) => body.kind() == catallax_topology::BodyKind::Surface,
-            Some(BodyView::Tolerant { import, body }) => {
-                import.bodies()[body].kind() == catallax_topology::BodyKind::Surface
-            }
-            _ => false,
-        })
-    }
-
-    /// The numerical definition of a body that has one.
-    pub fn numerical(&self) -> Option<&Admission> {
-        match (&self.bodies[..], self.view(0)) {
-            ([_], Some(BodyView::Numerical(body))) => Some(body),
-            _ => None,
-        }
+        self.sheet
     }
 
     /// The largest tolerance of the body, in millimetres.
     pub fn tolerance(&self) -> f64 {
         self.bodies.iter().map(|index| imported_tolerance(&self.file, *index)).fold(0.0, f64::max)
-    }
-
-    fn view(&self, place: usize) -> Option<BodyView<'_>> {
-        self.file.body(*self.bodies.get(place)?)
     }
 }
 
@@ -96,57 +71,60 @@ pub(super) struct Outline {
 }
 
 impl Outline {
-    pub fn of(opened: &OpenedStep, bodies: &[usize]) -> Self {
+    pub fn of(opened: &OpenedStep, bodies: &[usize], dec: &mut Decider) -> KernelResult<Self> {
         let mut outline = Outline::default();
         for index in bodies {
-            match opened.body(*index) {
-                Some(BodyView::Tolerant { import, body }) => outline.tolerant(import.bodies()[body].definition()),
-                Some(BodyView::Numerical(body)) => outline.numerical(body.definition()),
-                _ => {}
-            }
+            let filled =
+                opened.solid(*index, dec).map_err(|error| crate::query_error("outline", imported::error(error)))?;
+            outline.filled(filled);
         }
-        outline
+        Ok(outline)
     }
 
-    fn tolerant(&mut self, definition: &catallax_import::tolerant::TolerantBody) {
-        let faces = || definition.shells().iter().flat_map(|shell| &shell.faces);
-        let used: BTreeSet<usize> =
-            faces().flat_map(|face| &face.loops).flat_map(|boundary| &boundary.edges).map(|usage| usage.edge).collect();
-        let corners: BTreeSet<usize> = used
-            .iter()
-            .flat_map(|edge| definition.edges()[*edge].vertices)
-            .chain(faces().flat_map(|face| &face.loops).filter_map(|boundary| boundary.vertex))
+    fn filled(&mut self, filled: &Filled) {
+        let model = &filled.model;
+        let body = filled.body;
+        let first_corner = self.vertices.len();
+        let vertices: BTreeMap<catallax_topology::VertexId, usize> = model
+            .vertices_of_body(body)
+            .into_iter()
+            .enumerate()
+            .map(|(place, vertex)| (vertex, first_corner + place))
             .collect();
-        let (first_edge, first_corner) = (self.edges.len(), self.vertices.len());
-        let places = |used: &BTreeSet<usize>, first: usize| -> BTreeMap<usize, usize> {
-            used.iter().enumerate().map(|(place, index)| (*index, first + place)).collect()
-        };
-        let (edges, vertices) = (places(&used, first_edge), places(&corners, first_corner));
-        self.faces.extend(faces().map(|face| OutlineFace {
-            key: face.name.clone(),
-            edges: face.loops.iter().flat_map(|boundary| &boundary.edges).map(|usage| edges[&usage.edge]).collect(),
+        self.vertices.extend(model.vertices_of_body(body).into_iter().map(|vertex| {
+            let point = model.geom().approx_point(model.vertex(vertex).point);
+            (imported::entity_key(vertex.index()), Vec3::from(point))
         }));
-        self.edges.extend(used.iter().map(|edge| {
-            let edge = &definition.edges()[*edge];
-            OutlineEdge { key: edge.name.clone(), ends: edge.vertices.iter().map(|vertex| vertices[vertex]).collect() }
-        }));
-        self.vertices.extend(corners.iter().map(|vertex| {
-            let vertex = &definition.vertices()[*vertex].source;
-            (vertex.name.clone(), position(&vertex.point))
-        }));
-    }
-
-    fn numerical(&mut self, definition: &catallax_app::NumericalDefinition) {
-        let (first_edge, first_corner) = (self.edges.len(), self.vertices.len());
-        self.faces.extend(definition.faces.iter().map(|face| OutlineFace {
-            key: face.key.clone(),
-            edges: face.loops.iter().flatten().map(|trim| first_edge + trim.edge).collect(),
-        }));
-        self.edges.extend(definition.edges.iter().map(|edge| OutlineEdge {
-            key: edge.key.clone(),
-            ends: edge.vertices.iter().map(|vertex| first_corner + vertex).collect(),
-        }));
-        self.vertices.extend(definition.vertices.iter().map(|v| (v.key.clone(), position(&v.position))));
+        let edges: BTreeMap<catallax_topology::EdgeId, usize> = filled
+            .edges
+            .iter()
+            .filter_map(|(name, edge)| {
+                let edge = (*edge)?;
+                let place = self.edges.len();
+                let edge_info = model.edge(edge);
+                let ends = [edge_info.start, edge_info.end]
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|vertex| vertices.get(&vertex).copied())
+                    .collect();
+                self.edges.push(OutlineEdge { key: name.clone(), ends });
+                Some((edge, place))
+            })
+            .collect();
+        for (name, face) in &filled.faces {
+            let mut face_edges = Vec::new();
+            for boundary in &model.face(*face).loops {
+                if let catallax_topology::Loop::Coedges(coedges) = model.loop_(*boundary) {
+                    for coedge in coedges {
+                        let edge = model.coedge(*coedge).edge;
+                        if let Some(place) = edges.get(&edge) {
+                            face_edges.push(*place);
+                        }
+                    }
+                }
+            }
+            self.faces.push(OutlineFace { key: name.clone(), edges: face_edges });
+        }
     }
 
     fn corners(&self, edge: usize) -> Vec<Vec3> {
@@ -285,26 +263,16 @@ impl Approximate {
         if self.kind() == BodyKind::Sheet {
             return Err(feature_after());
         }
-        if let Geometry::Opened(opened) = &self.geometry
-            && opened.healed().is_none()
-        {
+        if let Geometry::Opened(opened) = &self.geometry {
             let others = opened.bodies.len() < opened.file.bodies().len();
             let only = others.then(|| opened.file.source().bodies()[opened.bodies[0]].name().to_owned());
             return Ok(Input { file: opened.file.clone(), only, faces: self.faces.clone() });
         }
         let written = on_request_allowance(RequestPolicy::Edit, "write_body", |dec| {
-            let healed = if let Geometry::Opened(opened) = &self.geometry { opened.healed() } else { None };
-            let solid = match healed {
-                Some((model, body)) => EditSolid::of_model(model, body, dec)?,
-                None => {
-                    let step = StepId::new("part").expect("a step name");
-                    let origins =
-                        |key: &str| vec![Named { step: step.clone(), role: Role::Imported { key: key.to_owned() } }];
-                    let body = self.body().map_err(|_| Refusal::new(INCOMPLETE, "the body has no definition"))?;
-                    EditSolid::of_numerical(body, &origins, dec)?
-                }
-            };
-            solid.publish(dec)
+            let step = StepId::new("part").expect("a step name");
+            let origins = |key: &str| vec![Named { step: step.clone(), role: Role::Imported { key: key.to_owned() } }];
+            let body = self.body().map_err(|_| Refusal::new(INCOMPLETE, "the body has no definition"))?;
+            EditSolid::of_numerical(body, &origins, dec)?.publish(dec)
         })
         .map_err(|refusal| crate::query_error("write_body", refusal))?;
         // The faces of the file by the face each is. A model gives the pieces of one face of
@@ -321,7 +289,7 @@ impl Approximate {
         for (key, mut there) in pieces {
             there.sort_by_key(|face| listed(face));
             let mut here: Vec<&String> = match self.faces.get_key_value(&key) {
-                Some((exactly, _)) if !matches!(self.geometry, Geometry::Opened(_)) => vec![exactly],
+                Some((exactly, _)) => vec![exactly],
                 _ => self.faces.keys().filter(|own| own.split('/').next() == Some(key.as_str())).collect(),
             };
             here.sort_by_key(|face| listed(face));
@@ -527,7 +495,14 @@ impl Approximate {
     ) -> KernelResult<(Self, HistoryRecord)> {
         let file = evaluation.opened().clone();
         let bodies: Vec<usize> = (0..file.bodies().len()).collect();
-        let outline = Outline::of(&file, &bodies);
+        let mut sheet_dec = Decider::default();
+        let sheet = bodies.iter().all(|index| {
+            file.bodies().get(*index).is_some_and(|body| body.tier() == Tier::SurfaceBody)
+                && file
+                    .solid(*index, &mut sheet_dec)
+                    .is_ok_and(|filled| filled.model.body(filled.body).kind == catallax_topology::BodyKind::Surface)
+        });
+        let outline = Outline::of(&file, &bodies, &mut Decider::default())?;
         if outline.faces.is_empty() {
             return Err(KernelError::Unsupported(NOTHING_LEFT.into()));
         }
@@ -685,7 +660,7 @@ impl Approximate {
         let file_mm = step.before.iter().filter_map(|before| before.file_mm).max_by(f64::total_cmp);
         let written = evaluation.step_bytes().map(|bytes| Arc::new(bytes.to_vec()));
         let made = Approximate {
-            geometry: Geometry::Opened(Opened { file, bodies, written, left_out: Vec::new() }),
+            geometry: Geometry::Opened(Opened { file, bodies, written, left_out: Vec::new(), sheet }),
             recipe_built: false,
             rounding_mm: None,
             recipe_origins: BTreeMap::new(),
@@ -722,7 +697,12 @@ impl Approximate {
         next: &mut u64,
     ) -> Self {
         let file = Arc::clone(&stated.opened);
-        let outline = Outline::of(&file, &[0]);
+        let mut sheet_dec = Decider::default();
+        let sheet = file.bodies().first().is_some_and(|body| body.tier() == Tier::SurfaceBody)
+            && file
+                .solid(0, &mut sheet_dec)
+                .is_ok_and(|filled| filled.model.body(filled.body).kind == catallax_topology::BodyKind::Surface);
+        let outline = Outline::of(&file, &[0], &mut Decider::default()).unwrap_or_default();
         let mut id = || {
             *next += 1;
             *next
@@ -758,6 +738,7 @@ impl Approximate {
                 bodies: vec![0],
                 written: Some(Arc::new(stated.bytes.clone())),
                 left_out: Vec::new(),
+                sheet,
             }),
             recipe_built: false,
             rounding_mm: None,
@@ -783,8 +764,10 @@ impl Approximate {
         let mut pieces = BTreeMap::new();
         if let Geometry::Opened(opened) = &self.geometry {
             for piece in &opened.bodies {
-                for face in Outline::of(&opened.file, &[*piece]).faces {
-                    pieces.extend(self.faces.get(&face.key).map(|own| (*own, *piece)));
+                if let Ok(outline) = Outline::of(&opened.file, &[*piece], &mut Decider::default()) {
+                    for face in outline.faces {
+                        pieces.extend(self.faces.get(&face.key).map(|own| (*own, *piece)));
+                    }
                 }
             }
         }

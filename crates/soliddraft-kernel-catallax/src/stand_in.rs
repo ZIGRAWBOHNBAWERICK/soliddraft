@@ -14,9 +14,7 @@ pub(crate) fn numerical(
     outcome: EvaluatedApplicationOutcome,
     recipe: &Recipe,
 ) -> Result<EvaluatedApplicationOutcome, Refusal> {
-    let original = match outcome {
-        EvaluatedApplicationOutcome::Model(body) => body,
-    };
+    let EvaluatedApplicationOutcome::Model(original) = outcome;
     if original.checkpoint().is_none() {
         return Ok(EvaluatedApplicationOutcome::Model(original));
     }

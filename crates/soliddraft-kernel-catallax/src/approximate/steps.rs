@@ -135,6 +135,10 @@ impl Outline {
     }
 }
 
+/// The opened file a tolerant body goes on from, the solid meant where it holds others, and
+/// its faces by their names in that file.
+type StandingFile = (Arc<OpenedStep>, Option<String>, BTreeMap<String, FaceId>);
+
 /// A body a step went on from as it stood, with the step that stands for it in the recipe.
 pub(crate) struct Before {
     pub step: String,
@@ -176,7 +180,7 @@ fn listed(key: &str) -> (u64, usize) {
 impl Approximate {
     /// The body as a step goes on from it: its opened file, the solid meant where it holds
     /// others, and its faces by their names in that file.
-    pub(crate) fn standing_file(&self) -> KernelResult<(Arc<OpenedStep>, Option<String>, BTreeMap<String, FaceId>)> {
+    pub(crate) fn standing_file(&self) -> KernelResult<StandingFile> {
         if self.kind() == BodyKind::Sheet {
             return Err(feature_after());
         }

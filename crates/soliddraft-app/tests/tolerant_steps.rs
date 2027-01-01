@@ -365,7 +365,7 @@ fn what_cannot_be_done_on_a_tolerant_part_says_so() {
     let depth = part.doc.undo_depth();
     for (tool, input, says) in [
         ("shell", json!({ "open_faces": [top], "thickness": 7 }), "too thick"),
-        ("fill", json!({ "face": top }), "known only within a tolerance"),
+        ("imprint", json!({ "path": { "start": [-5, -8, 6], "end": [-5, 8, 6] } }), "known only within a tolerance"),
         ("hole", json!({ "face": top, "points": [[40, 0, 6]], "diameter": 2 }), "does not meet the part"),
         ("fillet", json!({ "edges": [edge], "radius": 30 }), "radius"),
     ] {
@@ -957,6 +957,16 @@ fn an_opened_part_is_thickened_flat_and_extruded_up_to_next() {
     assert_eq!(reopened.names(), part.names());
 }
 
+/// A flat face of an opened part with four straight edges fills again and keeps the body.
+#[test]
+fn an_opened_part_fills_a_flat_face_again() {
+    let mut part = Part::opened("fill", BLOCK);
+    let side = part.face(Vec3::X);
+    part.ok("fill", json!({ "face": side }));
+    part.is("filled", WHOLE);
+    assert_eq!(part.reopened().names(), part.names());
+}
+
 /// One modelling command offered on a part: its setup, then the command itself.
 struct Offered {
     name: &'static str,
@@ -1242,8 +1252,8 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
             name: "fill face",
             prep: no_prep,
             offer: |part| {
-                let top = part.face(Vec3::Z);
-                part.call("fill", json!({ "face": top }))
+                let side = part.face(-Vec3::X);
+                part.call("fill", json!({ "face": side }))
             },
         },
         Offered {
@@ -1390,12 +1400,12 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
             .map(String::as_str)
             .unwrap_or_else(|| panic!("{label}: {name}"))
     }
-    for name in ["loft from a face", "wrap", "fill face", "imprint body", "imprint path"] {
+    for name in ["loft from a face", "wrap", "imprint body", "imprint path"] {
         let said = refusal(&refusals, "opened", name);
         assert!(said.contains("known only within a tolerance"), "opened, {name}: wrong cause: {said}");
         assert!(!said.contains("add it before"), "opened, {name}: impossible next step: {said}");
     }
-    for name in ["loft from a face", "wrap", "fill face", "imprint body", "imprint path"] {
+    for name in ["loft from a face", "wrap", "imprint body", "imprint path"] {
         let said = refusal(&refusals, "fitted round", name);
         assert!(said.contains("known only within a tolerance"), "fitted round, {name}: wrong cause: {said}");
     }
@@ -1433,7 +1443,7 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
         assert_eq!(results.get(&("opened", name)), Some(&true), "opened: {name}");
     }
     for label in ["opened", "fitted round"] {
-        for name in ["bend", "twist", "extrude up to next", "thicken"] {
+        for name in ["bend", "twist", "extrude up to next", "thicken", "fill face"] {
             assert_eq!(results.get(&(label, name)), Some(&true), "{label}: {name}");
         }
     }

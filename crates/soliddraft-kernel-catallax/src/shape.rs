@@ -324,12 +324,19 @@ pub(super) fn apply(
         },
         ShapeEdit::FillFace { face } => {
             let face = face.ok_or_else(|| KernelError::InvalidInput("Pick the face to fill".into()))?;
-            let solid = state.feature_solid(target)?;
-            // Catallax fills the one face a pattern of origins matches.
-            let catallax_recipe::FaceRef { face: Some(face), near: None, .. } = solid.face_ref(face, target)? else {
-                return Err(face_in_pieces());
-            };
-            Operation::Fill { boundary: None, body: Some(body), face: Some(face) }
+            drop(state);
+            return kernel.either_way(&[target], false, |way| {
+                let refs = kernel.face_edit_refs(target, &[face], way)?;
+                let Ok([face]) = <[_; 1]>::try_from(refs) else { return Err(face_in_pieces()) };
+                // Catallax fills the one face a pattern of origins matches.
+                let catallax_recipe::FaceRef { face: Some(face), near: None, .. } = face else {
+                    return Err(face_in_pieces());
+                };
+                let state = kernel.state()?;
+                let body = state.step(target)?;
+                let native = Operation::Fill { boundary: None, body: Some(body), face: Some(face) };
+                kernel.native(state, tag, op, target, &[target], native, None, &[], way)
+            });
         }
         ShapeEdit::Fill { .. } => {
             return Err(KernelError::InvalidInput("A filled path is a body of its own".into()));

@@ -299,7 +299,7 @@ impl CatallaxKernel {
             let name = opened.source().bodies()[index].name();
             // What the read measured says nothing of an exact body.
             let record = RepairRecord { tolerant: None, ..self.read_record(request, None, opened)? };
-            self.build_imported_body(OpKind::ImportStep, tag, request, record, name).map(Some)
+            self.build_imported_body(OpKind::ImportStep, tag, request, record, name, None).map(Some)
         };
         let share = if wanted { ASKED_EXACT_WORK } else { BUILD_WORK };
         let taken_too_long = || KernelError::cannot("Making this body exact takes too much work", KEEP);

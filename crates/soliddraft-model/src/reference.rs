@@ -32,8 +32,8 @@ use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::{
-    CurveKind, EdgeId, EdgeInfo, FaceAccuracy, FaceCarrier, FaceId, FaceInfo, FaceRole, HolePart, Lookup, Origin,
-    SurfaceKind, Topology, Vec3, VertexId,
+    CurveKind, EdgeId, EdgeInfo, FaceCarrier, FaceId, FaceInfo, FaceRole, HolePart, Lookup, Origin, SurfaceKind,
+    Topology, Vec3, VertexId,
 };
 use soliddraft_sketch::EntityId;
 
@@ -1441,10 +1441,9 @@ pub(crate) fn name_edge(edge: EdgeId, view: &View, names: &NameMap) -> Result<Ed
     }
     // A file can give two faces several common edges of any kind, such as both halves of a rim.
     let imported = [a, b].iter().all(|id| {
-        view.topology.face(**id).is_some_and(|face| {
-            face.accuracy != FaceAccuracy::Exact
-                && face.origins.iter().any(|origin| matches!(origin.role, FaceRole::Imported { .. }))
-        })
+        view.topology
+            .face(**id)
+            .is_some_and(|face| face.origins.iter().any(|origin| matches!(origin.role, FaceRole::Imported { .. })))
     });
     if (imported
         || matches!(

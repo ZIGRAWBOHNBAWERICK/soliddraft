@@ -24,6 +24,7 @@ mod frames;
 pub mod gpu_preview;
 mod identity;
 mod iges;
+mod iges_planes;
 mod import;
 mod lattice;
 mod loft;
@@ -1035,6 +1036,7 @@ impl CatallaxKernel {
                 | OpKind::Split
                 | OpKind::ExtrudeTo
                 | OpKind::Thicken
+                | OpKind::Fill
                 | OpKind::Bend
                 | OpKind::Twist
         );

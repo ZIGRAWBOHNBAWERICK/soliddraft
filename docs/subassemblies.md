@@ -49,9 +49,9 @@ closed form of the loops, saves, reopens and checks interference across every pa
 An ordered list of distinct part occurrences placed directly in the root, the new file's
 path, and which of the parts gives the new file its frame. This version forms:
 
-- part components of the root, not sub-assemblies or pattern members;
-- in their default state: not hidden or suppressed, without an assembly colour, a display
-  quality of their own, overrides, an explode step, a cut or a pattern seeded on them, in
+- part components of the root, or parts placed directly inside one sub-assembly of the root,
+  not sub-assemblies or pattern members, and not parts from different sub-assemblies or levels;
+- in their default state: not hidden or suppressed, without an assembly colour, a display quality of their own, overrides, an explode step, a cut or a pattern seeded on them, in
   an assembly without configurations of its own. A part placed in one of its configurations
   moves with that choice: its source keeps the configuration;
 - with mates the new file can hold whole: a Coincident between two chosen parts moves, and
@@ -176,6 +176,5 @@ box, the mates it takes part in and the motions it keeps.
 
 ## Limits for later batches
 
-Forming from inside a sub-assembly, sub-assemblies or pattern members as selected
-occurrences, configurations, values passed into a sub-assembly, and dissolving or
-reorganising a tree (M10).
+Sub-assemblies or pattern members as selected occurrences, configurations, values passed
+into a sub-assembly, and dissolving or reorganising a tree (M10).

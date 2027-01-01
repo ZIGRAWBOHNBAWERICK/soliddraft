@@ -161,7 +161,7 @@ Opening a STEP file that holds an assembly makes a SolidDraft assembly. The code
 
 - Each distinct part becomes one `.dwprt` holding its own STEP file, imported as any part is. Each sub-assembly becomes a `.dwasm`, and each occurrence a component with the instance's name and placement. Components get no mates: they stay where the file puts them until you move or mate them.
 - The product name names the file (cut to 120 bytes, with `_` before a name Windows keeps for a device), the product id is the part's "Part number" property, and the part's colour is its appearance. A sub-assembly's product id is kept in its `import.json`.
-- A part that cannot be read and a mirrored or scaled copy are left out and named in the status line and the Import report. The rest opens.
+- A part that cannot be read is left out and named in the status line and the Import report. A mirrored copy arrives as its own mirrored part that names the part it mirrors, and a scaled copy as its own part at its true size; both keep the occurrence's name, place and colour. The rest opens.
 - In the window the assembly shows at once, unsaved, and nothing is asked or written. Its parts are held in memory, where every command finds them: they are moved, hidden, mated, cut, checked, edited in context and exported like saved ones. The first save asks for one place and writes the assembly there with its files in a new `<name>.parts` folder beside it (`AssemblyDocument::save_with_members`). A save that fails leaves nothing. The browser downloads the same files as one zip, and File > Open takes that zip back. An assembly that has parts and no file yet counts as unsaved (`AssemblyDocument::is_unsaved`): closing it, opening another in its place, New assembly and closing the window or the page ask first. No recovery copy of an assembly is kept, so a crash loses it; the STEP file is untouched.
 - Whatever deserves a word is said in one notice over the view: parts that are not exact, a part that came in as surfaces, something left out, and, for a saved assembly, a file that is missing. It covers nothing that has to be answered, and OK puts it away. A file is known again by the hash of what is in it (the `files_told` setting), so its notice does not come back.
 - The command line and the MCP tool write at once instead, to the assembly they are given. Nothing else is replaced, and an import that fails leaves nothing. The command line replaces an existing assembly only with `--replace`, the MCP tool only with `replace: true`.
@@ -171,7 +171,7 @@ Opening a STEP file that holds an assembly makes a SolidDraft assembly. The code
 
 **Names.** A part or assembly still in the file its import wrote keeps the product name and id the STEP file gave it; an assembly also keeps them while its file has that name. Saved under another name, it is exported under the file's name. The file has no [precision report](#step-precision-reports).
 
-PMI that belongs to an assembly, configurations, tessellated STEP and assemblies whose parts are in other files are not read.
+PMI that belongs to an assembly is read with the assembly: its notes are shown with the assembly's manufacturing information, and its notes, sizes and tolerances are kept on save and written back to STEP. Configurations, tessellated STEP and assemblies whose parts are in other files are not read.
 
 ## Import report
 

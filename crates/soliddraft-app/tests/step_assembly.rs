@@ -677,8 +677,10 @@ fn product_definition_of(text: &str, name: &str) -> String {
 fn with_root_pmi(source: Vec<u8>) -> Vec<u8> {
     let text = String::from_utf8(source).unwrap();
     let pd = product_definition_of(&text, "Root");
-    let unit = entity_with(&text, "LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.)");
-    let context = entity_with(&text, "GEOMETRIC_REPRESENTATION_CONTEXT(3)");
+    let unit = entity_with(&text, "LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.)")
+        .trim_start_matches('#')
+        .to_owned();
+    let context = entity_with(&text, "GEOMETRIC_REPRESENTATION_CONTEXT(3)").trim_start_matches('#').to_owned();
     let max = text
         .lines()
         .filter_map(|line| {

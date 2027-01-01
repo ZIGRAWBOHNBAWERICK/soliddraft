@@ -407,7 +407,6 @@ impl Approximate {
             vertices: changes(&vertices, std::iter::empty(), None),
             face_roles: vec![],
         });
-        let stated = Some(within(body));
         Self {
             geometry: Geometry::Direct(Arc::new(solid)),
             recipe_built: false,

@@ -496,14 +496,15 @@ impl Approximate {
         step: &Step<'_>,
         next: &mut u64,
     ) -> KernelResult<(Self, HistoryRecord)> {
-        let published;
-        let file = if let Some(file) = body.opened() {
-            file.clone()
+        let published = if body.opened().is_some() {
+            None
         } else {
-            published = Some(
-                body.publish(&mut Decider::default()).map_err(|refusal| crate::query_error("write_body", refusal))?,
-            );
-            published.as_ref().expect("just published").opened.clone()
+            Some(body.publish(&mut Decider::default()).map_err(|refusal| crate::query_error("write_body", refusal))?)
+        };
+        let file = match (&published, body.opened()) {
+            (_, Some(file)) => file.clone(),
+            (Some(published), None) => published.opened.clone(),
+            (None, None) => unreachable!("just handled"),
         };
         let bodies: Vec<usize> = (0..file.bodies().len()).collect();
         let mut sheet_dec = Decider::default();

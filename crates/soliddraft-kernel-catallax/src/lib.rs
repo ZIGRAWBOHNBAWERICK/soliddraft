@@ -1137,17 +1137,13 @@ impl CatallaxKernel {
             &stand_in,
         )
         .map_err(|error| tolerance_refusal(op, approximate_parent.as_deref(), approximate_from_file, error));
-        // An approximate input never yields a body passed off as exact, and a recipe that gave
-        // up its own construction leaves the step to the body as it stands.
-        let built = built.and_then(|built| match built.0 {
-            Outcome::Exact(_) if approximate_parent.is_some() => Err(approximate::feature_after()),
-            Outcome::Tolerant(_) if by_recipe && approximate_parent.is_some() => Err(approximate::feature_after()),
-            _ => Ok(built),
-        });
         // A build made here is kept for hand-over outside the lock; an offered one is not.
         let kept = match &built {
             Ok((Outcome::Exact(app), _, key, _, _)) if keeping && matches!(app.checkpoint, Exact::Checkpoint(_)) => {
                 Some((key.clone(), handover::write(app.checkpoint.built())?))
+            }
+            Ok((Outcome::Model(model), _, key, _, _)) if keeping && let Some(checkpoint) = model.checkpoint() => {
+                Some((key.clone(), handover::write(checkpoint.built())?))
             }
             _ => None,
         };
@@ -1158,7 +1154,7 @@ impl CatallaxKernel {
             list.push((key, bytes, None));
         }
         if matches!(&built, Ok((Outcome::Exact(app), _, _, _, _)) if matches!(app.checkpoint, Exact::Checkpoint(_)))
-            || matches!(&built, Ok((Outcome::Model(_) | Outcome::Tolerant(_), _, _, _, _)))
+            || matches!(&built, Ok((Outcome::Model(_), _, _, _, _)))
         {
             state.fresh += 1;
         }
@@ -1883,8 +1879,9 @@ fn build(
     })?;
     // Checked before anything else reads the build, so no stand-in hides it.
     if op == OpKind::Fillet
-        && let EvaluatedApplicationOutcome::Exact(app) = &outcome
-        && let Some(refusal) = stopped_short(app.checkpoint.built(), input["result"].as_str().unwrap_or_default())
+        && let EvaluatedApplicationOutcome::Model(model) = &outcome
+        && let Some(checkpoint) = model.checkpoint()
+        && let Some(refusal) = stopped_short(checkpoint.built(), input["result"].as_str().unwrap_or_default())
     {
         return Err(refusal);
     }
@@ -3106,7 +3103,6 @@ impl Kernel for CatallaxKernel {
             let empty = match &evaluated.app {
                 Outcome::Exact(app) => is_empty(app),
                 Outcome::Model(model) => model.counts().faces == 0,
-                Outcome::Tolerant(_) => false,
             };
             if empty {
                 Ok(())

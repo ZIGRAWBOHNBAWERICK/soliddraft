@@ -16,9 +16,8 @@ use soliddraft_assembly::{
 use soliddraft_assistant::{Caller, tools::call_checked};
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
 use soliddraft_kernel_api::{Kernel, StepComponent, StepContent, StepDefinition, StepStructure};
-use soliddraft_materials::{Appearance, Srgb};
+use soliddraft_materials::Srgb;
 use soliddraft_model::Document as PartDocument;
-use soliddraft_model::AppearanceTarget;
 
 const TWO: &[u8] = include_bytes!("../../../ci/fixtures/import/two-blocks-5um.step");
 
@@ -610,6 +609,28 @@ fn mapped_assembly(pin: &[u8]) -> Vec<u8> {
     out.into_bytes()
 }
 
+/// The STEP file with one surface colour painted on its solid.
+fn painted_step(step: Vec<u8>, [r, g, b]: [u8; 3]) -> Vec<u8> {
+    let file = String::from_utf8(step).unwrap();
+    let solid = entity_id(&file, "MANIFOLD_SOLID_BREP(");
+    let context = entity_with(&file, "GEOMETRIC_REPRESENTATION_CONTEXT(3)");
+    let [rf, gf, bf] = [r, g, b].map(|v| f64::from(v) / 255.0);
+    let added = format!(
+        "#9100=COLOUR_RGB('',{rf},{gf},{bf});
+#9101=FILL_AREA_STYLE_COLOUR('',#9100);
+#9102=FILL_AREA_STYLE('',(#9101));
+#9103=SURFACE_STYLE_FILL_AREA(#9102);
+#9104=SURFACE_SIDE_STYLE('',(#9103));
+#9105=SURFACE_STYLE_USAGE(.BOTH.,#9104);
+#9106=PRESENTATION_STYLE_ASSIGNMENT((#9105));
+#9107=STYLED_ITEM('',(#9106),{solid});
+#9108=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#9107),{context});
+"
+    );
+    let at = file.rfind("ENDSEC;").expect("an ENDSEC");
+    format!("{}{}{}", &file[..at], added, &file[at..]).into_bytes()
+}
+
 /// A pin whose circle is off the origin, coloured, extruded 40 mm up: its middle is
 /// (10, 0, 20) and a mirror or scale of it is not symmetric.
 fn offset_pin_step() -> Vec<u8> {
@@ -618,9 +639,8 @@ fn offset_pin_step() -> Vec<u8> {
     let circle = json!({ "shape": "circle", "center": [10, 0, 0], "diameter": 6 });
     call(&mut state, "sketch", json!({ "plane": "top", "shapes": [circle] }));
     call(&mut state, "extrude", json!({ "sketch": "Sketch1", "depth": 40, "flip": false }));
-    let paint = Appearance::new("paint-200-40-40", "Paint", Srgb::new(200, 40, 40));
-    state.doc.set_appearance(AppearanceTarget::Part, Some(paint)).unwrap();
-    state.doc.model().export(soliddraft_exchange::Format::Step).unwrap().bytes
+    let raw = state.doc.model().export(soliddraft_exchange::Format::Step).unwrap().bytes;
+    painted_step(raw, [200, 40, 40])
 }
 
 fn near(a: [f64; 3], b: [f64; 3]) -> bool {

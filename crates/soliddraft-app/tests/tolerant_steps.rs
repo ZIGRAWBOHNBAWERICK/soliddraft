@@ -365,7 +365,7 @@ fn what_cannot_be_done_on_a_tolerant_part_says_so() {
     let depth = part.doc.undo_depth();
     for (tool, input, says) in [
         ("shell", json!({ "open_faces": [top], "thickness": 7 }), "too thick"),
-        ("thicken", json!({ "faces": [top], "thickness": 1, "side": "front" }), "known only within a tolerance"),
+        ("fill", json!({ "face": top }), "known only within a tolerance"),
         ("hole", json!({ "face": top, "points": [[40, 0, 6]], "diameter": 2 }), "does not meet the part"),
         ("fillet", json!({ "edges": [edge], "radius": 30 }), "radius"),
     ] {
@@ -900,6 +900,36 @@ fn an_opened_part_is_extruded_up_to_a_face() {
     assert_eq!(part.doc.undo_depth(), before);
 }
 
+/// A flat face of an opened part thickens alone, and an extrusion or cut goes up to the next
+/// face it meets.
+#[test]
+fn an_opened_part_is_thickened_flat_and_extruded_up_to_next() {
+    let mut part = Part::opened("thicken", BLOCK);
+    let side = part.face(Vec3::X);
+    part.ok("thicken", json!({ "faces": [side], "thickness": 1, "side": "front" }));
+    part.is("thickened", 16.0 * 6.0);
+    assert_eq!(part.reopened().names(), part.names());
+
+    let mut part = Part::opened("next", BLOCK);
+    let top = part.face(Vec3::Z);
+    let circle = json!([{ "shape": "circle", "center": [6.0, 0.0, 10.0], "diameter": 2 }]);
+    part.ok("sketch", json!({ "plane": "top", "offset": 10, "shapes": circle }));
+    let sketch = part.doc.features.last().unwrap().name.clone();
+    part.ok("extrude", json!({ "sketch": sketch, "depth": 1, "flip": true, "up_to_next": true }));
+    part.is("up to next boss", WHOLE + 4.0 * PI);
+    assert_eq!(part.reopened().names(), part.names());
+
+    part.ok(
+        "sketch",
+        json!({ "plane": top, "shapes": [{ "shape": "circle", "center": [6.0, 0.0, 6.0], "diameter": 2 }] }),
+    );
+    let sketch = part.doc.features.last().unwrap().name.clone();
+    part.ok("cut", json!({ "sketch": sketch, "through_all": false, "depth": 1, "flip": false, "up_to_next": true }));
+    part.is("up to next cut", WHOLE + 4.0 * PI - 6.0 * PI);
+    let reopened = part.reopened();
+    assert_eq!(reopened.names(), part.names());
+}
+
 /// One modelling command offered on a part: its setup, then the command itself.
 struct Offered {
     name: &'static str,
@@ -1333,33 +1363,21 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
             .map(String::as_str)
             .unwrap_or_else(|| panic!("{label}: {name}"))
     }
-    for name in
-        ["extrude up to next", "loft from a face", "thicken", "wrap", "fill face", "imprint body", "imprint path"]
-    {
+    for name in ["loft from a face", "wrap", "fill face", "imprint body", "imprint path"] {
         let said = refusal(&refusals, "opened", name);
         assert!(said.contains("known only within a tolerance"), "opened, {name}: wrong cause: {said}");
         assert!(!said.contains("add it before"), "opened, {name}: impossible next step: {said}");
     }
-    assert_eq!(
-        refusal(&refusals, "opened", "extrude up to next"),
-        "This operation needs a shape known exactly, and this one is known only within a tolerance, so use another shape.",
-        "opened, extrude up to next: wrong cause or next step"
-    );
-    for name in ["loft from a face", "thicken", "wrap", "fill face", "imprint body", "imprint path"] {
+    for name in ["loft from a face", "wrap", "fill face", "imprint body", "imprint path"] {
         let said = refusal(&refusals, "fitted round", name);
         assert!(said.contains("known only within a tolerance"), "fitted round, {name}: wrong cause: {said}");
     }
-    for name in ["draft", "extrude up to next"] {
-        let said = refusal(&refusals, "fitted round", name);
-        assert!(
-            said.contains("add it before that one in the history"),
-            "fitted round, {name}: true next step lost: {said}"
-        );
-        assert!(
-            !said.contains("pick a flat face") && !said.contains("smaller angle"),
-            "fitted round, {name}: false cause: {said}"
-        );
-    }
+    let said = refusal(&refusals, "fitted round", "draft");
+    assert!(said.contains("add it before that one in the history"), "fitted round, draft: true next step lost: {said}");
+    assert!(
+        !said.contains("pick a flat face") && !said.contains("smaller angle"),
+        "fitted round, draft: false cause: {said}"
+    );
     for name in ["lattice", "gyroid"] {
         let said = refusal(&refusals, "opened", name);
         assert!(
@@ -1388,7 +1406,7 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
         assert_eq!(results.get(&("opened", name)), Some(&true), "opened: {name}");
     }
     for label in ["opened", "fitted round"] {
-        for name in ["bend", "twist"] {
+        for name in ["bend", "twist", "extrude up to next", "thicken"] {
             assert_eq!(results.get(&(label, name)), Some(&true), "{label}: {name}");
         }
     }

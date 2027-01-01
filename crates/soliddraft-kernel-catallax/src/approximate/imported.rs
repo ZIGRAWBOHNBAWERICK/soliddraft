@@ -289,6 +289,17 @@ pub(super) fn topology(this: &Approximate, opened: &Opened) -> KernelResult<Topo
         let filled = opened.file.solid(*index, &mut dec).map_err(|e| crate::query_error("topology", error(e)))?;
         let model = &filled.model;
         let body = filled.body;
+        // The engine's edit reader names the surface of every face as its own kind; ask it
+        // rather than reading a charted surface here.
+        let mut cdec = Decider::default();
+        let canonical = catallax_import::tolerant::edit::EditSolid::of_model(model, body, &mut cdec)
+            .and_then(|solid| solid.to_model(&mut cdec))
+            .ok()
+            .map(|(model, body)| {
+                let faces: BTreeMap<catallax_topology::FaceId, catallax_topology::FaceId> =
+                    (filled.model.faces_of_body(filled.body).into_iter()).zip(model.faces_of_body(body)).collect();
+                (model, faces)
+            });
         let edge_names: BTreeMap<catallax_topology::EdgeId, &str> =
             filled.edges.iter().filter_map(|(name, edge)| Some(((*edge)?, name.as_str()))).collect();
         let mut adjacency: BTreeMap<catallax_topology::EdgeId, Vec<FaceId>> = BTreeMap::new();
@@ -340,10 +351,19 @@ pub(super) fn topology(this: &Approximate, opened: &Opened) -> KernelResult<Topo
                     }
                 }
             }
-            let face = model.face(*native);
-            let surface = model.geom().surface(face.surface);
-            let (origin, normal) = convert::outward_plane(surface, face.sense, 0.0)
-                .map_err(|error| crate::query_error("face_plane", error))?;
+            let (surface, sense) =
+                match canonical.as_ref().and_then(|(model, faces)| faces.get(native).map(|face| (model, *face))) {
+                    Some((model, face)) => {
+                        let face = model.face(face);
+                        (model.geom().surface(face.surface), face.sense)
+                    }
+                    None => {
+                        let face = model.face(*native);
+                        (model.geom().surface(face.surface), face.sense)
+                    }
+                };
+            let (origin, normal) =
+                convert::outward_plane(surface, sense, 0.0).map_err(|error| crate::query_error("face_plane", error))?;
             let centroid = match (origin, normal) {
                 (Some(origin), Some(normal)) => centroid + normal * (origin.dot(normal) - centroid.dot(normal)),
                 _ => centroid,

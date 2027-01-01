@@ -1034,6 +1034,7 @@ impl CatallaxKernel {
                 | OpKind::Draft
                 | OpKind::Split
                 | OpKind::ExtrudeTo
+                | OpKind::Thicken
                 | OpKind::Bend
                 | OpKind::Twist
         );
@@ -3264,10 +3265,15 @@ impl Kernel for CatallaxKernel {
 
     fn thicken(&self, tag: &OpTag, body: BodyId, params: &Thicken) -> KernelResult<OpResult> {
         self.observe("thicken", || {
-            let state = self.state()?;
-            let solid = state.feature_solid(body)?;
-            let operation = distance::thicken(state.step(body)?, params, |face| solid.face_ref(face, body))?;
-            self.native(state, tag, OpKind::Thicken, body, &[body], operation, None, &[], Way::Recipe)
+            self.either_way(&[body], false, |way| {
+                let refs = self.face_edit_refs(body, &params.faces, way)?;
+                let state = self.state()?;
+                let mut refs = refs.into_iter();
+                let operation = distance::thicken(state.step(body)?, params, |_| {
+                    refs.next().ok_or_else(|| KernelError::InvalidInput("Select at least one face to thicken".into()))
+                })?;
+                self.native(state, tag, OpKind::Thicken, body, &[body], operation, None, &[], way)
+            })
         })
         .map_err(|error| match error {
             KernelError::Unavailable(_) => distance::refusal(OpKind::Thicken, ""),

@@ -738,6 +738,20 @@ fn flat(surface: &Surface, within: f64) -> Result<Option<(Vec3, Option<Vec3>)>, 
             let net: Vec<Vec<Vec3>> = points.chunks(spline.control_count()[1]).map(<[Vec3]>::to_vec).collect();
             level(&net, within).map(|(point, normal)| (point, Some(normal)))
         }
+        Surface::Charted(catallax_shapes::ChartedSurface::Spline(spline)) => {
+            let mut dec = catallax_numbers::Decider::default();
+            let Ok(patch) = catallax_shapes::RationalPatch::new((**spline).clone(), &mut dec) else {
+                return Ok(None);
+            };
+            let wrapped = Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(patch));
+            match catallax_field::flat_support(&wrapped) {
+                Some(Surface::Plane(plane)) => {
+                    let (origin, normal) = plane_vectors(&plane)?;
+                    Some((origin, normal.normalized()))
+                }
+                _ => None,
+            }
+        }
         _ => None,
     })
 }
@@ -769,7 +783,10 @@ pub(super) fn surface_kind(surface: &Surface, within: f64) -> SurfaceKind {
     match surface.kind() {
         CatSurface::Plane => SurfaceKind::Plane,
         // A sheet whose points cannot be read is left the spline it is written as.
-        CatSurface::BSpline if flat(surface, within).is_ok_and(|flat| flat.is_some()) => SurfaceKind::Plane,
+        CatSurface::BSpline | CatSurface::Spline if flat(surface, within).is_ok_and(|flat| flat.is_some()) => {
+            SurfaceKind::Plane
+        }
+        CatSurface::Spline => SurfaceKind::Spline,
         CatSurface::Cylinder => SurfaceKind::Cylinder,
         CatSurface::Cone => SurfaceKind::Cone,
         CatSurface::Sphere => SurfaceKind::Sphere,

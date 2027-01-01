@@ -1477,6 +1477,11 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
         let said = refusal(&refusals, "fitted round", name);
         assert!(said.contains("known only within a tolerance"), "fitted round, {name}: wrong cause: {said}");
     }
+    let said = refusal(&refusals, "opened", "loft from a face");
+    assert!(said.contains("matching closed regions"), "opened, loft from a face: wrong cause: {said}");
+    assert!(!said.contains("known only within a tolerance"), "opened, loft from a face: {said}");
+    let said = refusal(&refusals, "fitted round", "loft from a face");
+    assert!(!said.contains("known only within a tolerance"), "fitted round, loft from a face: {said}");
     let said = refusal(&refusals, "fitted round", "draft");
     assert!(said.contains("add it before that one in the history"), "fitted round, draft: true next step lost: {said}");
     assert!(
@@ -1495,7 +1500,6 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
     // What already worked on an opened part before this job still does.
     for name in [
         "sketch on a face",
-        "loft from a face",
         "extrude boss",
         "extrude cut",
         "extrude up to a face",
@@ -1512,7 +1516,7 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
         assert_eq!(results.get(&("opened", name)), Some(&true), "opened: {name}");
     }
     for label in ["opened", "fitted round"] {
-        for name in ["loft from a face", "bend", "twist", "extrude up to next", "thicken", "fill face"] {
+        for name in ["bend", "twist", "extrude up to next", "thicken", "fill face"] {
             assert_eq!(results.get(&(label, name)), Some(&true), "{label}: {name}");
         }
     }

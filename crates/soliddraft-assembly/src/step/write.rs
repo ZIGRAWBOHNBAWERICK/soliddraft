@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocumentId};
-use soliddraft_kernel_api::pmi::{Pmi, PmiKind, StepFace, StepProductNotes};
+use soliddraft_kernel_api::pmi::{Pmi, PmiItem, PmiKind, StepFace, StepProductNotes};
 use soliddraft_kernel_api::{ImportFormat, Kernel, StepComponent, StepContent, StepDefinition, StepStructure};
 use soliddraft_model::Feature;
 use soliddraft_model::{Document as PartDocument, StepHead};
@@ -180,7 +180,7 @@ impl StepPlan {
         let parts = writer.parts;
         let structure =
             StepStructure { root, definitions: writer.definitions, notes: writer.product_notes, ..Default::default() };
-        let bytes = writer.kernel.write_step_structure(&structure).map_err(said)?;
+        let bytes = writer.write(structure)?;
         Ok(StepWritten { bytes, parts, occurrences, notes: writer.notes })
     }
 }
@@ -323,10 +323,45 @@ struct Writer<'a> {
     product_notes: BTreeMap<usize, StepProductNotes>,
 }
 
+/// Whether a file's dimension needs a value and this item has none to give: an assembly's are
+/// written as they state them, with no faces measured.
+fn states_none(item: &PmiItem<AssemblyFace>, pmi: &AssemblyPmi) -> bool {
+    if pmi.stated.contains_key(&item.id) || pmi.holes.contains_key(&item.id) {
+        return false;
+    }
+    match &item.kind {
+        PmiKind::Size { nominal, .. } | PmiKind::Location { nominal, .. } => nominal.is_none(),
+        PmiKind::Hole { .. }
+        | PmiKind::Slot { .. }
+        | PmiKind::Width { .. }
+        | PmiKind::Chamfer { .. }
+        | PmiKind::EdgeBreak { .. }
+        | PmiKind::BasicAngle { .. } => true,
+        _ => false,
+    }
+}
+
 /// A part's definition and the number of each wanted face in its file.
 type Written = (StepDefinition, BTreeMap<String, u64>);
 
 impl Writer<'_> {
+    /// The file of `structure`. It is always written: what an assembly says of itself is left
+    /// out and named where the file cannot hold it.
+    fn write(&mut self, mut structure: StepStructure) -> Result<Vec<u8>, String> {
+        let refused = match self.kernel.write_step_structure(&structure) {
+            Err(e) if !structure.notes.is_empty() => said(e),
+            written => return written.map_err(said),
+        };
+        for (index, notes) in std::mem::take(&mut structure.notes) {
+            let name = &structure.definitions[index].name;
+            let items = notes.pmi.items.iter().map(|item| format!("{name}: {}", item.id));
+            let all = items.chain([format!("{name}: notes")]);
+            let why = format!("the file cannot hold it, so it is not written ({refused})");
+            self.notes.extend(all.map(|what| (what, why.clone())));
+        }
+        self.kernel.write_step_structure(&structure).map_err(said)
+    }
+
     fn add(&mut self, definition: StepDefinition) -> usize {
         self.definitions.push(definition);
         self.definitions.len() - 1
@@ -385,6 +420,11 @@ impl Writer<'_> {
         let mut lost: Vec<String> = Vec::new();
         let mut left_out = Vec::new();
         for item in &pmi.items {
+            if states_none(item, pmi) {
+                let why = "it states no value, so it is not written";
+                left_out.push((format!("{name}: {}", item.id), why.to_owned()));
+                continue;
+            }
             let written = (!lost.iter().any(|letter| item.references_datum(letter)))
                 .then(|| item.try_map(|key| face(key).ok_or(())).ok())
                 .flatten();

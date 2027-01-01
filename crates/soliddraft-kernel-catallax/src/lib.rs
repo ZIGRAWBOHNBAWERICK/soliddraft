@@ -2838,24 +2838,18 @@ impl Kernel for CatallaxKernel {
                     target: state.step(target)?,
                     tool: state.step(tool)?,
                 };
-                return self.native(state, tag, op.kind(), target, &[target, tool], native, None, &[], Way::Recipe);
+                return self.native(state, tag, op.kind(), target, &[target, tool], native, None, &[]);
             }
             for body in [target, tool] {
                 if state.within_tolerance(body).is_none() {
                     state.solid(body)?;
                 }
             }
-            // An exact tool cuts and joins a body by the body's own recipe, and so does a tool
-            // the sweep evaluator makes, whose whole recipe it builds with the Boolean in it.
-            let own = |body: BodyId| state.within_tolerance(body).is_none_or(|a| a.numerical());
-            let sweeps = state.within_tolerance(tool).is_none() || state.get(tool)?.swept();
-            let recipe = op != BooleanOp::Intersect && own(target) && own(tool) && sweeps;
             let step =
                 json!({"op":"boolean","kind":op,"target":state.get(target)?.result,"tool":state.get(tool)?.result});
             drop(state);
             let bodies = [target, tool];
-            let run = |way| self.operation_reading(self.state()?, tag, op.kind(), &bodies, &[], &[], step.clone(), way);
-            self.either_way(&bodies, recipe, run)
+            self.operation_reading(self.state()?, tag, op.kind(), &bodies, &[], &[], step)
         })
     }
 
@@ -2888,8 +2882,8 @@ impl Kernel for CatallaxKernel {
                     "use a round fillet or pick other edges",
                 )
             };
-            let run = |way| {
-                let refs = self.edge_edit_refs(body, edges, way)?;
+            let run = || {
+                let refs = self.edge_edit_refs(body, edges)?;
                 let state = self.state()?;
                 let input = state.step(body)?;
                 let operation = match style {
@@ -2948,9 +2942,9 @@ impl Kernel for CatallaxKernel {
                         Operation::FilletVariable { body: input, edges }
                     }
                 };
-                self.native(state, tag, OpKind::Fillet, body, &[body], operation, None, edges, way)
+                self.native(state, tag, OpKind::Fillet, body, &[body], operation, None, edges)
             };
-            match self.either_way(&[body], true, run) {
+            match run() {
                 Err(KernelError::Failed { message, .. })
                     if curvature_corner
                         && message
@@ -2993,17 +2987,15 @@ impl Kernel for CatallaxKernel {
             if edges.is_empty() {
                 return Err(KernelError::InvalidInput("a chamfer needs at least one edge".into()));
             }
-            self.either_way(&[body], true, |way| {
-                let refs = self.edge_edit_refs(body, edges, way)?;
-                let state = self.state()?;
-                let native = catallax_recipe::Operation::Chamfer {
-                    body: state.step(body)?,
-                    edges: catallax_recipe::EdgeSelection::Refs(refs),
-                    distance: native::number(distance, "chamfer distance")?,
-                    other_distance: other_distance.map(|d| native::number(d, "second chamfer distance")).transpose()?,
-                };
-                self.native(state, tag, OpKind::Chamfer, body, &[body], native, None, edges, way)
-            })
+            let refs = self.edge_edit_refs(body, edges)?;
+            let state = self.state()?;
+            let native = catallax_recipe::Operation::Chamfer {
+                body: state.step(body)?,
+                edges: catallax_recipe::EdgeSelection::Refs(refs),
+                distance: native::number(distance, "chamfer distance")?,
+                other_distance: other_distance.map(|d| native::number(d, "second chamfer distance")).transpose()?,
+            };
+            self.native(state, tag, OpKind::Chamfer, body, &[body], native, None, edges)
         })
     }
 
@@ -3017,7 +3009,7 @@ impl Kernel for CatallaxKernel {
             let base = state.get(body)?.result.clone();
             let native = shell::all_faces(state.step(body)?, thickness)?;
             let step = json!({"op":"native","base":base,"native":native});
-            let (state, evaluated) = self.evaluate(state, OpKind::Shell, &[body], &[], step, Way::Recipe)?;
+            let (state, evaluated) = self.evaluate(state, OpKind::Shell, &[body], &[], step)?;
             drop(state);
             let empty = match &evaluated.app {
                 Outcome::Exact(app) => is_empty(app),
@@ -3037,12 +3029,10 @@ impl Kernel for CatallaxKernel {
 
     fn shell(&self, tag: &OpTag, body: BodyId, open: &[FaceId], thickness: f64) -> KernelResult<OpResult> {
         self.observe("shell", || {
-            self.either_way(&[body], false, |way| {
-                let open = self.face_edit_refs(body, open, way)?;
-                let state = self.state()?;
-                let operation = shell::operation(state.step(body)?, open, thickness)?;
-                self.native(state, tag, OpKind::Shell, body, &[body], operation, None, &[], way)
-            })
+            let open = self.face_edit_refs(body, open)?;
+            let state = self.state()?;
+            let operation = shell::operation(state.step(body)?, open, thickness)?;
+            self.native(state, tag, OpKind::Shell, body, &[body], operation, None, &[])
         })
     }
 
@@ -3085,7 +3075,7 @@ impl Kernel for CatallaxKernel {
             let base = state.get(target)?.result.clone();
             let step = json!({"op":"native","base":base,"native":native,"sweep":sweep});
             // As for a limited sweep, the start face's body is only read.
-            self.operation_reading(state, tag, OpKind::ExtrudeFrom, &[profile], &[target], &[], step, Way::Recipe)
+            self.operation_reading(state, tag, OpKind::ExtrudeFrom, &[profile], &[target], &[], step)
         })
     }
 
@@ -3123,9 +3113,7 @@ impl Kernel for CatallaxKernel {
             drop(state);
             let others = held.iter().map(|(of, earlier)| (*of, earlier.drilled())).collect();
             let native = native::hole(step, own.drilled(), &others, body, params)?;
-            self.either_way(&[body], false, |way| {
-                self.native(self.state()?, tag, OpKind::Hole, body, &[body], native.clone(), None, &[], way)
-            })
+            self.native(self.state()?, tag, OpKind::Hole, body, &[body], native.clone(), None, &[])
         })
     }
 
@@ -3152,11 +3140,9 @@ impl Kernel for CatallaxKernel {
                 return shape::sheet(self, tag, body, shape::SheetEdit::Offset(distance));
             }
             drop(state);
-            self.either_way(&[body], false, |way| {
-                let state = self.state()?;
-                let operation = distance::offset(state.step(body)?, distance)?;
-                self.native(state, tag, OpKind::Offset, body, &[body], operation, None, &[], way)
-            })
+            let state = self.state()?;
+            let operation = distance::offset(state.step(body)?, distance)?;
+            self.native(state, tag, OpKind::Offset, body, &[body], operation, None, &[])
         })
         .map_err(|error| match error {
             KernelError::Unavailable(_) => distance::refusal(OpKind::Offset, ""),
@@ -3169,15 +3155,13 @@ impl Kernel for CatallaxKernel {
 
     fn thicken(&self, tag: &OpTag, body: BodyId, params: &Thicken) -> KernelResult<OpResult> {
         self.observe("thicken", || {
-            self.either_way(&[body], false, |way| {
-                let refs = self.face_edit_refs(body, &params.faces, way)?;
-                let state = self.state()?;
-                let mut refs = refs.into_iter();
-                let operation = distance::thicken(state.step(body)?, params, |_| {
-                    refs.next().ok_or_else(|| KernelError::InvalidInput("Select at least one face to thicken".into()))
-                })?;
-                self.native(state, tag, OpKind::Thicken, body, &[body], operation, None, &[], way)
-            })
+            let refs = self.face_edit_refs(body, &params.faces)?;
+            let state = self.state()?;
+            let mut refs = refs.into_iter();
+            let operation = distance::thicken(state.step(body)?, params, |_| {
+                refs.next().ok_or_else(|| KernelError::InvalidInput("Select at least one face to thicken".into()))
+            })?;
+            self.native(state, tag, OpKind::Thicken, body, &[body], operation, None, &[])
         })
         .map_err(|error| match error {
             KernelError::Unavailable(_) => distance::refusal(OpKind::Thicken, ""),
@@ -3205,11 +3189,11 @@ impl Kernel for CatallaxKernel {
                 }
             }
             drop(state);
-            self.either_way(&[body], true, |way| {
+            {
                 let state = self.state()?;
                 let source_body = state.get(source)?;
                 let before_body = before.map(|id| state.get(id)).transpose()?;
-                if way == Way::Recipe && state.within_tolerance(body).is_some() {
+                if state.within_tolerance(body).is_some_and(|body| body.numerical()) {
                     // Pattern the exact tool and subtract the whole set from the input of
                     // the original cut. Replaying the exact-feature expander would apply
                     // each cut separately and then self-union two numerical operands.
@@ -3225,7 +3209,7 @@ impl Kernel for CatallaxKernel {
                     }
                     let step = json!({"op":"tolerant_cut_pattern", "base":cut["target"],
                         "tool":cut["tool"], "layout":layout});
-                    return self.operation_reading(state, tag, kind, &[body], &[base], &[], step, way);
+                    return self.operation_reading(state, tag, kind, &[body], &[base], &[], step);
                 }
                 let graph = source_body
                     .steps
@@ -3241,8 +3225,8 @@ impl Kernel for CatallaxKernel {
                 context.extend(before);
                 let step = json!({"op":"feature_pattern", "base":state.get(body)?.result,
                     "source":source_body.result, "before":before_body.map(|b| &b.result), "graph":graph, "layout":layout});
-                self.operation_reading(state, tag, kind, &[body], &context, &[], step, way)
-            })
+                self.operation_reading(state, tag, kind, &[body], &context, &[], step)
+            }
         })
         .map_err(|error| {
             let error = match error {
@@ -3255,28 +3239,24 @@ impl Kernel for CatallaxKernel {
 
     fn pattern(&self, tag: &OpTag, body: BodyId, layout: &PatternLayout) -> KernelResult<OpResult> {
         self.observe("pattern", || {
-            self.either_way(&[body], false, |way| {
-                let state = self.state()?;
-                let native = catallax_recipe::Operation::Pattern {
-                    body: state.step(body)?,
-                    layout: native::pattern_layout(layout)?,
-                };
-                self.native(state, tag, OpKind::Pattern, body, &[body], native, None, &[], way)
-            })
+            let state = self.state()?;
+            let native = catallax_recipe::Operation::Pattern {
+                body: state.step(body)?,
+                layout: native::pattern_layout(layout)?,
+            };
+            self.native(state, tag, OpKind::Pattern, body, &[body], native, None, &[])
         })
     }
 
     fn mirror(&self, tag: &OpTag, body: BodyId, params: &Mirror) -> KernelResult<OpResult> {
         self.observe("mirror", || {
-            self.either_way(&[body], false, |way| {
-                let state = self.state()?;
-                let native = catallax_recipe::Operation::Mirror {
-                    body: state.step(body)?,
-                    plane: native::plane(params.plane_origin, params.plane_normal, "mirror plane")?,
-                    keep_original: params.keep_original,
-                };
-                self.native(state, tag, OpKind::Mirror, body, &[body], native, None, &[], way)
-            })
+            let state = self.state()?;
+            let native = catallax_recipe::Operation::Mirror {
+                body: state.step(body)?,
+                plane: native::plane(params.plane_origin, params.plane_normal, "mirror plane")?,
+                keep_original: params.keep_original,
+            };
+            self.native(state, tag, OpKind::Mirror, body, &[body], native, None, &[])
         })
     }
 
@@ -3285,7 +3265,7 @@ impl Kernel for CatallaxKernel {
             if faces.is_empty() {
                 return Err(KernelError::InvalidInput("a draft needs at least one face".into()));
             }
-            let refs = self.face_edit_refs(body, faces, Way::Recipe)?;
+            let refs = self.face_edit_refs(body, faces)?;
             let state = self.state()?;
             let native = catallax_recipe::Operation::Draft {
                 body: state.step(body)?,
@@ -3295,7 +3275,7 @@ impl Kernel for CatallaxKernel {
                 angle: native::degrees(params.angle_deg, "draft angle")?,
                 keep_regions: None,
             };
-            self.native(state, tag, OpKind::Draft, body, &[body], native, None, &[], Way::Recipe)
+            self.native(state, tag, OpKind::Draft, body, &[body], native, None, &[])
         })
     }
 

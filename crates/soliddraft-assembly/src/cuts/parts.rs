@@ -619,7 +619,7 @@ impl AssemblyDocument {
                         "the copies of {label} need different holes or none; keep the holes in this assembly"
                     ));
                 }
-                needs.entry(PlaceKey { owner: home.owner, component: home.component }).or_default().insert(need.clone());
+                needs.entry(key).or_default().insert(need.clone());
                 wants.groups.entry((home.document, need)).or_insert_with(|| wanted.group.clone());
             }
             for c in &doc.assembly().components {

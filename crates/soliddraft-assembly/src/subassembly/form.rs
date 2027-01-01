@@ -1,13 +1,14 @@
 //! Preparing and committing a formation.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use soliddraft_document::resolve::{Location, Resolution};
 use soliddraft_document::{ContentHash, DocKind, DocRef, DocumentId};
 
-use crate::document::{AssemblyDocument, Edited};
+use crate::cuts::files::{FileChange, save_all, take_back};
+use crate::document::{AssemblyDocument, ChainError, ChainLink, Edited};
 use crate::file::AssemblyPackage;
 use crate::load::LoadError;
 use crate::mates::bodies::{Scope, locals};
@@ -25,12 +26,18 @@ pub struct FormPlan {
     /// Each selected source's reference, the revision its file had then, and where it
     /// was: the new file's bytes reference that place.
     sources: Vec<(DocRef, Option<ContentHash>, PathBuf)>,
+    /// The file holding those sources: the root, or the sub-assembly they sit in.
+    holder: Option<PathBuf>,
     destination: PathBuf,
     child_bytes: Vec<u8>,
     candidate: AssemblyDocument,
     /// The components and sources the root's undo step restores.
     components: Vec<ComponentId>,
     changed_sources: Vec<SourceId>,
+    /// The sub-assembly files the formation rewrote, deepest first, and what they were.
+    file_changes: Vec<FileChange>,
+    /// Whether the formation happened inside a sub-assembly rather than at the root.
+    nested: bool,
     migration: Migration,
     status: FormStatus,
 }
@@ -92,9 +99,9 @@ fn file_name(path: &Path) -> String {
 
 impl AssemblyDocument {
     /// The revision `r`'s file has now and where it was found, or a refusal naming it
-    /// when it cannot be found.
-    fn resolved(&self, r: &DocRef) -> Result<(Option<ContentHash>, Option<PathBuf>), FormRefusal> {
-        match self.resolver().resolve(r) {
+    /// when it cannot be found. `holder` is the file that holds the reference.
+    fn resolved(&self, r: &DocRef, holder: Option<&Path>) -> Result<(Option<ContentHash>, Option<PathBuf>), FormRefusal> {
+        match self.resolver_at(holder).resolve(r) {
             Resolution::Found(t) => {
                 let file = match &t.location {
                     Location::File(p) => Some(p.clone()),
@@ -119,8 +126,16 @@ impl AssemblyDocument {
             .path()
             .map(Path::to_path_buf)
             .ok_or_else(|| invalid("Save the assembly first: the new file is placed relative to it"))?;
-        let truth = self.assembly().clone();
-        let selected = selection(self, &truth, request)?;
+        let root_truth = self.assembly().clone();
+        let (paths, prefix) = selected_paths(self, request)?;
+        let links = if prefix.is_root() {
+            Vec::new()
+        } else {
+            self.subassembly_chain(&root_truth, &prefix).map_err(chain_refusal)?
+        };
+        let container = links.last();
+        let truth = container.map(|link| link.truth.clone()).unwrap_or_else(|| root_truth.clone());
+        let selected = selection(self, &truth, &paths, request)?;
         let destination = soliddraft_document::kind::saved_path(&request.path, DocKind::Assembly);
         if DocKind::of_path(&request.path) != Some(DocKind::Assembly) {
             return Err(invalid("the new file's name must end in .dwasm"));
@@ -129,7 +144,13 @@ impl AssemblyDocument {
             FormRefusal::new(FormCode::DestinationExists, format!("{} already exists", destination.display()))
                 .caused_by(file_name(&destination))
         };
-        if destination.exists() || std::path::absolute(&destination).ok() == std::path::absolute(&root_path).ok() {
+        let destination_absolute = std::path::absolute(&destination).ok();
+        if destination.exists()
+            || destination_absolute == std::path::absolute(&root_path).ok()
+            || links
+                .iter()
+                .any(|link| destination_absolute.as_ref() == std::path::absolute(&link.file).ok().as_ref())
+        {
             return Err(taken());
         }
         let chosen: BTreeSet<ComponentId> = selected.iter().copied().collect();
@@ -141,25 +162,36 @@ impl AssemblyDocument {
             }
         }
         source_ids.sort();
+        let holder = container.map(|link| link.file.clone());
+        let resolved_holder = holder.as_deref().or(Some(root_path.as_path()));
         let mut sources = Vec::new();
         let mut found = Vec::new();
         for s in &source_ids {
             let r = truth.source(*s).expect("checked").document.clone();
-            let (now, file) = self.resolved(&r)?;
-            let at = located(file.unwrap_or_else(|| r.stored_path(&root_path)));
+            let (now, file) = self.resolved(&r, resolved_holder)?;
+            let at = located(file.unwrap_or_else(|| r.stored_path(resolved_holder.unwrap_or(&root_path))));
             found.push(at.clone());
             sources.push((r, now, at));
         }
-        check_carried(self, &truth, &chosen, &request.paths)?;
+        let names: BTreeMap<ComponentId, OccurrencePath> = paths
+            .iter()
+            .filter_map(|p| p.steps().last().map(|s| (s.component, p.clone())))
+            .collect();
+        check_carried(self, &truth, &chosen, &names, container.is_none().then_some(request.paths.as_slice()))?;
 
         // The new file's frame and the parts' placements in it.
-        let origin = Self::owner(&request.origin).map_err(|_| invalid("the origin is one of the selected parts"))?;
+        let origin = request
+            .origin
+            .steps()
+            .last()
+            .map(|step| step.component)
+            .ok_or_else(|| invalid("the origin is one of the selected parts"))?;
         let frame = truth.component(origin).expect("checked").placement;
         let child_id = DocumentId::new();
         let mut child =
             Assembly::new(destination.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default());
-        // Each reference keeps its id, configuration and pin, and points where the root
-        // found the document, which may not be where its stored path says.
+        // Each reference keeps its id, configuration and pin, and points where the
+        // container found the document, which may not be where its stored path says.
         for (s, target) in source_ids.iter().zip(&found) {
             let mut source = truth.source(*s).expect("checked").clone();
             source.document.set_path(&destination, target);
@@ -171,14 +203,15 @@ impl AssemblyDocument {
             child.components.push(component);
         }
 
-        // The root: the parts go, and the new file comes in their place under ids from the
-        // root's own counter. Its revision is known once its mates are in.
-        let mut root = truth.clone();
-        root.components.retain(|c| !chosen.contains(&c.id));
-        root.sources.retain(|s| root.components.iter().any(|c| c.source == s.id));
-        let source = SourceId(root.take_id());
-        let component = ComponentId(root.take_id());
-        let holder = OccurrencePath::root().child(Step::component(component));
+        // The container: the parts go, and the new file comes in their place under ids from
+        // the container's own counter. Its revision is known once its mates are in.
+        let mut container_new = truth.clone();
+        container_new.components.retain(|c| !chosen.contains(&c.id));
+        container_new.sources.retain(|s| container_new.components.iter().any(|c| c.source == s.id));
+        let source = SourceId(container_new.take_id());
+        let component = ComponentId(container_new.take_id());
+        let holder_path = OccurrencePath::root().child(Step::component(component));
+        let owner_before = container.map(|link| link.id).unwrap_or_else(|| self.id());
 
         // Mates: inside, across, or untouched.
         let mut moved_mates = Vec::new();
@@ -196,8 +229,8 @@ impl AssemblyDocument {
             let mut record = MovedMate {
                 id: mate.id(),
                 name: mate.name().to_owned(),
-                owner_before: self.id(),
-                owner_after: self.id(),
+                owner_before,
+                owner_after: owner_before,
                 endpoints_before: if matches!(mate, Mate::Origin { .. }) { Vec::new() } else { ends.clone() },
                 endpoints_after: Vec::new(),
             };
@@ -207,16 +240,18 @@ impl AssemblyDocument {
                     kept_mates.push(entry.clone());
                 }
                 (Mate::Origin { name, .. }, _) => {
+                    let where_ = if container.is_none() { "the root's origin" } else { "the sub-assembly's origin" };
                     return Err(unsupported(format!(
-                        "{name} holds a selected part on the root's origin; it cannot move into a new file"
+                        "{name} holds a selected part on {where_}; it cannot move into a new file"
                     ))
                     .caused_by(name.clone()));
                 }
                 (_, n) if n == ends.len() => {
                     if let Some(distance) = mate.expression().filter(|d| !d.references().is_empty()) {
                         let name = mate.name();
+                        let where_ = if container.is_none() { "the root" } else { "the sub-assembly" };
                         return Err(unsupported(format!(
-                            "{name} reads {}, a value of the root; the new file could not read it",
+                            "{name} reads {}, a value of {where_}; the new file could not read it",
                             distance.text()
                         ))
                         .caused_by(name.to_owned()));
@@ -229,7 +264,7 @@ impl AssemblyDocument {
                     let mut crossing = mate.clone();
                     for path in crossing.paths_mut() {
                         if path.steps().first().is_some_and(|s| chosen.contains(&s.component)) {
-                            *path = OccurrencePath([holder.steps(), path.steps()].concat());
+                            *path = OccurrencePath([holder_path.steps(), path.steps()].concat());
                         }
                         record.endpoints_after.push(path.clone());
                     }
@@ -251,33 +286,153 @@ impl AssemblyDocument {
         child.validate().map_err(|e| invalid(e.0))?;
         let child_revision = child.semantic_hash();
 
+        let reference_base = container.map(|link| link.file.clone()).unwrap_or_else(|| root_path.clone());
         let mut child_ref = DocRef::new(child_id, DocKind::Assembly, "", child_revision.clone());
-        child_ref.set_path(&root_path, &destination);
-        root.sources.push(crate::schema::Source { id: source, document: child_ref });
-        root.components.push(crate::schema::Component {
+        child_ref.set_path(&reference_base, &destination);
+        container_new.sources.push(crate::schema::Source { id: source, document: child_ref });
+        container_new.components.push(crate::schema::Component {
             rigid: true,
             // What held a part in place now holds the sub-assembly that carries it.
             fixed: selected.iter().any(|c| truth.component(*c).is_some_and(|c| c.fixed)),
             ..crate::schema::Component::new(component, source, frame)
         });
-        root.mates = kept_mates;
-        crate::mates::controller::prune(&mut root);
-        root.normalize();
-        root.validate().map_err(|e| invalid(e.0))?;
+        container_new.mates = kept_mates;
+        crate::mates::controller::prune(&mut container_new);
+        container_new.normalize();
+        container_new.validate().map_err(|e| invalid(e.0))?;
 
-        // Both structures, read and solved before anything is written.
+        // The display copies of what the new file places.
         let copies: Vec<_> = self
             .copies()
             .into_iter()
             .filter(|c| child.sources.iter().any(|s| s.document.id == Some(c.document)))
             .collect();
         let child_bytes = child.to_bytes(child_id, None, &copies).map_err(|e| invalid(e.to_string()))?;
-        let package = AssemblyPackage::from_bytes(child_bytes.clone()).map_err(|e| invalid(e.to_string()))?;
+        let child_package = AssemblyPackage::from_bytes(child_bytes.clone()).map_err(|e| invalid(e.to_string()))?;
+
+        let mut file_changes = Vec::new();
+        let mut packages: Vec<AssemblyPackage> = Vec::new();
+        let mut root_truth = root_truth.clone();
+        let mut root_remaps: Vec<(OccurrencePath, OccurrencePath)> = Vec::new();
+        let mut root_mate_records: Vec<MovedMate> = Vec::new();
+        if container.is_some() {
+            packages.push(child_package.clone());
+            let mut local_remaps: Vec<(OccurrencePath, OccurrencePath)> = selected
+                .iter()
+                .map(|c| {
+                    let old = OccurrencePath::from(*c);
+                    let new = OccurrencePath([holder_path.steps(), &[Step::component(*c)]].concat());
+                    (old, new)
+                })
+                .collect();
+            local_remaps.sort_by_key(|(old, _)| std::cmp::Reverse(old.steps().len()));
+            let mut child_doc = child_id;
+            let mut child_revision_now = child_revision.clone();
+            let mut top_id = links[0].id;
+            let mut top_revision = links[0].revision.clone();
+            for i in (0..links.len()).rev() {
+                let link = &links[i];
+                let mut truth_i = if i == links.len() - 1 {
+                    container_new.clone()
+                } else {
+                    let mut parent = link.truth.clone();
+                    for s in &mut parent.sources {
+                        if s.document.id == Some(child_doc) {
+                            s.document.pinned = child_revision_now.clone();
+                        }
+                    }
+                    let placing: Vec<ComponentId> = parent
+                        .components
+                        .iter()
+                        .filter(|c| {
+                            parent.source(c.source).is_some_and(|s| s.document.id == Some(child_doc))
+                        })
+                        .map(|c| c.id)
+                        .collect();
+                    let remaps = combine_remaps(&placing, &local_remaps);
+                    rewrite_paths(&mut parent, &remaps);
+                    local_remaps = remaps;
+                    parent
+                };
+                if !truth_i.mates.is_empty() && i != links.len() - 1 {
+                    truth_i.normalize();
+                }
+                truth_i.normalize();
+                truth_i.validate().map_err(|e| unsupported(format!("{}: {}", link.file.display(), e.0)))?;
+                let (bytes, revision, package) = self
+                    .written_subassembly(&link.file, link.id, &truth_i, packages.clone(), link.called.clone())
+                    .map_err(|e| unsupported(e.to_string()))?;
+                if let Some(store) = &self.options.revisions {
+                    store.record(link.id, &revision, &bytes);
+                    store.record(link.id, &link.revision, &link.bytes);
+                }
+                file_changes.push(FileChange {
+                    document: link.id,
+                    path: link.file.clone(),
+                    before: Some(link.bytes.clone()),
+                    after: Some(bytes),
+                    on_disk: true,
+                });
+                packages.push(package);
+                child_doc = link.id;
+                child_revision_now = revision;
+                if i == 0 {
+                    top_id = link.id;
+                    top_revision = child_revision_now.clone();
+                }
+            }
+            for s in &mut root_truth.sources {
+                if s.document.id == Some(top_id) {
+                    s.document.pinned = top_revision.clone();
+                }
+            }
+            let placing: Vec<ComponentId> = root_truth
+                .components
+                .iter()
+                .filter(|c| root_truth.source(c.source).is_some_and(|s| s.document.id == Some(top_id)))
+                .map(|c| c.id)
+                .collect();
+            root_remaps = combine_remaps(&placing, &local_remaps);
+            for entry in &mut root_truth.mates {
+                let MateEntry::Known(mate) = entry else {
+                    return Err(unsupported("the assembly holds a mate this version cannot carry into a new file"));
+                };
+                let before_mate: Vec<OccurrencePath> = match mate {
+                    Mate::Origin { .. } => Vec::new(),
+                    _ => mate.ends().iter().map(|e| e.path.clone()).collect(),
+                };
+                let mut after_mate = Vec::new();
+                for path in mate.paths_mut() {
+                    *path = mapped_path(&root_remaps, path);
+                    after_mate.push(path.clone());
+                }
+                root_mate_records.push(MovedMate {
+                    id: mate.id(),
+                    name: mate.name().to_owned(),
+                    owner_before: self.id(),
+                    owner_after: self.id(),
+                    endpoints_before: before_mate,
+                    endpoints_after: after_mate,
+                });
+            }
+            rewrite_paths(&mut root_truth, &root_remaps);
+            root_truth.normalize();
+            root_truth.validate().map_err(|e| unsupported(e.0))?;
+        } else {
+            root_truth = container_new.clone();
+        }
+
+        // Both structures, read and solved before anything is written.
         let candidate = self
-            .candidate(self.path().map(Path::to_path_buf), self.id(), root, vec![package.clone()])
+            .candidate(
+                self.path().map(Path::to_path_buf),
+                self.id(),
+                if container.is_some() { root_truth.clone() } else { container_new.clone() },
+                packages.clone(),
+            )
             .map_err(load_refusal)?;
         let mut alone =
-            self.candidate(Some(destination.clone()), child_id, child.clone(), vec![package]).map_err(load_refusal)?;
+            self.candidate(Some(destination.clone()), child_id, child.clone(), vec![child_package]).map_err(load_refusal)?;
         let root_status = {
             let problem = self
                 .gather(&Scope::new(candidate.assembly(), candidate.table(), candidate.store()))
@@ -300,27 +455,40 @@ impl AssemblyDocument {
             solved.status
         };
 
-        let occurrences = request
-            .paths
+        let occurrences = paths
             .iter()
             .map(|p| MovedOccurrence {
                 from: p.clone(),
-                to: OccurrencePath([holder.steps(), p.steps()].concat()),
-                child: p.clone(),
+                to: if container.is_some() {
+                    mapped_path(&root_remaps, p)
+                } else {
+                    OccurrencePath([holder_path.steps(), p.steps()].concat())
+                },
+                child: p.steps().last().map(|step| OccurrencePath::root().child(*step)).unwrap_or_else(|| p.clone()),
             })
             .collect();
+        let mut mates = moved_mates;
+        mates.extend(root_mate_records);
         let mut changed_sources = source_ids.clone();
-        changed_sources.push(source);
         let mut components = selected.clone();
-        components.push(component);
+        if container.is_none() {
+            changed_sources.push(source);
+            components.push(component);
+        } else {
+            changed_sources.clear();
+            components.clear();
+        }
         Ok(FormPlan {
             root_revision: self.revision(),
             sources,
+            holder,
             destination,
             child_bytes,
             candidate,
             components,
             changed_sources,
+            file_changes,
+            nested: container.is_some(),
             migration: Migration {
                 root: self.id(),
                 child: child_id,
@@ -329,7 +497,7 @@ impl AssemblyDocument {
                 source,
                 sources: source_ids,
                 occurrences,
-                mates: moved_mates,
+                mates,
             },
             status: FormStatus { root: root_status, child: child_status },
         })
@@ -349,10 +517,24 @@ impl AssemblyDocument {
     pub fn commit_form_with(&mut self, plan: FormPlan, fault: Fault) -> Result<Formed, FormRefusal> {
         self.cancel_drag();
         self.finish_loading();
+        let FormPlan {
+            root_revision,
+            sources,
+            holder,
+            destination,
+            child_bytes,
+            candidate,
+            components,
+            changed_sources,
+            file_changes,
+            nested,
+            migration,
+            status,
+        } = plan;
         let now = self.revision();
-        if now != plan.root_revision {
+        if now != root_revision {
             return Err(FormRefusal {
-                expected: Some(plan.root_revision.to_string()),
+                expected: Some(root_revision.to_string()),
                 actual: Some(now.to_string()),
                 ..FormRefusal::new(FormCode::StaleRevision, "the assembly changed after the formation was prepared")
                     .caused_by(self.id().to_string())
@@ -360,9 +542,11 @@ impl AssemblyDocument {
         }
         // The new file's bytes name each source where it was: one found elsewhere now, even
         // at the same revision, would leave the new file pointing at nothing.
-        for (r, then, was) in &plan.sources {
-            let (current, file) = self.resolved(r)?;
-            let at = located(file.unwrap_or_else(|| r.stored_path(self.path().unwrap_or(Path::new("")))));
+        let resolved_holder = holder.as_deref().or(self.path());
+        for (r, then, was) in &sources {
+            let (current, file) = self.resolved(r, resolved_holder)?;
+            let base = resolved_holder.unwrap_or(Path::new(""));
+            let at = located(file.unwrap_or_else(|| r.stored_path(base)));
             if at != *was {
                 return Err(FormRefusal {
                     expected: Some(was.display().to_string()),
@@ -387,27 +571,60 @@ impl AssemblyDocument {
                 });
             }
         }
+        if nested {
+            for change in &file_changes {
+                let holds = match &change.before {
+                    Some(before) => std::fs::read(&change.path).ok().as_deref() == Some(before.as_slice()),
+                    None => !change.path.exists(),
+                };
+                if !holds {
+                    return Err(FormRefusal::new(
+                        FormCode::StaleRevision,
+                        format!("{} changed after the formation was prepared", change.path.display()),
+                    )
+                    .caused_by(file_name(&change.path)));
+                }
+            }
+        }
         let failed = |at: &str| {
-            FormRefusal::new(FormCode::Io, format!("cannot write {}: {at}", plan.destination.display()))
-                .caused_by(file_name(&plan.destination))
+            FormRefusal::new(FormCode::Io, format!("cannot write {}: {at}", destination.display()))
+                .caused_by(file_name(&destination))
         };
-        publish(&plan.destination, &plan.child_bytes, fault == Fault::Staging)?;
+        publish(&destination, &child_bytes, fault == Fault::Staging)?;
         match fault {
             Fault::AfterPublication => {
-                withdraw(&plan.destination, &plan.child_bytes);
+                withdraw(&destination, &child_bytes);
                 return Err(failed("the root could not take the new file"));
             }
             Fault::Exit => std::process::exit(FAULT_EXIT),
             Fault::None | Fault::Staging => {}
         }
-        let before = self.structural_image(&plan.components, &plan.changed_sources);
-        if let Err(refusal) = self.adopt("Form subassembly", plan.candidate, Edited::of(before)) {
-            withdraw(&plan.destination, &plan.child_bytes);
+        if nested
+            && let Err(error) = save_all(&file_changes)
+        {
+            withdraw(&destination, &child_bytes);
+            return Err(FormRefusal::new(FormCode::Io, error.to_string()).caused_by(file_name(&destination)));
+        }
+        let before = if nested {
+            self.whole_truth()
+        } else {
+            self.structural_image(&components, &changed_sources)
+        };
+        let edited = if nested {
+            Edited { files: file_changes.clone(), ..Edited::of(before) }
+        } else {
+            Edited::of(before)
+        };
+        if let Err(refusal) = self.adopt("Form subassembly", candidate, edited) {
+            withdraw(&destination, &child_bytes);
+            if nested {
+                take_back(&file_changes);
+            }
             return Err(unsupported(refusal.to_string()));
         }
         let open = self.options.open.clone();
         self.refresh_references(open);
-        Ok(Formed { path: plan.destination, migration: plan.migration, status: plan.status })
+        Ok(Formed { path: destination, migration, status })
     }
 
     /// Prepares and commits a formation.
@@ -462,23 +679,56 @@ fn publish(path: &Path, bytes: &[u8], interrupted: bool) -> Result<(), FormRefus
     })
 }
 
-/// The selected components, in order, each a part placed directly in the root.
-fn selection(doc: &AssemblyDocument, truth: &Assembly, request: &FormRequest) -> Result<Vec<ComponentId>, FormRefusal> {
+/// The selected paths and the sub-assembly occurrence that holds them, if not the root.
+fn selected_paths(
+    doc: &AssemblyDocument,
+    request: &FormRequest,
+) -> Result<(Vec<OccurrencePath>, OccurrencePath), FormRefusal> {
     let names = |path: &OccurrencePath| doc.listed_names([path]).remove(0);
     if request.paths.is_empty() {
         return Err(invalid("select the parts to form into a sub-assembly"));
     }
-    let mut out = Vec::new();
+    let mut prefix: Option<OccurrencePath> = None;
     for path in &request.paths {
-        let c = match path.steps() {
-            [step] if step.member.is_none() => step.component,
-            _ => {
+        let steps = path.steps();
+        let Some((last, before)) = steps.split_last() else {
+            return Err(invalid(format!("{} is not a part", names(path))).caused_by(path.to_string()));
+        };
+        if last.member.is_some() {
+            return Err(invalid(format!(
+                "{} is a copy in a pattern. Choose the part itself, or the part in its sub-assembly.",
+                names(path)
+            ))
+            .caused_by(path.to_string()));
+        }
+        let here = OccurrencePath(before.to_vec());
+        match &prefix {
+            None => prefix = Some(here),
+            Some(first) if *first != here => {
                 return Err(invalid(format!(
-                    "{} is inside a sub-assembly. Choose parts placed in this assembly itself.",
+                    "{} is in another sub-assembly. Choose parts from one sub-assembly, or parts placed in this assembly itself.",
                     names(path)
                 ))
                 .caused_by(path.to_string()));
             }
+            Some(_) => {}
+        }
+    }
+    Ok((request.paths.clone(), prefix.unwrap_or_else(OccurrencePath::root)))
+}
+
+/// The selected components, in order, each a part placed directly in `truth`.
+fn selection(
+    doc: &AssemblyDocument,
+    truth: &Assembly,
+    paths: &[OccurrencePath],
+    request: &FormRequest,
+) -> Result<Vec<ComponentId>, FormRefusal> {
+    let names = |path: &OccurrencePath| doc.listed_names([path]).remove(0);
+    let mut out = Vec::new();
+    for path in paths {
+        let Some(c) = path.steps().last().map(|step| step.component) else {
+            return Err(invalid(format!("{} is not a part", names(path))).caused_by(path.to_string()));
         };
         if out.contains(&c) {
             return Err(invalid(format!("{} is selected twice", names(path))).caused_by(path.to_string()));
@@ -493,7 +743,7 @@ fn selection(doc: &AssemblyDocument, truth: &Assembly, request: &FormRequest) ->
         }
         out.push(c);
     }
-    if !request.paths.contains(&request.origin) {
+    if !paths.contains(&request.origin) {
         return Err(invalid("the origin is one of the selected parts").caused_by(request.origin.to_string()));
     }
     Ok(out)
@@ -506,11 +756,13 @@ fn check_carried(
     doc: &AssemblyDocument,
     truth: &Assembly,
     chosen: &BTreeSet<ComponentId>,
-    paths: &[OccurrencePath],
+    names: &BTreeMap<ComponentId, OccurrencePath>,
+    settings: Option<&[OccurrencePath]>,
 ) -> Result<(), FormRefusal> {
+    let path_of = |c: &ComponentId| names.get(c).cloned().unwrap_or_else(|| OccurrencePath::from(*c));
     let refuse = |c: &ComponentId, what: &str| {
-        let name = doc.listed_names([&OccurrencePath::from(*c)]).remove(0);
-        Err(unsupported(format!("{name} {what}")).caused_by(c.to_string()))
+        let name = doc.listed_names([&path_of(c)]).remove(0);
+        Err(unsupported(format!("{name} {what}")).caused_by(path_of(c).to_string()))
     };
     for c in chosen {
         let component = truth.component(*c).expect("checked");
@@ -547,17 +799,122 @@ fn check_carried(
             return refuse(c, "is in an assembly with configurations. Delete the configurations first.");
         }
     }
-    for p in paths {
-        if doc
-            .settings()
-            .overrides
-            .iter()
-            .any(|o| o.path.parse::<OccurrencePath>().is_ok_and(|q| q.steps().starts_with(p.steps())))
-        {
-            let name = doc.listed_names([p]).remove(0);
-            let why = format!("{name} is shown at a quality of its own. Set it back to the assembly's first.");
-            return Err(unsupported(why).caused_by(p.to_string()));
+    if let Some(paths) = settings {
+        for p in paths {
+            if doc
+                .settings()
+                .overrides
+                .iter()
+                .any(|o| o.path.parse::<OccurrencePath>().is_ok_and(|q| q.steps().starts_with(p.steps())))
+            {
+                let name = doc.listed_names([p]).remove(0);
+                let why = format!("{name} is shown at a quality of its own. Set it back to the assembly's first.");
+                return Err(unsupported(why).caused_by(p.to_string()));
+            }
         }
     }
     Ok(())
+}
+
+fn chain_refusal(error: ChainError) -> FormRefusal {
+    match error {
+        ChainError::Invalid(message) => invalid(message),
+        ChainError::Missing(path) => FormRefusal::new(
+            FormCode::MissingReference,
+            format!("{path} cannot be found; the copy the assembly shows cannot stand in for it"),
+        )
+        .caused_by(path),
+        ChainError::Stale(file) => FormRefusal::new(
+            FormCode::StaleRevision,
+            format!("{} changed; update the assembly first", file.display()),
+        )
+        .caused_by(file_name(&file)),
+        ChainError::NotAssembly(path) => unsupported(format!("{path} is not a sub-assembly")),
+    }
+}
+
+/// Maps a root path through the moved occurrences.
+fn mapped_path(remaps: &[(OccurrencePath, OccurrencePath)], path: &OccurrencePath) -> OccurrencePath {
+    for (old, new) in remaps {
+        if path.steps().starts_with(old.steps()) {
+            let rest = &path.steps()[old.steps().len()..];
+            return OccurrencePath([new.steps(), rest].concat());
+        }
+    }
+    path.clone()
+}
+
+/// Rewrites every occurrence path the truth keeps: overrides, colours, collision shapes,
+/// cuts, the exploded view, simulation values, configurations, display states and quality.
+fn rewrite_paths(truth: &mut Assembly, remaps: &[(OccurrencePath, OccurrencePath)]) {
+    let map = |p: &OccurrencePath| mapped_path(remaps, p);
+    for o in &mut truth.overrides {
+        o.path = map(&o.path);
+    }
+    for a in &mut truth.appearances {
+        a.path = map(&a.path);
+    }
+    for c in &mut truth.collision {
+        c.path = map(&c.path);
+    }
+    for cut in &mut truth.cuts {
+        cut.start.path = map(&cut.start.path);
+        for p in &mut cut.parts {
+            *p = map(p);
+        }
+        if let Some(records) = &mut cut.written {
+            for record in records {
+                record.path = map(&record.path);
+            }
+        }
+    }
+    for step in &mut truth.explode {
+        for p in &mut step.occurrences {
+            *p = map(p);
+        }
+    }
+    truth.simulation.map_occurrences(&|p| Some(map(p)));
+    for configuration in truth.configurations.iter_mut() {
+        let Some(state) = configuration.state.as_mut() else { continue };
+        for o in &mut state.overrides {
+            o.path = map(&o.path);
+        }
+        for step in &mut state.explode {
+            for p in &mut step.occurrences {
+                *p = map(p);
+            }
+        }
+    }
+    for view in truth.viewport_states.views_mut() {
+        for (path, _) in &mut view.hidden {
+            *path = map(path);
+        }
+        for (path, _) in &mut view.appearances {
+            *path = map(path);
+        }
+    }
+    for overlay in &mut truth.settings.overrides {
+        if let Ok(path) = overlay.path.parse::<OccurrencePath>() {
+            overlay.path = map(&path).to_string();
+        }
+    }
+    truth.settings.overrides.sort_by(|a, b| a.path.cmp(&b.path));
+}
+
+fn combine_remaps(
+    prefixes: &[ComponentId],
+    inner: &[(OccurrencePath, OccurrencePath)],
+) -> Vec<(OccurrencePath, OccurrencePath)> {
+    let mut out = Vec::new();
+    for component in prefixes {
+        for (old, new) in inner {
+            let head = OccurrencePath::root().child(Step::component(*component));
+            out.push((
+                OccurrencePath([head.steps(), old.steps()].concat()),
+                OccurrencePath([head.steps(), new.steps()].concat()),
+            ));
+        }
+    }
+    out.sort_by_key(|(old, _)| std::cmp::Reverse(old.steps().len()));
+    out
 }

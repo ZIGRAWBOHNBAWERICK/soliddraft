@@ -325,3 +325,95 @@ fn a_pending_form_does_not_follow_a_different_assembly() {
         assert_eq!((sha(&a), sha(&b)), (a_bytes.clone(), b_bytes.clone()), "{route}");
     }
 }
+
+/// Parts inside a sub-assembly form into a new sub-assembly inside it. The world poses,
+/// mates, values, configurations, hidden override and bill stay true; the container file
+/// changes, undo puts it back, and save and reopen keep both.
+#[test]
+fn parts_inside_a_subassembly_form_into_one_inside_it() {
+    let mut r = flat("nested-form");
+    let (root, pack) = (r.file("root.dwasm"), r.file("modules/pack.dwasm"));
+    let pack_initial = sha(&pack);
+    r.ok("assembly_form_subassembly", r.form());
+    r.ok("assembly_save", json!({ "path": root }));
+    assert_ne!(sha(&pack), pack_initial);
+
+    let hidden: soliddraft_assembly::OccurrencePath = "16/4".parse().unwrap();
+    r.state.assembly.session.as_mut().unwrap().doc.set_hidden(&[hidden], true).unwrap();
+    r.ok("assembly_add_configuration", json!({ "name": "Other" }));
+    let before = r.assembly();
+    let before_truth = before["accepted_state"]["truth"].clone();
+    let (root_before, pack_before) = (sha(&root), sha(&pack));
+    let poses: Vec<Value> = ["16/4", "16/5", "16/6"].iter().map(|p| at(&before, p)).collect();
+    let bill_before = r.ok("assembly_bom", json!({}))["lines"].clone();
+    let mass_before = r.ok("assembly_mass_properties", json!({}))["mass_properties"].clone();
+
+    let inner = r.file("modules/inner.dwasm");
+    let request = json!({ "paths": ["16/4", "16/5"], "path": inner, "origin": "16/4" });
+    let formed = r.ok("assembly_form_subassembly", request.clone());
+    let component = formed["formed"]["migration"]["component"].as_u64().unwrap();
+    let inner_path = format!("16/{component}");
+    let made = r.assembly();
+    assert!(inner.is_file(), "the new file is written at Form");
+    assert_eq!(sha(&root), root_before, "the root file waits for Save");
+    let pack_after = sha(&pack);
+    assert_ne!(pack_after, pack_before, "the sub-assembly file holds the new file");
+
+    let moved = [format!("{inner_path}/4"), format!("{inner_path}/5")];
+    for (old, new) in ["16/4", "16/5"].iter().zip(&moved) {
+        assert_eq!(at(&made, new), at(&before, old), "{old} stays where it was");
+        assert!(made["occurrences"].get(*old).is_none(), "{old} moved");
+    }
+    assert_eq!(at(&made, "16/6"), poses[2], "the part left behind stays");
+    assert_eq!(made["solver"]["remaining_dof"], before["solver"]["remaining_dof"]);
+    assert_eq!(made["values"], before["values"]);
+    assert_eq!(r.ok("assembly_bom", json!({}))["lines"], bill_before, "the bill of materials is true");
+    let mass_made = r.ok("assembly_mass_properties", json!({}))["mass_properties"].clone();
+    assert_eq!(mass_made["volume_mm3"], mass_before["volume_mm3"], "the parts still hold the same material");
+    let overrides = made["accepted_state"]["truth"]["overrides"].as_array().cloned().unwrap_or_default();
+    assert!(
+        overrides.iter().any(|o| o["path"] == json!(format!("{inner_path}/4"))),
+        "the hidden override follows the part: {overrides:?}"
+    );
+    let configurations = made["accepted_state"]["truth"]["configurations"].as_array().cloned().unwrap_or_default();
+    assert!(
+        configurations.iter().any(|c| {
+            c["state"]["overrides"].as_array().is_some_and(|list| {
+                list.iter().any(|o| o["path"] == json!(format!("{inner_path}/4")))
+            })
+        }),
+        "the other configuration's override follows too: {configurations:?}"
+    );
+    assert!(made["mates"].as_array().unwrap().iter().all(|m| m["status"] == "ok"), "{}", made["mates"]);
+
+    // Undo puts the root and the container file back as they were; redo returns them.
+    r.ok("undo", json!({}));
+    let undone = r.assembly();
+    assert_eq!(undone["accepted_state"]["truth"], before_truth, "undo restores the root truth");
+    assert_eq!(sha(&pack), pack_before, "undo restores the container file");
+    r.ok("redo", json!({}));
+    let redone = r.assembly();
+    assert_eq!(redone["accepted_state"]["truth"], made["accepted_state"]["truth"]);
+    assert_eq!(sha(&pack), pack_after, "redo restores the container file again");
+
+    // Save, reopen, and every file is true on its own too.
+    r.ok("assembly_save", json!({ "path": root }));
+    let reopened = r.ok("open", json!({ "path": root }))["assembly"].clone();
+    assert_eq!(reopened["accepted_state"]["truth"], made["accepted_state"]["truth"]);
+    for (old, new) in ["16/4", "16/5"].iter().zip(&moved) {
+        assert_eq!(at(&reopened, new), at(&before, old), "{old} after reopen");
+    }
+    assert!(reopened["mates"].as_array().unwrap().iter().all(|m| m["status"] == "ok"));
+    let child = r.ok("open", json!({ "path": inner }))["assembly"].clone();
+    assert_eq!(at(&child, "4"), json!([0.0, 0.0, 0.0]), "the origin part is at the new file's origin");
+    assert!(child["occurrences"].get("5").is_some(), "the second part is in the new file");
+    assert_eq!(child["solver"]["remaining_dof"], 12);
+
+    // Parts of different sub-assemblies cannot be formed together, and it says what to choose.
+    r.ok("open", json!({ "path": root }));
+    let wrong = json!({ "paths": ["16/6", &moved[1]], "path": r.file("modules/wrong.dwasm"), "origin": "16/6" });
+    let refused = r.call("assembly_form_subassembly", wrong).expect_err("two sub-assemblies");
+    assert_eq!(refused["refused"], "invalid", "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("one sub-assembly"), "{refused}");
+    assert!(!r.file("modules/wrong.dwasm").exists());
+}

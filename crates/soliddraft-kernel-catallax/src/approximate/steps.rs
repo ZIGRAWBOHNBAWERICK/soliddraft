@@ -191,9 +191,13 @@ impl Approximate {
         }
         let written = on_request_allowance(RequestPolicy::Edit, "write_body", |dec| {
             let step = StepId::new("part").expect("a step name");
-            let origins = |key: &str| vec![Named { step: step.clone(), role: Role::Imported { key: key.to_owned() } }];
             let body = self.body().map_err(|_| Refusal::new(INCOMPLETE, "the body has no definition"))?;
-            EditSolid::of_numerical(body, &origins, dec)?.publish(dec)
+            let mut edit = body.edit()?;
+            for face in 0..edit.faces().len() {
+                let key = edit.face_key(face).to_owned();
+                edit.set_origins(face, vec![Named { step: step.clone(), role: Role::Imported { key } }]);
+            }
+            EditSolid::of_model_within(edit.model(), body.body, &body.options.tolerance_mm, dec)?.publish(dec)
         })
         .map_err(|refusal| crate::query_error("write_body", refusal))?;
         let mut pieces: BTreeMap<String, Vec<&String>> = BTreeMap::new();

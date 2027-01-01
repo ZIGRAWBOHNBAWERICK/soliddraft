@@ -3755,14 +3755,10 @@ impl Kernel for CatallaxKernel {
                 // A checked tolerant import is not a proof of its source geometry.
                 return Ok(EdgeProofRun { edges: Vec::new(), work_used: 0, cpu_ns: Some(0), threads_used: 0 });
             };
-            let (model, whole) = numerical.solid();
-            let report = prove_edges(model, whole, &limit, work_limit, &cancelled);
+            let model = &numerical.model;
+            let report = prove_edges(model, numerical.body, &limit, work_limit, &cancelled);
             return edge_proof_run(report, started, |key| match key {
-                // The body's model has its edges in the order of its definition.
-                EdgeProofKey::Model(edge) => {
-                    let named = numerical.definition().edges.get(edge.index() as usize)?;
-                    approximate.edges.get(&named.key).copied()
-                }
+                EdgeProofKey::Model(edge) => approximate.edges.get(model.edge_key(edge)?).copied(),
                 EdgeProofKey::Named(_) => None,
             });
         }

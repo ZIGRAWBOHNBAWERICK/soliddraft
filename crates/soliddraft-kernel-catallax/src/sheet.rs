@@ -4,16 +4,14 @@
 use catallax_numbers::{Decider, Rational, Refusal, Sign};
 use catallax_shapes::spline_tools::{RationalPoint, RationalSplineCurve, RationalSplineSurface};
 use catallax_shapes::{Curve, RationalPatch, Surface};
-use catallax_topology::Sense;
-use catallax_topology::numerical::{
-    Admission, CopyTag, NumericalDefinition, NumericalEdge, NumericalFace, NumericalOptions, NumericalTrim,
-    NumericalVertex, build_surface,
-};
+use catallax_topology::numerical::{FittedBody, NumericalOptions};
+use catallax_topology::{BodyEdit, BodyKind, EdgeUse, Sense, UseCopy};
 use catallax_trace::{spline, surface_extend, vector::Vector2};
 
 pub(crate) struct Sheet {
+    name: String,
     source: RationalSplineSurface,
-    body: Admission,
+    body: FittedBody,
 }
 
 fn failure(detail: impl Into<String>) -> Refusal {
@@ -46,35 +44,26 @@ fn boundary(source: &RationalSplineSurface, side: usize, dec: &mut Decider) -> R
     curve.reparameterized([&Rational::zero(), &Rational::one()], dec)
 }
 
-fn definition(name: &str, source: &RationalSplineSurface, dec: &mut Decider) -> Result<NumericalDefinition, Refusal> {
+/// The patch as a body: its four corners, its four sides and the one face they bound.
+fn laid_out(name: &str, source: &RationalSplineSurface, dec: &mut Decider) -> Result<BodyEdit, Refusal> {
     let [[a, b], [c, d]] = domain(source);
     let uv = [[a.clone(), c.clone()], [b.clone(), c], [b, d.clone()], [a, d]];
     let [u, v] = source.control_count();
-    let vertices = [0, (u - 1) * v, u * v - 1, v - 1]
-        .into_iter()
-        .enumerate()
-        .map(|(i, at)| NumericalVertex { key: format!("{name}/corner/{i}"), position: source.controls()[at].clone() })
-        .collect();
-    let mut edges = Vec::new();
-    let mut trims = Vec::new();
+    let mut edit = BodyEdit::new();
+    for (i, at) in [0, (u - 1) * v, u * v - 1, v - 1].into_iter().enumerate() {
+        edit.add_vertex(&format!("{name}/corner/{i}"), source.controls()[at].clone());
+    }
+    let mut uses = Vec::new();
     for i in 0..4 {
         let next = (i + 1) % 4;
-        edges.push(NumericalEdge {
-            key: format!("{name}/boundary/{i}"),
-            curve: Curve::BSpline(boundary(source, i, dec)?.to_curve(dec)?),
-            vertices: [i, next],
-            parameters: [Rational::zero(), Rational::one()],
-        });
-        trims.push(NumericalTrim {
-            tag: CopyTag::Independent,
-            edge: i,
-            sense: Sense::Same,
-            uv: [uv[i].clone(), uv[next].clone()],
-        });
+        let curve = Curve::BSpline(boundary(source, i, dec)?.to_curve(dec)?);
+        let parameters = [Rational::zero(), Rational::one()];
+        let edge = edit.add_edge(&format!("{name}/boundary/{i}"), curve, [i, next], parameters)?;
+        uses.push(EdgeUse::new(edge, Sense::Same, UseCopy::Straight([uv[i].clone(), uv[next].clone()])));
     }
     let surface = Surface::BSpline(RationalPatch::new(source.to_surface(dec)?, dec)?.into());
-    let face = NumericalFace { key: name.into(), surface, sense: Sense::Same, loops: vec![trims] };
-    Ok(NumericalDefinition { name: name.into(), vertices, edges, faces: vec![face] })
+    edit.add_face(name, surface, Sense::Same, &[uses], Vec::new())?;
+    Ok(edit)
 }
 
 impl Sheet {
@@ -85,15 +74,17 @@ impl Sheet {
         dec: &mut Decider,
     ) -> Result<Self, Refusal> {
         let source = source.into_clamped(dec)?;
-        let body = build_surface(definition(name, &source, dec)?, options, dec)?;
-        Ok(Self { source, body })
+        let edit = laid_out(name, &source, dec)?;
+        let shells = edit.one_shell();
+        let body = FittedBody::measured(edit, BodyKind::Sheet, &shells, options, dec)?;
+        Ok(Self { name: name.into(), source, body })
     }
 
     pub(crate) fn surface(&self) -> &RationalSplineSurface {
         &self.source
     }
 
-    pub(crate) fn body(&self) -> &Admission {
+    pub(crate) fn body(&self) -> &FittedBody {
         &self.body
     }
 
@@ -107,10 +98,7 @@ impl Sheet {
     }
 
     fn with(&self, source: RationalSplineSurface, dec: &mut Decider) -> Result<Self, Refusal> {
-        let source = source.into_clamped(dec)?;
-        let definition = definition(&self.body.definition().name, &source, dec)?;
-        let body = self.body.rebuild(definition, self.body.options().clone(), dec)?;
-        Ok(Self { source, body })
+        Self::new(&self.name, source, self.body.options.clone(), dec)
     }
 }
 

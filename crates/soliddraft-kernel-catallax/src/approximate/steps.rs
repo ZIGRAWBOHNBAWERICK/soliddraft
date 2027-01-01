@@ -145,6 +145,7 @@ pub(crate) struct Before {
     faces: BTreeMap<String, FaceId>,
     face_origins: BTreeMap<FaceId, Vec<Origin>>,
     topology: Arc<Topology>,
+    accuracy: BodyAccuracy,
     /// How far off the file the body came from says its points may be, in millimetres.
     file_mm: Option<f64>,
 }
@@ -159,6 +160,7 @@ impl Before {
             faces,
             face_origins: body.face_origins.clone(),
             topology: body.topology()?,
+            accuracy: body.accuracy(),
             file_mm: body.file_mm,
         })
     }
@@ -604,10 +606,11 @@ impl Approximate {
         };
         let tolerance =
             if let Some(published) = &published { published.tolerance_mm.clone() } else { body.tolerance_mm().clone() };
-        let tolerance_mm = super::decimal(&tolerance);
-        let opened_part =
-            origins.values().flatten().any(|origin| matches!(origin.role, catallax_recipe::Role::Imported { .. }));
-        let stated = if opened_part { BodyAccuracy::Tolerant } else { BodyAccuracy::Approximate { tolerance_mm } };
+        let stated = if step.before.iter().any(|before| matches!(before.accuracy, BodyAccuracy::Tolerant)) {
+            BodyAccuracy::Tolerant
+        } else {
+            BodyAccuracy::Approximate { tolerance_mm: super::decimal(&tolerance) }
+        };
         let recipe_built = matches!(stated, BodyAccuracy::Approximate { .. });
         // What is left of a file's faces is as far off as the file let it be.
         let file_mm = step.before.iter().filter_map(|before| before.file_mm).max_by(f64::total_cmp);

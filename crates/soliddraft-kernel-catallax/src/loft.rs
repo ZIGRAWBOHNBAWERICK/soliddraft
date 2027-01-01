@@ -99,7 +99,7 @@ fn sample_nurbs(degree: u32, knots: &[f64], points: &[Vec3], weights: &[f64]) ->
     }
     let Some(&start) = knots.get(degree as usize) else { return points.to_vec() };
     let Some(&end) = knots.get(points.len()) else { return points.to_vec() };
-    if !(end > start) || !end.is_finite() || !start.is_finite() {
+    if !end.is_finite() || !start.is_finite() || end <= start {
         return points.to_vec();
     }
     let mut spots = vec![start];

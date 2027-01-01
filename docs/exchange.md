@@ -171,7 +171,7 @@ Opening a STEP file that holds an assembly makes a SolidDraft assembly. The code
 
 **Names.** A part or assembly still in the file its import wrote keeps the product name and id the STEP file gave it; an assembly also keeps them while its file has that name. Saved under another name, it is exported under the file's name. The file has no [precision report](#step-precision-reports).
 
-PMI that belongs to an assembly is read with the assembly, by the reader and writer that read a part's: notes, sizes, distances, datums and tolerances that the file ties to the assembly's own product, on faces of the parts it places. It is listed with the assembly, kept on save and written back to STEP on that product. An item the reader cannot take is named in the Import report, and one whose face is no longer in the written parts is named by the export. Configurations, tessellated STEP and assemblies whose parts are in other files are not read.
+PMI that belongs to an assembly is read with the assembly, by the reader and writer that read a part's: notes, sizes, distances, datums and tolerances that the file ties to the assembly's own product, on faces of the parts it places. It is listed with the assembly, kept on save and written back to STEP on that product. An item the reader cannot take is named in the Import report. The export names what it cannot write, such as an item whose face is no longer in the written parts or a dimension the file states no value for, and writes the file with the rest. Configurations, tessellated STEP and assemblies whose parts are in other files are not read.
 
 ## Import report
 

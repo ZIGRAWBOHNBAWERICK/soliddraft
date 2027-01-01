@@ -1287,8 +1287,11 @@ pattern's copies show their original's file, so the holes written there are in t
 series that would give the copies different holes stays in the assembly. Parts inside
 sub-assemblies are written too, at any depth: every sub-assembly file that places a changed
 file, or that places one of those, is saved with the assembly as one undo step. The
-assembly's own sub-assembly files do not count as other users of a part. A part open in the
-part tab must be closed there first. The browser has no part files to write,
+assembly's own sub-assembly files do not count as other users of a part, but one that an
+assembly outside it also holds, directly or through a file above it, does: every part under
+it is used elsewhere. Unless the user writes anyway, what that sub-assembly file shows is not
+changed; a copy of it, such as `s (holes).dwasm`, is written beside it and the assembly
+places the copy. A part open in the part tab must be closed there first. The browser has no part files to write,
 and says to use the desktop app.
 
 Tools: `assembly_hole_series`, `assembly_cut`, `assembly_suppress_cut`,

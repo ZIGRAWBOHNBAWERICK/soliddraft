@@ -904,7 +904,62 @@ fn a_part_is_written_when_its_information_cannot_be() {
     call(&mut state, "pmi_add", json!({ "kind": "datum", "faces": [face] }));
     let out = dir.join("out.step");
     let written = call(&mut state, "export_step", json!({ "path": out }));
-    assert!(written.to_string().contains("left out: Datum A") || written.to_string().contains("Datum A"), "{written}");
+    assert_eq!(written["pmi"]["left_out"][0][0], "Datum A", "{written}");
     assert!(std::fs::read_to_string(&out).unwrap().contains("OPEN_SHELL"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A dimension that an assembly's file states no value for, as some of NIST's CTC 01 and 03 do,
+/// cannot be stated again. It is named, and the file is written with the rest.
+#[test]
+fn an_assembly_dimension_with_no_value_is_named_and_the_file_written() {
+    let dir = folder("unstated-pmi");
+    let pin = pin_step();
+    let side = faces_on(&pin, "CYLINDRICAL_SURFACE");
+    let side: Vec<_> = side.iter().map(|&face| StepFace { definition: 0, face }).collect();
+    let size = |name: &str| PmiItem {
+        id: name.into(),
+        kind: PmiKind::Size {
+            size: SizeKind::Diameter,
+            features: vec![side.clone()],
+            tolerance: Tolerance::None,
+            through: false,
+            thread: None,
+            nominal: Some(6.0),
+        },
+    };
+    let mut structure = StepStructure {
+        root: 1,
+        definitions: vec![
+            part("Pin", "P-1", pin.clone(), None),
+            assembly("Rig", "R-1", vec![at("Pin:1", 0, [20.0, 0.0, 0.0], 0)]),
+        ],
+        ..Default::default()
+    };
+    let notes = PartNotes { material: Some("Steel".into()), ..Default::default() };
+    let pmi = Pmi { items: vec![size("Bore"), size("Other")], part: notes };
+    structure.notes.insert(1, StepProductNotes { pmi, holes: Default::default(), stated: Default::default() });
+    let text = String::from_utf8(kernel().write_step_structure(&structure).unwrap()).unwrap();
+    // The first dimension loses its value.
+    let first = text.lines().position(|line| line.contains("=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(")).unwrap();
+    let without: Vec<&str> = text.lines().enumerate().filter(|(i, _)| *i != first).map(|(_, line)| line).collect();
+    let input = dir.join("rig.step");
+    std::fs::write(&input, without.join("\n")).unwrap();
+
+    let mut state = AppState::new(Document::new("Part1", kernel()));
+    let out = dir.join("rig.dwasm");
+    let opened = call(&mut state, "import_step_assembly", json!({ "path": input, "out": out }));
+    let items = opened["assembly"]["pmi"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{opened}");
+
+    call(&mut state, "show_assembly", json!({}));
+    let exported = dir.join("out.step");
+    let written = call(&mut state, "assembly_export_step", json!({ "path": exported }));
+    assert!(written["problems"].to_string().contains("states no value"), "{written}");
+    let again = dir.join("again.dwasm");
+    let mut fresh = AppState::new(Document::new("Part1", kernel()));
+    let back = call(&mut fresh, "import_step_assembly", json!({ "path": exported, "out": again }));
+    assert_eq!(back["assembly"]["pmi"]["items"].as_array().unwrap().len(), 1, "{back}");
+    assert_eq!(back["assembly"]["pmi"]["notes"]["material"], "Steel", "{back}");
     let _ = std::fs::remove_dir_all(dir);
 }

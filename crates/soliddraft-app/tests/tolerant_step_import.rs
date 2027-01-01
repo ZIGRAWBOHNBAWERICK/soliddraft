@@ -141,9 +141,10 @@ fn a_tolerant_part_is_measured_read_and_written_as_a_mesh() {
         let square = json!({ "a": top, "b": side, "quantity": "direction_angle" });
         let square = tool(doc, "measure", square).unwrap();
         assert!((square["value"].as_f64().unwrap() - 90.0).abs() < 1e-6, "{square}");
-        // A command that needs a shape known exactly says so in plain words and changes nothing.
-        let refused = tool(doc, "imprint", json!({ "path": { "start": [-5, -8, 6], "end": [-5, 8, 6] } })).unwrap_err();
-        assert!(refused.contains("known only within a tolerance") && doc.features.len() == 1, "{refused}");
+        // Marking a flat face with a straight path builds on an opened part and keeps it within a tolerance.
+        tool(doc, "imprint", json!({ "path": { "start": [-5, -8, 6], "end": [-5, 8, 6] } })).unwrap();
+        assert_eq!(doc.features.len(), 2);
+        assert_eq!(doc.kernel().body_accuracy(doc.display_body().unwrap()).unwrap(), BodyAccuracy::Tolerant);
         for edge in summary["edges"].as_array().unwrap() {
             tool(doc, "measure_entity", json!({ "entity": edge["name"] })).unwrap();
         }

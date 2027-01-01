@@ -1018,6 +1018,7 @@ fn read_assembly_pmi(source: &[u8], structure: &StepStructure) -> BTreeMap<usize
             datums,
         });
     }
+    eprintln!("PMI DEBUG simple={} products={} pd={} pds={:?} out={:?}", simple.len(), products.len(), pd_product.len(), pd_assembly, out.keys().collect::<Vec<_>>());
     out
 }
 
@@ -1124,6 +1125,7 @@ impl StepImport {
         let mut files = Vec::new();
         let root = self.structure.root;
         let pmi = std::mem::take(&mut self.pmi);
+        eprintln!("PMI FINISH keys={:?} root={}", pmi.keys().collect::<Vec<_>>(), root);
         for index in order(&self.structure) {
             let definition = &self.structure.definitions[index];
             match &definition.content {

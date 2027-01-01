@@ -873,7 +873,7 @@ fn assembly_level_pmi_is_read_shown_saved_and_exported() {
     let dir = folder("assembly-pmi");
     let source = with_root_pmi(composed(vec![
         part("Pin", "P-1", pin_step(), Some([200, 40, 40])),
-        assembly("Root", "R-1", vec![at("Pin:1", 0, [0.0; 3], 0)]),
+        assembly("Root", "R-1", vec![at("Pin:1", 0, [20.0, 0.0, 0.0], 0)]),
     ]));
     let input = dir.join("root.step");
     std::fs::write(&input, &source).unwrap();

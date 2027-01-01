@@ -14,7 +14,7 @@ fn form_params() -> Vec<(&'static str, Value)> {
             "paths",
             non_empty_array(
                 string("A part occurrence's path, such as \"4\""),
-                "The root's own parts to form, in order",
+                "Part occurrences to form, in order: all placed by the root, or all by one subassembly at any depth",
             ),
         ),
         ("path", string("The new assembly file, ending in .dwasm; it must not exist")),

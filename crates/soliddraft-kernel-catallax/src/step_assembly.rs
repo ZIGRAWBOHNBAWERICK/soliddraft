@@ -58,6 +58,7 @@ pub(super) fn write(structure: &StepStructure) -> KernelResult<Vec<u8>> {
             .definitions
             .iter()
             .map(|d| catallax::StepDefinition {
+                product: None,
                 name: d.name.clone(),
                 part_number: d.part_number.clone(),
                 content: match &d.content {

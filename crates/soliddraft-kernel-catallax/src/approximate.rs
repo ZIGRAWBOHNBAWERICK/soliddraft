@@ -932,7 +932,7 @@ impl Approximate {
             .ok_or_else(|| KernelError::InvalidInput("the STEP tolerance must be a positive number".into()))?;
         let body = self.body()?;
         let written = on_request_allowance(RequestPolicy::Export, "export_step", |dec| {
-            catallax_import::tolerant::edit::write_fitted(&body.model, body.body, &limit, dec)
+            catallax_import::tolerant::edit::write_fitted(&body.model, body.body, "", &limit, dec)
         })
         .map_err(|error| crate::query_error("export_step", error))?;
         let text = String::from_utf8(written.bytes).map_err(|e| KernelError::QueryFailed {

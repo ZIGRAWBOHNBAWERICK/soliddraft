@@ -197,19 +197,6 @@ impl Stored {
     }
 }
 
-/// What a step on a body known only within a tolerance goes on from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Way {
-    /// The body's own recipe, for which Catallax has constructions: an earlier fillet's, a
-    /// bend's or a sweep's.
-    Recipe,
-    /// The body as it stands, whatever made it.
-    Body,
-    /// The body that came from a file, as it would stand within a tolerance, though it opened
-    /// exact: the step has no exact construction on it.
-    Within,
-}
-
 struct Solid {
     app: AppBody,
     /// The recipe key of this build, for a hand-over of its topology.
@@ -626,9 +613,9 @@ impl State {
         self.bodies.get(&body)?.approximate.as_ref()
     }
 
-    fn edge_edit_refs(&self, body: BodyId, edges: &[EdgeId], way: Way) -> KernelResult<Vec<catallax_recipe::EdgeRef>> {
+    fn edge_edit_refs(&self, body: BodyId, edges: &[EdgeId]) -> KernelResult<Vec<catallax_recipe::EdgeRef>> {
         if let Some(source) = &self.get(body)?.approximate {
-            if way == Way::Body {
+            if source.recipe_origins.is_empty() {
                 let step = self.step(body)?;
                 return edges.iter().map(|&edge| source.standing_edge(&step, body, edge)).collect();
             }
@@ -776,7 +763,7 @@ impl CatallaxKernel {
         inputs: &[BodyId],
         step: Value,
     ) -> KernelResult<OpResult> {
-        self.operation_reading(state, tag, op, inputs, &[], &[], step, Way::Recipe)
+        self.operation_reading(state, tag, op, inputs, &[], &[], step)
     }
 
     /// Like [`CatallaxKernel::operation`], also reading the steps of `context` bodies
@@ -791,9 +778,8 @@ impl CatallaxKernel {
         context: &[BodyId],
         selected_edges: &[EdgeId],
         step: Value,
-        way: Way,
     ) -> KernelResult<OpResult> {
-        let (mut state, evaluated) = self.evaluate(state, op, inputs, context, step, way)?;
+        let (mut state, evaluated) = self.evaluate(state, op, inputs, context, step)?;
         let Evaluated {
             app,
             key,
@@ -986,7 +972,6 @@ impl CatallaxKernel {
         inputs: &[BodyId],
         context: &[BodyId],
         mut step: Value,
-        way: Way,
     ) -> KernelResult<(MutexGuard<'a, State>, Evaluated)> {
         if let Some(field) = inputs.iter().chain(context).find(|body| state.fields.contains_key(body)) {
             return Err(terminal_field(*field));
@@ -995,7 +980,7 @@ impl CatallaxKernel {
         // builds from one, or as it stands.
         let approximate_of = |body: &BodyId| state.bodies.get(body).and_then(|s| s.approximate.as_ref());
         let approximates = || inputs.iter().chain(context).filter_map(approximate_of);
-        let by_recipe = way == Way::Recipe && approximates().all(|a| a.numerical());
+        let by_recipe = approximates().all(|a| a.numerical());
         // Every body known only within a tolerance goes on through the engine's own
         // construction for these steps, whether opened, fitted or a model body.
         let goes_on = matches!(
@@ -1029,13 +1014,11 @@ impl CatallaxKernel {
         let copies = step["op"] == "feature_pattern";
         let mut history = BTreeMap::new();
         let mut parents = Vec::new();
-        let from_file = |body: &&BodyId| state.bodies.get(body).is_some_and(Stored::came_from_file);
-        let restated = if way == Way::Within { inputs.iter().chain(context).find(from_file) } else { None };
         for body in context.iter().chain(inputs) {
             let stored = state.get(*body)?;
             steps.extend(stored.steps.clone());
             let approximate = stored.approximate.is_some();
-            if !(approximate && !by_recipe || restated == Some(body)) {
+            if !(approximate && !by_recipe) {
                 read.extend(stored.steps.clone());
                 continue;
             }
@@ -1112,10 +1095,8 @@ impl CatallaxKernel {
             // Catallax takes the opened body, and asks for the bytes its hash is of.
             let bytes = format!("The body of {step}").into_bytes();
             let sha = catallax_import::sha256_hex(&bytes);
-            let body = match self.approximate(body)? {
-                Some(approximate) => approximate::Before::of(step, &approximate)?,
-                None => approximate::Before::of_exact(step, &*self.solid(body)?, self.shared_topology(body)?)?,
-            };
+            let approximate = self.approximate(body)?.ok_or_else(approximate::feature_after)?;
+            let body = approximate::Before::of(step, &approximate)?;
             opened.insert(sha.clone(), body.file.clone());
             sources.insert(sha, bytes.into());
             before.push(body);
@@ -1191,41 +1172,28 @@ impl CatallaxKernel {
         native: catallax_recipe::Operation,
         sweep: Option<Value>,
         selected_edges: &[EdgeId],
-        way: Way,
     ) -> KernelResult<OpResult> {
         let base = state.get(base)?.result.clone();
         let mut step = json!({"op":"native","base":base,"native":native});
         if let Some(sweep) = sweep {
             step["sweep"] = sweep;
         }
-        self.operation_reading(state, tag, op, inputs, &[], selected_edges, step, way)
+        self.operation_reading(state, tag, op, inputs, &[], selected_edges, step)
     }
 
     /// The names of picked edges for a step that builds this way.
-    fn edge_edit_refs(&self, body: BodyId, edges: &[EdgeId], way: Way) -> KernelResult<Vec<catallax_recipe::EdgeRef>> {
-        if way != Way::Within {
-            return self.state()?.edge_edit_refs(body, edges, way);
-        }
-        let (solid, topology, step) = (self.solid(body)?, self.shared_topology(body)?, self.state()?.step(body)?);
-        let input = solid.standing()?;
-        let named = |&edge: &EdgeId| {
-            let info = topology.edge(edge).ok_or(KernelError::UnknownEdge { body, edge })?;
-            input.edge(&step, info, &solid.sides(info, body))
-        };
-        edges.iter().map(named).collect()
+    fn edge_edit_refs(&self, body: BodyId, edges: &[EdgeId]) -> KernelResult<Vec<catallax_recipe::EdgeRef>> {
+        self.state()?.edge_edit_refs(body, edges)
     }
 
     /// The names of picked faces for a step that builds this way.
-    fn face_edit_refs(&self, body: BodyId, faces: &[FaceId], way: Way) -> KernelResult<Vec<catallax_recipe::FaceRef>> {
+    fn face_edit_refs(&self, body: BodyId, faces: &[FaceId]) -> KernelResult<Vec<catallax_recipe::FaceRef>> {
         let (approximate, step) = (self.approximate(body)?, self.state()?.step(body)?);
         let input = match approximate {
             Some(approximate) => approximate.input()?,
             None => {
                 let solid = self.solid(body)?;
-                if way == Way::Recipe {
-                    return faces.iter().map(|&face| solid.face_ref(face, body)).collect();
-                }
-                solid.standing()?
+                return faces.iter().map(|&face| solid.face_ref(face, body)).collect();
             }
         };
         let mut named = Vec::new();
@@ -1239,7 +1207,7 @@ impl CatallaxKernel {
         Ok(named)
     }
 
-    /// Builds a step from the recipes of the bodies it reads, or from those bodies as they stand.
+    /// Builds a step from the bodies it reads.
     /// `own` says that Catallax may have a construction for the step on the recipe of a body it
     /// built within a tolerance. Where a recipe has no way on, an approximate body goes on as it
     /// stands, and so does an exact one that came from a file, since how well a file happens to
@@ -1249,55 +1217,6 @@ impl CatallaxKernel {
     /// A recipe with another way beside it gets a share of the work, so that a long exact proof
     /// leaves some for that way, and ends where nothing else would end it. It gets the rest only
     /// where the other way has no answer.
-    fn either_way(
-        &self,
-        bodies: &[BodyId],
-        own: bool,
-        run: impl Fn(Way) -> KernelResult<OpResult>,
-    ) -> KernelResult<OpResult> {
-        let (within, opened, from_file) = {
-            let state = self.state()?;
-            let from_file = bodies.iter().any(|body| state.bodies.get(body).is_some_and(Stored::came_from_file));
-            let within: Vec<bool> = bodies
-                .iter()
-                .filter_map(|body| {
-                    let approximate = state.within_tolerance(*body)?;
-                    Some(approximate.opened_solid() && !approximate.numerical())
-                })
-                .collect();
-            (!within.is_empty(), within.contains(&true), from_file)
-        };
-        if opened || (within && !own) {
-            return run(Way::Body);
-        }
-        let next = if within {
-            Way::Body
-        } else if from_file {
-            Way::Within
-        } else {
-            return run(Way::Recipe);
-        };
-        let no_way = |refused: &KernelError| NO_CONSTRUCTION.get() || *refused == approximate::feature_after();
-        NO_CONSTRUCTION.set(false);
-        // A body of a file goes on within a tolerance as well as it would have opened, which got
-        // this much. One made here has more to lose.
-        let share = if within { EDIT_STOPGAP_WORK / 2 } else { catallax_app::DEFAULT_BUILD_WORK };
-        match request::within_share(share, || run(Way::Recipe)).0 {
-            // The recipe's own reason stands, unless it is that it has no way on at all.
-            Some(Err(refused)) if !approximate::stopped() && no_way(&refused) => {
-                run(next).map_err(|own| if refused == approximate::feature_after() { own } else { refused })
-            }
-            Some(answer) => answer,
-            None => run(next).or_else(|own| {
-                if approximate::stopped() {
-                    return Err(own);
-                }
-                NO_CONSTRUCTION.set(false);
-                run(Way::Recipe).map_err(|refused| if no_way(&refused) { own } else { refused })
-            }),
-        }
-    }
-
     fn state(&self) -> KernelResult<MutexGuard<'_, State>> {
         self.state.lock().map_err(|_| KernelError::Unavailable("Catallax body arena lock poisoned".into()))
     }

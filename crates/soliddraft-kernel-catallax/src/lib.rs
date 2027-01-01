@@ -1057,16 +1057,6 @@ impl CatallaxKernel {
         let stand_in = state.stand_in.clone();
         let approximate_from_file =
             inputs.iter().chain(context).any(|body| state.bodies.get(body).is_some_and(Stored::directly_from_file));
-        let exact_file_fallback = inputs.iter().chain(context).any(|body| {
-            let stored = state.bodies.get(body);
-            stored.is_some_and(|stored| {
-                stored.solid.is_some()
-                    && stored
-                        .steps
-                        .values()
-                        .any(|step| matches!(step["op"].as_str(), Some("import_step" | "import_iges")))
-            })
-        }) && !matches!(op, OpKind::Bend | OpKind::Twist);
         for body in inputs.iter().chain(context) {
             let stored = state.get(*body)?;
             let Some(solid) = &stored.solid else { continue };
@@ -1085,8 +1075,9 @@ impl CatallaxKernel {
         drop(state);
         let mut before = Vec::with_capacity(standing.len());
         let mut opened = catallax_features::OpenedFiles::new();
+        let mut file_opened = catallax_features::OpenedFiles::new();
         for (sha, exact) in file_fallbacks {
-            if opened.contains_key(&sha) {
+            if file_opened.contains_key(&sha) {
                 continue;
             }
             if let Some(solid) = exact {
@@ -1095,9 +1086,9 @@ impl CatallaxKernel {
                     catallax_import::tolerant::edit::EditSolid::of_model(&built.model, built.result, dec)?.publish(dec)
                 })
                 .map_err(|refusal| crate::query_error("write_body", refusal))?;
-                opened.insert(sha, published.opened);
+                file_opened.insert(sha, published.opened);
             } else if let Some(bytes) = sources.get(&sha) {
-                opened.insert(sha, self.opened_step(bytes)?);
+                file_opened.insert(sha, self.opened_step(bytes)?);
             }
         }
         for (step, body) in standing {
@@ -1114,7 +1105,8 @@ impl CatallaxKernel {
         input["steps"] = reads.collect();
         let mut questions = Vec::new();
         let files = sources.iter().map(|(sha, bytes)| (sha.clone(), &bytes[..])).collect();
-        let built = build(
+        NO_CONSTRUCTION.set(false);
+        let mut built = build(
             &input,
             op,
             &parents,
@@ -1127,6 +1119,29 @@ impl CatallaxKernel {
             &stand_in,
         )
         .map_err(|error| tolerance_refusal(op, approximate_parent.as_deref(), approximate_from_file, error));
+        let mut exact_file_fallback = false;
+        if built.is_err()
+            && NO_CONSTRUCTION.get()
+            && !file_opened.is_empty()
+            && !matches!(op, OpKind::Bend | OpKind::Twist)
+        {
+            opened.extend(file_opened);
+            NO_CONSTRUCTION.set(false);
+            exact_file_fallback = true;
+            built = build(
+                &input,
+                op,
+                &parents,
+                prefix.as_ref().map(|solid| &solid.app),
+                retained.as_ref().map(|solid| &solid.app),
+                &files,
+                &opened,
+                capture.then_some(&mut questions),
+                &offered,
+                &stand_in,
+            )
+            .map_err(|error| tolerance_refusal(op, approximate_parent.as_deref(), approximate_from_file, error));
+        }
         // A build made here is kept for hand-over outside the lock; an offered one is not.
         let kept = match &built {
             Ok((Outcome::Exact(app), _, key, _, _)) if keeping && matches!(app.checkpoint, Exact::Checkpoint(_)) => {

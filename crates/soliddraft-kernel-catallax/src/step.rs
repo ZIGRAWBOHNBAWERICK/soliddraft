@@ -32,7 +32,7 @@ pub(super) fn export_naming(
     app: &AppBody,
     options: &StepOptions,
     pmi: Option<&catallax_step::pmi::Pmi<catallax_topology::FaceId>>,
-    mut numbers: Option<&mut FaceNumbers>,
+    numbers: Option<&mut FaceNumbers>,
 ) -> KernelResult<StepExport> {
     if !options.tolerance.is_finite() || options.tolerance <= 0.0 {
         return Err(KernelError::InvalidInput(format!(

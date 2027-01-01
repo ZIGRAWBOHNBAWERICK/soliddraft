@@ -2169,6 +2169,18 @@ fn build_error(op: OpKind, error: Error) -> KernelError {
     if op == OpKind::Sweep {
         return sweep::refusal(error.code());
     }
+    if op == OpKind::Thicken && error.code() == "tolerant.thicken" {
+        return KernelError::cannot(
+            "Thicken cannot add a wall to a curved face or a face written as a spline sheet",
+            "pick a flat face with straight edges",
+        );
+    }
+    if op == OpKind::ExtrudeTo && error.code() == "extrude.no-finite-cap" {
+        return KernelError::cannot(
+            "The extrusion does not meet a next face all the way round",
+            "pick a face limit or give it a depth",
+        );
+    }
     if matches!(op, OpKind::Offset | OpKind::Thicken) {
         return distance::refusal(op, error.code());
     }

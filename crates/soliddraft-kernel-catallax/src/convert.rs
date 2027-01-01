@@ -739,18 +739,13 @@ fn flat(surface: &Surface, within: f64) -> Result<Option<(Vec3, Option<Vec3>)>, 
             level(&net, within).map(|(point, normal)| (point, Some(normal)))
         }
         Surface::Charted(catallax_shapes::ChartedSurface::Spline(spline)) => {
-            let mut dec = catallax_numbers::Decider::default();
-            let Ok(patch) = catallax_shapes::RationalPatch::new((**spline).clone(), &mut dec) else {
+            let count = spline.control_count();
+            if count[0] < 2 || count[1] < 2 {
                 return Ok(None);
-            };
-            let wrapped = Surface::BSpline(catallax_shapes::SplineSupport::RationalPatch(patch));
-            match catallax_field::flat_support(&wrapped) {
-                Some(Surface::Plane(plane)) => {
-                    let (origin, normal) = plane_vectors(&plane)?;
-                    Some((origin, normal.normalized()))
-                }
-                _ => None,
             }
+            let points = spline.controls().iter().map(position).collect::<Result<Vec<_>, _>>()?;
+            let net: Vec<Vec<Vec3>> = points.chunks(count[1]).map(<[Vec3]>::to_vec).collect();
+            level(&net, within).map(|(point, normal)| (point, Some(normal)))
         }
         _ => None,
     })
@@ -767,15 +762,45 @@ pub(super) fn outward_plane(
     Ok((Some(origin), normal.map(|n| if sense == Sense::Same { n } else { -n })))
 }
 
+/// A circle swept along its normal is a cylinder, wherever the file wrote it as a charted sweep.
+fn extruded_circle(surface: &Surface) -> Option<(&catallax_shapes::Circle, &catallax_shapes::Vector3)> {
+    let Surface::Charted(catallax_shapes::ChartedSurface::Extruded(extruded)) = surface else { return None };
+    let catallax_shapes::Curve::Circle(circle) = extruded.curve() else { return None };
+    let along = extruded.direction();
+    let cross = along.cross(&circle.normal);
+    let small = [&cross.x, &cross.y, &cross.z].into_iter().all(|value| {
+        value.rational_ref().map_or_else(
+            || {
+                nearest(value)
+                    .is_ok_and(|x| x.abs() <= 1e-12 * nearest(&along.x).map(|x| x.abs()).unwrap_or(1.0).max(1.0))
+            },
+            |value| value.is_zero(),
+        )
+    });
+    small.then_some((circle, along))
+}
+
 /// A circular cylinder's axis and radius, as the nearest doubles.
 fn cylinder_axis(surface: &Surface) -> Result<Option<FaceAxis>, catallax_numbers::Refusal> {
-    let Surface::Cylinder(cylinder) = surface else { return Ok(None) };
-    let (o, a) = (&cylinder.origin, &cylinder.axis);
-    let direction = Vec3::new(nearest(&a.x)?, nearest(&a.y)?, nearest(&a.z)?).normalized();
+    if let Surface::Cylinder(cylinder) = surface {
+        let (o, a) = (&cylinder.origin, &cylinder.axis);
+        let direction = Vec3::new(nearest(&a.x)?, nearest(&a.y)?, nearest(&a.z)?).normalized();
+        return Ok(direction.map(|direction| FaceAxis {
+            point: Vec3::new(nearest(&o.x).unwrap_or(0.0), nearest(&o.y).unwrap_or(0.0), nearest(&o.z).unwrap_or(0.0)),
+            direction,
+            radius: cylinder.radius_sq.to_f64().sqrt(),
+        }));
+    }
+    let Some((circle, along)) = extruded_circle(surface) else { return Ok(None) };
+    let direction = Vec3::new(nearest(&along.x)?, nearest(&along.y)?, nearest(&along.z)?).normalized();
     Ok(direction.map(|direction| FaceAxis {
-        point: Vec3::new(nearest(&o.x).unwrap_or(0.0), nearest(&o.y).unwrap_or(0.0), nearest(&o.z).unwrap_or(0.0)),
+        point: Vec3::new(
+            nearest(&circle.center.x).unwrap_or(0.0),
+            nearest(&circle.center.y).unwrap_or(0.0),
+            nearest(&circle.center.z).unwrap_or(0.0),
+        ),
         direction,
-        radius: cylinder.radius_sq.to_f64().sqrt(),
+        radius: circle.radius_sq.to_f64().sqrt(),
     }))
 }
 
@@ -787,6 +812,7 @@ pub(super) fn surface_kind(surface: &Surface, within: f64) -> SurfaceKind {
             SurfaceKind::Plane
         }
         CatSurface::Spline => SurfaceKind::Spline,
+        CatSurface::Extruded if extruded_circle(surface).is_some() => SurfaceKind::Cylinder,
         CatSurface::Cylinder => SurfaceKind::Cylinder,
         CatSurface::Cone => SurfaceKind::Cone,
         CatSurface::Sphere => SurfaceKind::Sphere,

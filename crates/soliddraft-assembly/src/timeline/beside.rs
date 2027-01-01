@@ -67,6 +67,8 @@ pub(crate) fn moves_alike(a: &Assembly, b: &Assembly) -> bool {
         opposite_of: _,
         collision: _,
         simulation: _,
+        // What it states, not what moves.
+        pmi: _,
         next_id: _,
         next_configured_id: _,
         settings: _,

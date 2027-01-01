@@ -878,7 +878,7 @@ fn read_assembly_pmi(source: &[u8], structure: &StepStructure) -> BTreeMap<usize
     }
     // Sizes, locations and geometric tolerances attached to the assembly itself.
     let mut tolerance_by_dim: BTreeMap<u64, String> = BTreeMap::new();
-    for (&id, (kind, params)) in &simple {
+    for (_id, (kind, params)) in &simple {
         if kind != "PLUS_MINUS_TOLERANCE" || params.len() < 2 {
             continue;
         }

@@ -18,7 +18,7 @@ use crate::cuts::shape::apply_features;
 use crate::document::AssemblyDocument;
 use crate::file::AssemblyPackage;
 use crate::occurrence::{Flags, OccurrenceIndex};
-use crate::schema::{AssemblyPmi, AssemblyPmiItem};
+use crate::schema::AssemblyPmi;
 use crate::source::KernelSource;
 use crate::store::DefinitionIndex;
 

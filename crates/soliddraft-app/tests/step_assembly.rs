@@ -1,6 +1,7 @@
 //! A STEP assembly through the app: opened as part and assembly files, saved, opened
 //! again and exported, it keeps its parts, counts, names, numbers, colours and places.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -15,6 +16,10 @@ use soliddraft_assembly::{
 };
 use soliddraft_assistant::{Caller, tools::call_checked};
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
+use soliddraft_kernel_api::pmi::{
+    DatumRef, DimensioningStandard, GdtCharacteristic, MaterialCondition, PartNotes, Pmi, PmiItem, PmiKind, SizeKind,
+    StepFace, StepProductNotes, Tolerance,
+};
 use soliddraft_kernel_api::{Kernel, StepComponent, StepContent, StepDefinition, StepStructure};
 use soliddraft_materials::Srgb;
 use soliddraft_model::Document as PartDocument;
@@ -650,123 +655,26 @@ fn near(a: [f64; 3], b: [f64; 3]) -> bool {
     a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3)
 }
 
-/// The product definition of the assembly named `name` in a STEP file.
-fn product_definition_of(text: &str, name: &str) -> String {
-    let product = text
-        .lines()
-        .find_map(|line| {
-            let (id, record) = line.split_once('=')?;
-            record.starts_with("PRODUCT(").then_some(id).filter(|_| record.contains(&format!("'{name}'")))
-        })
-        .expect("the product");
-    let formation = text
-        .lines()
-        .find_map(|line| {
-            let (id, record) = line.split_once('=')?;
-            (record.starts_with("PRODUCT_DEFINITION_FORMATION") && record.contains(product)).then_some(id)
-        })
-        .expect("the product definition formation");
-    text.lines()
-        .find_map(|line| {
-            let (id, record) = line.split_once('=')?;
-            (record.starts_with("PRODUCT_DEFINITION(") && record.contains(formation)).then_some(id.to_owned())
-        })
-        .expect("the product definition")
-}
-
-/// Adds notes, a standard, a size and a geometric tolerance belonging to the assembly
-/// itself to a STEP assembly.
-fn with_root_pmi(source: Vec<u8>) -> Vec<u8> {
-    let text = String::from_utf8(source).unwrap();
-    let pd = product_definition_of(&text, "Root");
-    let unit =
-        entity_with(&text, "LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.)").trim_start_matches('#').to_owned();
-    let context = entity_with(&text, "GEOMETRIC_REPRESENTATION_CONTEXT(3)").trim_start_matches('#').to_owned();
-    let max = text
+/// The `ADVANCED_FACE` entities of a part's file on a surface of one kind.
+fn faces_on(step: &[u8], surface: &str) -> Vec<u64> {
+    let records: BTreeMap<u64, &str> = std::str::from_utf8(step)
+        .unwrap()
         .lines()
         .filter_map(|line| {
-            let (id, _) = line.split_once('=')?;
-            id.strip_prefix('#')?.trim().parse::<u64>().ok()
+            let (id, record) = line.strip_prefix('#')?.split_once('=')?;
+            Some((id.parse().ok()?, record))
         })
-        .max()
-        .unwrap();
-    let n = max + 10;
-    let mut added = String::new();
-    added.push_str(&format!(
-        "#{p}=PRODUCT_DEFINITION_SHAPE('','Root shape',{pd});\n\
-         #{a}=SHAPE_ASPECT('','',#{p},.T.);\n\
-         #{d}=DIMENSIONAL_SIZE(#{a},'diameter');\n\
-         #{m}=(LENGTH_MEASURE_WITH_UNIT()MEASURE_REPRESENTATION_ITEM()MEASURE_WITH_UNIT(POSITIVE_LENGTH_MEASURE(24.),#{unit})REPRESENTATION_ITEM('nominal value'));\n\
-         #{r}=SHAPE_DIMENSION_REPRESENTATION('',(#{m}),#{context});\n\
-         #{dcr}=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(#{d},#{r});\n\
-         #{fit}=LIMITS_AND_FITS('H','hole','7','');\n\
-         #{pm}=PLUS_MINUS_TOLERANCE(#{fit},#{d});\n\
-         #{id}=ID_ATTRIBUTE('Mounting bore',#{d});\n\
-         #{gm}=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.02),#{unit});\n\
-         #{gt}=FLATNESS_TOLERANCE('Flatness.1','',#{gm},#{a});\n\
-         #{id2}=ID_ATTRIBUTE('Seat flatness',#{gt});\n\
-         #{posm}=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.05),#{unit});\n\
-         #{ds}=DATUM_SYSTEM('A|B|C','',#{p},.F.,());\n\
-         #{pt}=(GEOMETRIC_TOLERANCE('Position.1','',#{posm},#{a})GEOMETRIC_TOLERANCE_WITH_DATUM_REFERENCE((#{ds}))POSITION_TOLERANCE());\n\
-         #{id3}=ID_ATTRIBUTE('Bore position',#{pt});\n",
-        p = n,
-        a = n + 1,
-        d = n + 2,
-        m = n + 3,
-        r = n + 4,
-        dcr = n + 5,
-        fit = n + 6,
-        pm = n + 7,
-        id = n + 8,
-        gm = n + 9,
-        gt = n + 10,
-        id2 = n + 11,
-        posm = n + 12,
-        ds = n + 13,
-        pt = n + 14,
-        id3 = n + 15,
-    ));
-    let base = n + 20;
-    added.push_str(&format!(
-        "#{app}=APPLICATION_CONTEXT('geometrical dimensioning and tolerancing representation');\n\
-         #{dt}=DOCUMENT_TYPE('configuration controlled document version');\n\
-         #{doc}=DOCUMENT('ASME Y14.5-2018','Geometrical tolerancing','',#{dt});\n\
-         #{role}=PRODUCT_DEFINITION_CONTEXT_ROLE('additional context','');\n\
-         #{ctx}=PRODUCT_DEFINITION_CONTEXT('',#{app},'design');\n\
-         #{assoc}=PRODUCT_DEFINITION_CONTEXT_ASSOCIATION({pd},#{ctx},#{role});\n\
-         #{ref}=APPLIED_DOCUMENT_REFERENCE(#{doc},'',(#{ctx}));\n",
-        app = base,
-        dt = base + 1,
-        doc = base + 2,
-        role = base + 3,
-        ctx = base + 4,
-        assoc = base + 5,
-        ref = base + 6,
-    ));
-    let mut next = base + 10;
-    for (label, value) in [
-        ("general tolerance", "ISO 2768-mK"),
-        ("material", "Aluminium 6061-T6"),
-        ("note 1", "Assembly note: deburr all edges and check the fit"),
-    ] {
-        added.push_str(&format!(
-            "#{p}=PROPERTY_DEFINITION('{label}','user defined attribute',{pd});\n\
-             #{r}=REPRESENTATION('',(#{item}),#{context});\n\
-             #{item}=DESCRIPTIVE_REPRESENTATION_ITEM('{label}','{value}');\n\
-             #{gp}=GENERAL_PROPERTY('{label}','{label}','user defined attribute');\n\
-             #{gpa}=GENERAL_PROPERTY_ASSOCIATION('','',#{gp},#{p});\n\
-             #{pdr}=PROPERTY_DEFINITION_REPRESENTATION(#{p},#{r});\n",
-            p = next,
-            r = next + 1,
-            item = next + 2,
-            gp = next + 3,
-            gpa = next + 4,
-            pdr = next + 5,
-        ));
-        next += 10;
-    }
-    let at = text.rfind("ENDSEC;").unwrap();
-    format!("{}{}{}", &text[..at], added, &text[at..]).into_bytes()
+        .collect();
+    let on = |record: &str| {
+        let surface_of = record.rsplit(',').nth(1)?.strip_prefix('#')?.parse().ok()?;
+        records.get(&surface_of)
+    };
+    records
+        .iter()
+        .filter(|(_, record)| record.starts_with("ADVANCED_FACE("))
+        .filter(|(_, record)| on(record).is_some_and(|found| found.starts_with(surface)))
+        .map(|(&id, _)| id)
+        .collect()
 }
 
 #[test]
@@ -882,80 +790,101 @@ fn a_step_assembly_imports_mirrored_and_scaled_copies() {
 #[test]
 fn assembly_level_pmi_is_read_shown_saved_and_exported() {
     let dir = folder("assembly-pmi");
-    let source = with_root_pmi(composed(vec![
-        part("Pin", "P-1", pin_step(), Some([200, 40, 40])),
-        assembly("Root", "R-1", vec![at("Pin:1", 0, [20.0, 0.0, 0.0], 0)]),
-    ]));
+    let pin = pin_step();
+    let on = |numbers: &[u64]| numbers.iter().map(|&face| StepFace { definition: 0, face }).collect::<Vec<_>>();
+    let (side, caps) = (on(&faces_on(&pin, "CYLINDRICAL_SURFACE")), on(&faces_on(&pin, "PLANE")));
+    let item = |id: &str, kind| PmiItem { id: id.into(), kind };
+    let diameter = || PmiKind::Size {
+        size: SizeKind::Diameter,
+        features: vec![side.clone()],
+        tolerance: Tolerance::Deviation { upper: 0.127, lower: -0.05 },
+        through: false,
+        thread: None,
+        nominal: Some(6.35),
+    };
+    let square = PmiKind::Gdt {
+        characteristic: GdtCharacteristic::Perpendicularity,
+        tolerance: 0.254,
+        diameter: true,
+        material: MaterialCondition::Regardless,
+        datums: vec![DatumRef::new("A")],
+        features: vec![side.clone()],
+    };
+    let items = vec![
+        item("Seat", PmiKind::Datum { letter: "A".into(), feature: caps[..1].to_vec() }),
+        // Two equal dimensions stay two.
+        item("Bore", diameter()),
+        item("Bore again", diameter()),
+        item("Square", square),
+    ];
+    let note = "Assembly note: 9 N·m, tilt 2°";
+    let notes = PartNotes {
+        standard: Some(DimensioningStandard::AsmeY14_5_2018),
+        general_tolerance: Some("ISO 2768-mK".into()),
+        material: Some("Aluminium 6061-T6".into()),
+        notes: vec![note.into()],
+    };
+    let stated = ["Bore", "Bore again"].map(|id| (id.to_owned(), vec![6.35])).into();
+    // The assembly is named as its part is: what each says stays its own.
+    let mut structure = StepStructure {
+        root: 1,
+        definitions: vec![
+            part("Pin", "P-1", pin, Some([200, 40, 40])),
+            assembly("Pin", "P-1", vec![at("Pin:1", 0, [20.0, 0.0, 0.0], 0)]),
+        ],
+        ..Default::default()
+    };
+    let said = StepProductNotes { pmi: Pmi { items, part: notes }, holes: Default::default(), stated };
+    structure.notes.insert(1, said);
     let input = dir.join("root.step");
-    std::fs::write(&input, &source).unwrap();
+    std::fs::write(&input, kernel().write_step_structure(&structure).unwrap()).unwrap();
+
     let out = dir.join("root.dwasm");
     let mut state = AppState::new(Document::new("Part1", kernel()));
     let opened = call(&mut state, "import_step_assembly", json!({ "path": input, "out": out }));
-    let pmi = &opened["assembly"]["pmi"];
+    assert_eq!(opened["problems"], json!([]), "{opened}");
+    let pmi = opened["assembly"]["pmi"].clone();
     assert_eq!(pmi["notes"]["standard"], "asme_y14_5_2018", "{pmi}");
     assert_eq!(pmi["notes"]["general_tolerance"], "ISO 2768-mK", "{pmi}");
     assert_eq!(pmi["notes"]["material"], "Aluminium 6061-T6", "{pmi}");
-    assert_eq!(pmi["notes"]["notes"], json!(["Assembly note: deburr all edges and check the fit"]), "{pmi}");
-    let items = pmi["items"].as_array().unwrap();
-    assert_eq!(items.len(), 3, "{pmi}");
-    let bore = items.iter().find(|i| i["name"] == "Mounting bore").expect("the bore");
-    assert_eq!(
-        (bore["kind"].as_str(), bore["nominal_mm"].as_f64(), bore["tolerance"].as_str()),
-        (Some("size"), Some(24.0), Some("H7")),
-        "{bore}"
-    );
-    let flat = items.iter().find(|i| i["name"] == "Seat flatness").expect("the flatness");
-    assert_eq!(
-        (flat["kind"].as_str(), flat["characteristic"].as_str(), flat["tolerance"].as_str()),
-        (Some("tolerance"), Some("flatness"), Some("0.02")),
-        "{flat}"
-    );
-    let position = items.iter().find(|i| i["name"] == "Bore position").expect("the position");
-    assert_eq!(
-        (position["characteristic"].as_str(), position["tolerance"].as_str(), &position["datums"]),
-        (Some("position"), Some("0.05"), &json!(["A", "B", "C"])),
-        "{position}"
-    );
+    assert_eq!(pmi["notes"]["notes"], json!([note]), "{pmi}");
+    let read = |pmi: &Value| -> Vec<(String, String)> {
+        let text = |v: &Value| v.as_str().unwrap().to_owned();
+        pmi["items"].as_array().unwrap().iter().map(|i| (text(&i["name"]), text(&i["callout"]))).collect()
+    };
+    let expected = [
+        ("Seat", "Datum A"),
+        ("Bore", "Ø6.35 +0.127/-0.05"),
+        ("Bore again", "Ø6.35 +0.127/-0.05"),
+        ("Square", "Perpendicularity Ø0.254 A"),
+    ];
+    assert_eq!(read(&pmi), expected.map(|(name, callout)| (name.to_owned(), callout.to_owned())), "{pmi}");
 
-    // The open assembly's PMI pane lists the same notes.
+    // The open assembly's PMI pane lists the same.
     call(&mut state, "show_assembly", json!({}));
     let listed = call(&mut state, "pmi_list", json!({}));
-    assert_eq!(listed["notes"], opened["assembly"]["pmi"]["notes"], "{listed}");
+    assert_eq!((&listed["notes"], &listed["items"]), (&pmi["notes"], &pmi["items"]), "{listed}");
 
-    // Saved and opened again, the notes and items stay on the assembly.
+    // Saved and opened again, then written back and imported: once as the part's own file
+    // is, and once with a hole in the assembly, which writes the part anew.
     let mut reopened = AppState::new(Document::new("Part1", kernel()));
     call(&mut reopened, "open", json!({ "path": out }));
-    let summary = call(&mut reopened, "model_summary", json!({}));
-    let pmi = &summary["assembly"]["pmi"];
-    assert_eq!(pmi["notes"]["notes"], json!(["Assembly note: deburr all edges and check the fit"]), "{summary}");
-    assert_eq!(pmi["items"].as_array().unwrap().len(), 3, "{summary}");
-
-    // Export writes them back on the assembly product, and importing that file keeps them.
-    let exported = dir.join("out.step");
-    call(&mut reopened, "assembly_export_step", json!({ "path": exported }));
-    let text = String::from_utf8(std::fs::read(&exported).unwrap()).unwrap();
-    assert!(text.contains("Assembly note: deburr all edges and check the fit"), "the note is written");
-    assert!(text.contains("Mounting bore") && text.contains("Seat flatness"), "the items are written");
-    let again = dir.join("again.dwasm");
-    let mut fresh = AppState::new(Document::new("Part1", kernel()));
-    let back = call(&mut fresh, "import_step_assembly", json!({ "path": exported, "out": again }));
-    let back_pmi = &back["assembly"]["pmi"];
-    assert_eq!(back_pmi["notes"]["notes"], json!(["Assembly note: deburr all edges and check the fit"]), "{back_pmi}");
-    assert_eq!(back_pmi["notes"]["general_tolerance"], "ISO 2768-mK", "{back_pmi}");
-    let back_items = back_pmi["items"].as_array().unwrap();
-    let bore = back_items.iter().find(|i| i["name"] == "Mounting bore").expect("the bore comes back");
-    assert_eq!((bore["nominal_mm"].as_f64(), bore["tolerance"].as_str()), (Some(24.0), Some("H7")), "{bore}");
-    let flat = back_items.iter().find(|i| i["name"] == "Seat flatness").expect("the flatness comes back");
-    assert_eq!(
-        (flat["characteristic"].as_str(), flat["tolerance"].as_str()),
-        (Some("flatness"), Some("0.02")),
-        "{flat}"
-    );
-    let position = back_items.iter().find(|i| i["name"] == "Bore position").expect("the position comes back");
-    assert_eq!(
-        (position["characteristic"].as_str(), position["tolerance"].as_str(), &position["datums"]),
-        (Some("position"), Some("0.05"), &json!(["A", "B", "C"])),
-        "{position}"
-    );
+    assert_eq!(call(&mut reopened, "model_summary", json!({}))["assembly"]["pmi"], pmi);
+    for (round, cut) in [false, true].into_iter().enumerate() {
+        if cut {
+            let summary = call(&mut reopened, "model_summary", json!({}));
+            let occurrence = summary["assembly"]["occurrences"].as_object().unwrap().keys().next().unwrap().clone();
+            let series = json!({ "path": occurrence, "point": [20, 0, 20], "size": "M3", "into": "assembly" });
+            call(&mut reopened, "assembly_hole_series", series);
+        }
+        let exported = dir.join(format!("out{round}.step"));
+        let written = call(&mut reopened, "assembly_export_step", json!({ "path": exported }));
+        assert_eq!(written["problems"], json!([]), "{written}");
+        assert!(std::fs::read(&exported).unwrap().is_ascii(), "non-ASCII text is written as escapes");
+        let again = dir.join(format!("again{round}.dwasm"));
+        let mut fresh = AppState::new(Document::new("Part1", kernel()));
+        let back = call(&mut fresh, "import_step_assembly", json!({ "path": exported, "out": again }));
+        assert_eq!(back["assembly"]["pmi"], pmi, "round {round}");
+    }
     let _ = std::fs::remove_dir_all(dir);
 }

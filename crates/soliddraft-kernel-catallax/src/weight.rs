@@ -127,6 +127,17 @@ mod tests {
         }
     }
 
+    /// A body whose file does not settle which side of a face is material says so, naming the
+    /// face; it never reports a zero weight.
+    #[test]
+    fn an_unknown_side_refuses_a_weight_and_names_the_face() {
+        let error = refused(Refusal::new("measure.side-not-sure", ""), Some("Face 7"));
+        let words = error.to_string();
+        assert!(words.contains("does not say for sure"), "{words}");
+        assert!(words.contains("Face 7"), "{words}");
+        assert!(!words.contains("0"), "{words}");
+    }
+
     /// Two halves of a box weigh what the box does, wherever it stands.
     #[test]
     fn the_pieces_of_a_body_weigh_what_the_whole_does() {

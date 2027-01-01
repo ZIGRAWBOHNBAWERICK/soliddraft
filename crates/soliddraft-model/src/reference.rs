@@ -32,8 +32,8 @@ use std::sync::{Arc, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use soliddraft_kernel_api::{
-    CurveKind, EdgeId, EdgeInfo, FaceAccuracy, FaceCarrier, FaceId, FaceInfo, FaceRole, HolePart, Lookup, Origin,
-    SurfaceKind, Topology, Vec3, VertexId,
+    CurveKind, EdgeId, EdgeInfo, FaceCarrier, FaceId, FaceInfo, FaceRole, HolePart, Lookup, Origin, SurfaceKind,
+    Topology, Vec3, VertexId,
 };
 use soliddraft_sketch::EntityId;
 

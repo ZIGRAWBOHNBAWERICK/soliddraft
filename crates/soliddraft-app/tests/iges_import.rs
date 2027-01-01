@@ -16,8 +16,61 @@ use soliddraft_kernel_api::ImportFormat;
 const BOX: &[u8] = include_bytes!("../../../ci/fixtures/import/occt-box.igs");
 const SPHERE: &[u8] = include_bytes!("../../../ci/fixtures/import/occt-sphere.igs");
 const STRETCHED: &[u8] = include_bytes!("../../../ci/fixtures/import/stretched-sphere.igs");
+const TRIMMED_BOX: &[u8] = include_bytes!("data/occ-trimmed-box.igs");
+const TRIMMED_SPHERE: &[u8] = include_bytes!("data/occ-trimmed-sphere.igs");
+const TRIMMED_CYLINDER: &[u8] = include_bytes!("data/occ-trimmed-cylinder.igs");
 const REFUSAL: &str =
     "This IGES file uses a transform that changes lengths or angles. It cannot be imported without changing the shape.";
+
+/// A box written by OpenCASCADE as trimmed parametric faces with type-108 planes opens through
+/// Catallax's IGES reader, weighs its 6000 mm³ and opens again from a saved part.
+#[test]
+fn a_trimmed_plane_iges_box_opens_weighs_and_reopens() {
+    let mut doc = Document::new("Trimmed IGES box", soliddraft_app::startup::kernel());
+    let preview = Preview::from_source(&doc, "occ-trimmed-box.igs", TRIMMED_BOX.to_vec(), ImportFormat::Iges).unwrap();
+    commit(&mut doc, &preview).unwrap();
+    let body = doc.display_body().unwrap();
+    assert_eq!(doc.kernel().topology(body).unwrap().faces.len(), 6);
+    let volume = doc.kernel().mass_properties(body).unwrap().volume.without_mark();
+    assert!((volume - 6000.0).abs() < 1e-6, "{volume}");
+
+    let path = std::env::temp_dir().join(format!("sd-trimmed-iges-{}.dwprt", std::process::id()));
+    soliddraft_app::file::save(&mut doc, &path).unwrap();
+    let reopened = soliddraft_app::file::open(&path, soliddraft_app::startup::kernel(), None).unwrap();
+    let body = reopened.display_body().unwrap();
+    assert_eq!(reopened.kernel().topology(body).unwrap().faces.len(), 6);
+    let volume = reopened.kernel().mass_properties(body).unwrap().volume.without_mark();
+    assert!((volume - 6000.0).abs() < 1e-6, "{volume}");
+    let _ = std::fs::remove_file(&path);
+}
+
+/// A sphere written as a surface of revolution and a cylinder whose trim turns nearly a full
+/// circle open with their volumes and survive a saved part; the cylinder uses the small repair
+/// route for written trim constraints.
+#[test]
+fn a_trimmed_sphere_and_cylinder_open_weigh_and_reopen() {
+    for (name, source, volume) in [
+        ("sphere", TRIMMED_SPHERE, 4.0 / 3.0 * std::f64::consts::PI * 1000.0),
+        ("cylinder", TRIMMED_CYLINDER, std::f64::consts::PI * 12.0 * 12.0 * 25.0),
+    ] {
+        let mut doc = Document::new(name, soliddraft_app::startup::kernel());
+        let preview =
+            Preview::from_source(&doc, &format!("occ-trimmed-{name}.igs"), source.to_vec(), ImportFormat::Iges)
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+        commit(&mut doc, &preview).unwrap_or_else(|error| panic!("{name}: {error}"));
+        let body = doc.display_body().unwrap();
+        let got = doc.kernel().mass_properties(body).unwrap().volume.without_mark();
+        assert!((got - volume).abs() < 1e-3, "{name}: {got} not {volume}");
+
+        let path = std::env::temp_dir().join(format!("sd-trimmed-{name}-{}.dwprt", std::process::id()));
+        soliddraft_app::file::save(&mut doc, &path).unwrap();
+        let reopened = soliddraft_app::file::open(&path, soliddraft_app::startup::kernel(), None).unwrap();
+        let body = reopened.display_body().unwrap();
+        let got = reopened.kernel().mass_properties(body).unwrap().volume.without_mark();
+        assert!((got - volume).abs() < 1e-3, "{name} reopened: {got} not {volume}");
+        let _ = std::fs::remove_file(&path);
+    }
+}
 
 /// The transform of the sphere is a turn with its sines and cosines rounded, and is read as the turn.
 #[test]

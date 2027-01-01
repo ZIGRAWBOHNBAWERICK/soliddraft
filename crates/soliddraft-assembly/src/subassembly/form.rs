@@ -315,7 +315,7 @@ impl AssemblyDocument {
         let mut root_truth = root_truth.clone();
         let mut root_mate_records: Vec<MovedMate> = Vec::new();
         // Where each selected part is in the root once formed.
-        let mut moved_to: Vec<OccurrencePath> = Vec::new();
+        let moved_to: Vec<OccurrencePath>;
         if let Some(link) = container {
             // Every file that places the one formed in, at any depth, names its parts
             // through the new sub-assembly.

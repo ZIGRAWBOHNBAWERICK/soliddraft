@@ -231,33 +231,18 @@ mod tests {
 
     /// The Phase 5 later cut k10 through the P5 housing (Catallax
     /// `crates/catallax-features/tests/fixtures/p5-later-cuts/k10-axis-section.json` at
-    /// the pinned revision). With no work limit Catallax spends about 21 billion units on
-    /// it, two minutes in a release build, before it refuses. An edit the user can cancel
-    /// runs it with no limit, so a stop must end it part way.
+    /// the pinned revision), which Catallax cannot make. It spent about 21 billion units
+    /// finding that out; it says so before it builds now, so an edit with no work limit ends.
     #[test]
-    fn an_interrupt_stops_a_doomed_later_cut_part_way() {
+    fn a_doomed_later_cut_is_refused_before_it_is_built() {
         let recipe =
             catallax_recipe::Recipe::parse(include_str!("../tests/fixtures/m8-k10-axis-section.json")).unwrap();
-        let interrupt = Interrupt::new();
-        let worker = {
-            let interrupt = interrupt.clone();
-            std::thread::spawn(move || {
-                interrupt.run(|| {
-                    let (built, work) = RequestPolicy::Edit
-                        .run(|| catallax_features::evaluate(&recipe, &mut catallax_numbers::Decider::default()));
-                    (built.is_ok(), work.request)
-                })
-            })
-        };
-        std::thread::sleep(Duration::from_secs(3));
-        assert!(!worker.is_finished(), "the later cut ended on its own within three seconds");
-        let asked = Instant::now();
-        interrupt.stop();
-        let (built, work) = worker.join().unwrap();
-        let stopped = asked.elapsed();
-        eprintln!("the later cut stopped {stopped:?} after the stop");
-        assert!(stopped < Duration::from_secs(10), "the later cut ran on for {stopped:?} after the stop");
-        assert!(!built && work.exhausted, "a stopped cut must refuse: {work:?}");
+        let started = Instant::now();
+        let (built, work) = Interrupt::new().run(|| {
+            RequestPolicy::Edit.run(|| catallax_features::evaluate(&recipe, &mut catallax_numbers::Decider::default()))
+        });
+        assert!(built.is_err(), "the cut cannot be made");
+        assert!(!work.exhausted && started.elapsed() < Duration::from_secs(30), "{work:?}");
     }
 
     #[test]

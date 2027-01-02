@@ -43,6 +43,7 @@ use soliddraft_document::{
     ConfigScope, ConfigurationId, ContentHash, DocKind, DocRef, DocumentId,
     display_state::{DisplayState, DisplayStates},
 };
+use soliddraft_kernel_api::pmi::{HoleNominals, PartNotes, PmiItem, length_text};
 use soliddraft_materials::{Appearance, AppearanceId, Snapshots, scope};
 use soliddraft_model::repeats::PlaceKey;
 use soliddraft_model::{Expression, ValueTable};
@@ -87,11 +88,60 @@ pub const TIMELINE_FORMAT: &str = "soliddraft-assembly/11";
 /// Assembly truth with a display state that draws hidden edges, which earlier versions do not
 /// know. It holds anything the versions before it hold.
 pub const HIDDEN_EDGES_FORMAT: &str = "soliddraft-assembly/12";
+/// Assembly truth with manufacturing information that belongs to the assembly itself, which
+/// earlier versions do not know. It holds anything the versions before it hold.
+pub const ASSEMBLY_PMI_FORMAT: &str = "soliddraft-assembly/13";
 /// The newest assembly major version this reader accepts.
-pub const NEWEST_FORMAT: u32 = 12;
+pub const NEWEST_FORMAT: u32 = 13;
 /// The number below it kept for what this version does not have: references between its
 /// parts in the assembly's own truth. It does not read it.
 pub const RESERVED_FORMAT: u32 = 9;
+
+/// Manufacturing information that belongs to an assembly itself rather than to any one
+/// part it places: what a STEP file ties to the assembly's product definition. Items are on
+/// faces of the parts it places.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssemblyPmi {
+    /// The notes that apply to the whole assembly.
+    #[serde(default, skip_serializing_if = "PartNotes::is_empty")]
+    pub notes: PartNotes,
+    /// Sizes and tolerances attached to the assembly itself, in the part's types.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<PmiItem<AssemblyFace>>,
+    /// The nominal values each dimension states, by item name: one, a chamfer's setback
+    /// and angle, or a slot's length, width and end radius.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stated: BTreeMap<String, Vec<f64>>,
+    /// What each hole item states, by item name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub holes: BTreeMap<String, HoleNominals>,
+}
+
+/// A face of a part the assembly places.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AssemblyFace {
+    /// The part's document.
+    pub part: DocumentId,
+    /// The name the part's STEP import gave the face, such as `#17`.
+    pub key: String,
+}
+
+impl AssemblyPmi {
+    /// True when the assembly carries no manufacturing information of its own.
+    pub fn is_empty(&self) -> bool {
+        self.notes.is_empty() && self.items.is_empty()
+    }
+
+    /// How the item reads on a drawing, as a part's item does, with the values it states.
+    pub fn callout(&self, item: &PmiItem<AssemblyFace>) -> String {
+        match self.holes.get(&item.id) {
+            Some(hole) => item.hole_callout(&length_text(hole.pilot_diameter_mm), Some(hole)),
+            None => item.callout(self.stated.get(&item.id).map_or(&[][..], Vec::as_slice)),
+        }
+    }
+}
 
 /// The collision shape robot export gives a part, in place of the one it picks itself.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -203,6 +253,9 @@ pub struct Assembly {
     /// Simulator values of robot export's links and joints.
     #[serde(default, skip_serializing_if = "Simulation::is_empty")]
     pub simulation: Simulation,
+    /// Manufacturing information that belongs to this assembly itself.
+    #[serde(default, skip_serializing_if = "AssemblyPmi::is_empty")]
+    pub pmi: AssemblyPmi,
     /// The next free id for a component, pattern, source, mate or value. Ids are never
     /// reused.
     pub next_id: u32,
@@ -755,6 +808,7 @@ impl Assembly {
             collision: Vec::new(),
             cuts: Vec::new(),
             simulation: Simulation::default(),
+            pmi: AssemblyPmi::default(),
             viewport_states: DisplayStates::default(),
             mates: Vec::new(),
             values: ValueTable::default(),
@@ -773,7 +827,9 @@ impl Assembly {
     }
 
     pub(crate) fn written_format(&self) -> &'static str {
-        if self.viewport_states.draws_hidden_edges() {
+        if !self.pmi.is_empty() {
+            ASSEMBLY_PMI_FORMAT
+        } else if self.viewport_states.draws_hidden_edges() {
             HIDDEN_EDGES_FORMAT
         } else if !self.timeline.is_empty() && self.timeline.controller_only().is_none() {
             TIMELINE_FORMAT

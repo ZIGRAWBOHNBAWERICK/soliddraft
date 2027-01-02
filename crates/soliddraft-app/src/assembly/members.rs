@@ -318,8 +318,9 @@ mod tests {
             of("Pair", StepContent::Assembly(vec![at("a", 0, 0.0), at("b", 0, 90.0)])),
             of("Rig", StepContent::Assembly(vec![at("left", 1, 0.0), at("right", 1, 300.0)])),
         ];
-        let source =
-            kernel.write_step_structure(&StepStructure { root: 2, definitions, problems: Vec::new() }).unwrap();
+        let source = kernel
+            .write_step_structure(&StepStructure { root: 2, definitions, problems: Vec::new(), ..Default::default() })
+            .unwrap();
         let import = soliddraft_assembly::StepImport::read(kernel, &source).unwrap().unwrap();
         let made = import.finish("rig.parts", "rig").unwrap();
         let parts = made.files.iter().map(|(name, bytes)| (format!("rig.parts/{name}"), bytes.clone()));

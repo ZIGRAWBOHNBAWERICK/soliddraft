@@ -20,6 +20,20 @@ pub(super) fn export(
     options: &StepOptions,
     pmi: Option<&catallax_step::pmi::Pmi<catallax_topology::FaceId>>,
 ) -> KernelResult<StepExport> {
+    export_naming(app, options, pmi, None)
+}
+
+/// The entity numbers each face of the model was written as.
+pub(super) type FaceNumbers = std::collections::BTreeMap<catallax_topology::FaceId, Vec<u64>>;
+
+/// [`export`], which with `numbers` also fills it. Numbers are asked of a file written with
+/// manufacturing information, which may be empty.
+pub(super) fn export_naming(
+    app: &AppBody,
+    options: &StepOptions,
+    pmi: Option<&catallax_step::pmi::Pmi<catallax_topology::FaceId>>,
+    numbers: Option<&mut FaceNumbers>,
+) -> KernelResult<StepExport> {
     if !options.tolerance.is_finite() || options.tolerance <= 0.0 {
         return Err(KernelError::InvalidInput(format!(
             "the STEP tolerance is {} mm; it must be more than zero",
@@ -41,14 +55,8 @@ pub(super) fn export(
     }
     let answer = numerical("export_step", |dec| {
         if let Some(pmi) = pmi {
-            return catallax_step::write_step_with_pmi(
-                &built.model,
-                built.result,
-                &catallax_options,
-                pmi,
-                dec,
-                &mut bytes,
-            );
+            let model = &built.model;
+            return write_with_pmi(model, built.result, &catallax_options, pmi, numbers, dec, &mut bytes);
         }
         if has_ring_band(built) {
             let (answer, ring_fit) = write_ring_body(built, &catallax_options, dec, &mut bytes)?;
@@ -86,7 +94,27 @@ pub(super) fn export(
             tolerant: false,
         },
         views: Vec::new(),
+        faces: Vec::new(),
     })
+}
+
+/// Writes a body with its information, and with `numbers` says what its faces became.
+pub(super) fn write_with_pmi(
+    model: &catallax_topology::Model,
+    body: catallax_topology::BodyId,
+    options: &catallax_step::StepOptions,
+    pmi: &catallax_step::pmi::Pmi<catallax_topology::FaceId>,
+    numbers: Option<&mut FaceNumbers>,
+    dec: &mut Decider,
+    out: &mut Vec<u8>,
+) -> Result<catallax_numbers::Answer<catallax_step::StepReport>, Refusal> {
+    let Some(numbers) = numbers else {
+        return catallax_step::write_step_with_pmi(model, body, options, pmi, dec, out);
+    };
+    let answer = catallax_step::write_step_with_faces(model, body, options, pmi, dec, out)?;
+    let (report, written) = answer.value;
+    *numbers = written;
+    Ok(catallax_numbers::Answer { value: report, marks: answer.marks })
 }
 
 fn surfaces(built: &Built) -> impl Iterator<Item = &Surface> {

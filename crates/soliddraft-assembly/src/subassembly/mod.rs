@@ -16,6 +16,7 @@
 //! See `docs/subassemblies.md`.
 
 mod form;
+pub(crate) mod tree;
 
 use std::path::PathBuf;
 

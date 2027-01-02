@@ -1637,6 +1637,10 @@ pub struct StepExport {
     /// What was written of each saved view, for an export with manufacturing information.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<pmi::StepViewWritten>,
+    /// The entity numbers each of [`pmi::PmiForStep::faces_wanted`] was written as. A face
+    /// the file does not hold is left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub faces: Vec<(FaceId, Vec<u64>)>,
 }
 
 /// Which backend is answering.
@@ -2819,6 +2823,14 @@ pub trait Kernel: Send + Sync {
         Err(KernelError::not_offered("IGES export"))
     }
 
+    /// The bodies among `bodies` that nobody has edited since their file was opened, written
+    /// together as that file has them, and which those are. One that cannot be written by
+    /// itself stays as the file had it. `None` where no body is such.
+    fn export_step_as_opened(&self, bodies: &[BodyId]) -> KernelResult<Option<(Vec<BodyId>, StepExport)>> {
+        let _ = bodies;
+        Ok(None)
+    }
+
     /// Writes a solid as a STEP AP242 file, with a proven bound on the distance between
     /// the written and the exact geometry. A bound over `options.tolerance` is reported,
     /// not hidden: the report says so and carries the backend's warning.
@@ -2888,6 +2900,14 @@ pub trait Kernel: Send + Sync {
     fn write_step_structure(&self, structure: &StepStructure) -> KernelResult<Vec<u8>> {
         let _ = structure;
         Err(KernelError::not_offered("STEP assembly export"))
+    }
+
+    /// The manufacturing information a STEP file ties to each of `products`, product
+    /// definitions as [`StepStructure::products`] names them, in the same order. Faces are
+    /// named by their entity in the file, such as `#17`.
+    fn read_step_product_pmi(&self, source: &[u8], products: &[u64]) -> KernelResult<Vec<pmi::StepPmi>> {
+        let _ = (source, products);
+        Err(KernelError::Unsupported("STEP assembly notes are not read by this kernel".into()))
     }
 
     /// Reads the manufacturing information of a STEP file. Faces are named by the keys

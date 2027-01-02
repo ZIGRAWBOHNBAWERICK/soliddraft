@@ -2750,6 +2750,26 @@ pub fn properties(ui: &mut egui::Ui, state: &mut AppState) {
                 Some(p) => format!("Saved as {}", p.display()),
                 None => "Not saved yet".to_owned(),
             });
+            let pmi = &s.doc.assembly().pmi;
+            if !pmi.notes.is_empty() || !pmi.items.is_empty() {
+                ui.add_space(6.0);
+                theme::section_label(ui, "Manufacturing information");
+                if let Some(standard) = pmi.notes.standard {
+                    ui.label(format!("Standard: {}", standard.name()));
+                }
+                if let Some(general) = &pmi.notes.general_tolerance {
+                    ui.label(format!("General tolerance: {general}"));
+                }
+                if let Some(material) = &pmi.notes.material {
+                    ui.label(format!("Material: {material}"));
+                }
+                for note in &pmi.notes.notes {
+                    ui.label(note);
+                }
+                for item in &pmi.items {
+                    ui.label(format!("{}: {}", item.id, pmi.callout(item)));
+                }
+            }
             if !s.doc.is_loading() && !s.doc.assembly().mates.is_empty() {
                 let solver = s.doc.solver();
                 match solver.state {

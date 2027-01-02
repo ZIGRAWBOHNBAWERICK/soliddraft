@@ -245,6 +245,55 @@ mod tests {
         assert!(!work.request.exhausted && started.elapsed() < Duration::from_secs(30), "{:?}", work.request);
     }
 
+    /// An edit the user can cancel has no work limit, so a stop must end it part way through the
+    /// engine. This one hollows an opened plate of 400 holes, about half a minute of work on a test
+    /// build.
+    #[test]
+    fn an_interrupt_stops_a_long_shell_part_way() {
+        use sha2::Digest;
+        use soliddraft_kernel_api::{
+            Extrude, ImportStepRequest, Kernel, Loop, OpTag, Plane, Point2, Profile, Segment, StepOptions, Vec3,
+        };
+        let kernel = std::sync::Arc::new(crate::CatallaxKernel::new());
+        let mut plate = Profile::rectangle(Plane::XY, Point2::new(100.0, 100.0), 200.0, 200.0);
+        for hole in 0..400 {
+            let center = Point2::new(f64::from(hole % 20) * 10.0 + 5.0, f64::from(hole / 20) * 10.0 + 5.0);
+            plate.holes.push(Loop(vec![Segment::Circle { center, radius: 2.0 }]));
+        }
+        let tag = OpTag::new("plate");
+        let drawn = kernel.create_body_from_profile(&tag, &plate).unwrap().body;
+        let built = kernel.extrude(&tag, drawn, &Extrude { distance: 10.0, direction: None }).unwrap().body;
+        let file = kernel.export_step(built, &StepOptions::default()).unwrap().text;
+        let sha256: String = sha2::Sha256::digest(file.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+        let request = ImportStepRequest {
+            source_solid: None,
+            name: "plate.step",
+            source: file.as_bytes(),
+            sha256: &sha256,
+            was_exact: None,
+            prove: false,
+            pose: None,
+        };
+        let opened = kernel.import_step(&tag, &request).unwrap().bodies[0].result.body;
+        let faces = kernel.topology(opened).unwrap().faces.clone();
+        let top = faces.iter().find(|face| face.normal == Some(Vec3::Z)).unwrap().id;
+
+        let interrupt = Interrupt::new();
+        let worker = {
+            let (kernel, interrupt) = (kernel.clone(), interrupt.clone());
+            std::thread::spawn(move || interrupt.run(|| kernel.shell(&OpTag::new("shell"), opened, &[top], 1.0)))
+        };
+        std::thread::sleep(Duration::from_secs(3));
+        assert!(!worker.is_finished(), "the shell ended on its own within three seconds");
+        let asked = Instant::now();
+        interrupt.stop();
+        let shelled = worker.join().unwrap();
+        let stopped = asked.elapsed();
+        eprintln!("the shell stopped {stopped:?} after the stop");
+        assert!(stopped < Duration::from_secs(10), "the shell ran on for {stopped:?} after the stop");
+        assert!(shelled.is_err(), "a stopped shell must refuse, not answer");
+    }
+
     #[test]
     fn an_interrupt_ends_the_running_request_and_refuses_the_next() {
         let interrupt = Interrupt::new();

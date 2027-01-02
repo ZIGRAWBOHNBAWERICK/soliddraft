@@ -395,7 +395,7 @@ impl AssemblyDocument {
     }
 
     /// The file a definition was found in, looked for from the file that holds it.
-    fn file_of(&self, def: DefinitionIndex) -> Option<PathBuf> {
+    pub(crate) fn file_of(&self, def: DefinitionIndex) -> Option<PathBuf> {
         if def == self.root() {
             return self.path.clone();
         }

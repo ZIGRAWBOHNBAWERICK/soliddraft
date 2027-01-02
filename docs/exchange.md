@@ -14,9 +14,9 @@ SolidDraft exports B-rep parts as STEP AP242, IGES 5.3, STL, 3MF or OBJ. The cod
 
 On the desktop, File > Export writes STEP and IGES on a thread of its own behind a window with Cancel, for a part and for an assembly. An export that can be cancelled has no limit on its work, as an edit that can be cancelled has none. The assistant's tools, the command line and the browser cannot cancel one, so there it keeps the 100,000,000-unit limit.
 
-STEP writes exact planes, cylinders, cones, spheres, tori, lines and circles. Intersection curves that have no exact STEP form are fitted splines, and the report counts them. A ring fillet between nonparallel cylinders writes one fitted band under a certificate, and the report's `fit_mm` holds its fit to the exact definition. The status line adds that fit to the file's own bound. The certified route refuses a file over the requested tolerance, and a ring with no certificate, such as a patterned copy, writes nothing. The requested tolerance is 0.0000001 mm. If decimal rounding or spline fitting cannot meet it, the CLI refuses the whole export batch before writing any file. The app still writes the file, reports the bound over tolerance with Catallax's warning, and shows the message as an error.
+STEP writes exact planes, cylinders, cones, spheres, tori, lines and circles. Intersection curves that have no exact STEP form are fitted splines, and the report counts them. A ring fillet between nonparallel cylinders writes one fitted band under a certificate, and the report's `fit_mm` holds its fit to the exact definition. The status line adds that fit to the file's own bound. The certified route refuses a file over the requested tolerance, and a ring with no certificate, such as a patterned copy, writes nothing. The requested tolerance is 0.0000001 mm. If decimal rounding or spline fitting cannot meet it, the app still writes the file, reports the bound over tolerance with Catallax's warning, and shows the message as an error. The CLI writes it too and says the bound.
 
-A part with several bodies is written to STEP as an assembly under the part's name with one component for each body, each at its place. A several-body part with manufacturing information, and a mesh format, are refused, and the message says to combine the bodies first.
+A part with several bodies is written to STEP as an assembly under the part's name with one component for each body, each at its place. STL, 3MF and OBJ write every body into the one file, each closed by itself. A several-body part with manufacturing information is refused as STEP, and the message says to combine the bodies first.
 
 IGES writes supported exact solids and open shells in millimetres, including trimmed spline faces. A part with several bodies exports them without joining them. IGES face colours and numbered layers carry through from an imported file. A file that would exceed the 0.0000001 mm tolerance is not written. There is no fitted-surface or mesh fallback; STEP remains available for geometry IGES export does not cover.
 
@@ -64,7 +64,7 @@ an optional `accuracy_mm` for the same explicit choice and return structured `ev
 beside the summary. They never retry with a coarser accuracy automatically.
 The CLI offers the same choice with `soliddraft export part.dwprt --out part.stl
 --accuracy-mm 0.04`. It reports the newly certified accuracy, keeps saved settings
-unchanged and leaves exact-geometry export tolerances unchanged. A refused mesh
+unchanged. It also holds the STEP and IGES files of that export to the same distance. A refused mesh
 request suggests the flag and writes none of the requested files.
 
 Inspect > [Precision](modelling.md#precision) says in its details how many of the part's
@@ -81,10 +81,12 @@ CLI recipe export builds the result without collecting unused replay mass or dis
 summaries. It retains step build counters for STEP proof sidecars. Recipe validation
 and expected-error input checks still run. Opening the
 input, rebuilding it and preparing every output share the same 100,000,000-unit allowance.
+The STL, 3MF and OBJ files of a part with several bodies are the exception: the allowance
+counts for each body, so the mesh files of 60 bodies have 60 times one.
 
 ## Refusals
 
-A part with a feature that needs a repair, is blocked or failed is refused, so no file shows a body the part does not have. Suppressed and rolled-back features are fine; the export is the body the tree shows. A refused export writes no file. The CLI also refuses a batch containing any over-tolerance STEP report before creating or replacing any destination, including other formats in that batch.
+A part with a feature that needs a repair, is blocked or failed is refused, so no file shows a body the part does not have. Suppressed and rolled-back features are fine; the export is the body the tree shows. A refused export writes no file. An ordinary save never refuses a file for its distance from the part. The report of a STEP or IGES file whose distance was not measured, as for a part that is approximate or within a tolerance, says so. Only `--accuracy-mm` asks for a tolerance: a STEP or IGES file that may lie farther from the part than that, or whose distance was not measured, then refuses the whole batch before any destination is created or replaced, other formats included.
 
 ## Where to export
 
@@ -161,7 +163,7 @@ Opening a STEP file that holds an assembly makes a SolidDraft assembly. The code
 
 - Each distinct part becomes one `.dwprt` holding its own STEP file, imported as any part is. Each sub-assembly becomes a `.dwasm`, and each occurrence a component with the instance's name and placement. Components get no mates: they stay where the file puts them until you move or mate them.
 - The product name names the file (cut to 120 bytes, with `_` before a name Windows keeps for a device), the product id is the part's "Part number" property, and the part's colour is its appearance. A sub-assembly's product id is kept in its `import.json`.
-- A part that cannot be read and a mirrored or scaled copy are left out and named in the status line and the Import report. The rest opens.
+- A part that cannot be read is left out and named in the status line and the Import report. A mirrored copy arrives as its own mirrored part that names the part it mirrors, and a scaled copy as its own part at its true size; both keep the occurrence's name, place and colour. The rest opens.
 - In the window the assembly shows at once, unsaved, and nothing is asked or written. Its parts are held in memory, where every command finds them: they are moved, hidden, mated, cut, checked, edited in context and exported like saved ones. The first save asks for one place and writes the assembly there with its files in a new `<name>.parts` folder beside it (`AssemblyDocument::save_with_members`). A save that fails leaves nothing. The browser downloads the same files as one zip, and File > Open takes that zip back. An assembly that has parts and no file yet counts as unsaved (`AssemblyDocument::is_unsaved`): closing it, opening another in its place, New assembly and closing the window or the page ask first. No recovery copy of an assembly is kept, so a crash loses it; the STEP file is untouched.
 - Whatever deserves a word is said in one notice over the view: parts that are not exact, a part that came in as surfaces, something left out, and, for a saved assembly, a file that is missing. It covers nothing that has to be answered, and OK puts it away. A file is known again by the hash of what is in it (the `files_told` setting), so its notice does not come back.
 - The command line and the MCP tool write at once instead, to the assembly they are given. Nothing else is replaced, and an import that fails leaves nothing. The command line replaces an existing assembly only with `--replace`, the MCP tool only with `replace: true`.
@@ -171,7 +173,7 @@ Opening a STEP file that holds an assembly makes a SolidDraft assembly. The code
 
 **Names.** A part or assembly still in the file its import wrote keeps the product name and id the STEP file gave it; an assembly also keeps them while its file has that name. Saved under another name, it is exported under the file's name. The file has no [precision report](#step-precision-reports).
 
-PMI that belongs to an assembly, configurations, tessellated STEP and assemblies whose parts are in other files are not read.
+PMI that belongs to an assembly is read with the assembly, by the reader and writer that read a part's: notes, sizes, distances, datums and tolerances that the file ties to the assembly's own product, on faces of the parts it places. It is listed with the assembly, kept on save and written back to STEP on that product. An item the reader cannot take is named in the Import report. The export names what it cannot write, such as an item whose face is no longer in the written parts or a dimension the file states no value for, and writes the file with the rest. Configurations, tessellated STEP and assemblies whose parts are in other files are not read.
 
 ## Import report
 

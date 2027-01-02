@@ -447,7 +447,9 @@ fn nested_step() -> Vec<u8> {
         of("Pair", StepContent::Assembly(vec![at("a", 0, 0.0), at("b", 0, 90.0)])),
         of("Rig", StepContent::Assembly(vec![at("left", 1, 0.0), at("right", 1, 300.0)])),
     ];
-    kernel.write_step_structure(&StepStructure { root: 2, definitions, problems: Vec::new() }).unwrap()
+    kernel
+        .write_step_structure(&StepStructure { root: 2, definitions, problems: Vec::new(), ..Default::default() })
+        .unwrap()
 }
 
 /// The app with autosave on, and what it holds let go as a crash leaves it.

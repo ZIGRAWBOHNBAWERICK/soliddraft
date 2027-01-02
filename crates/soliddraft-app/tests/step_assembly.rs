@@ -1,6 +1,7 @@
 //! A STEP assembly through the app: opened as part and assembly files, saved, opened
 //! again and exported, it keeps its parts, counts, names, numbers, colours and places.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -15,7 +16,12 @@ use soliddraft_assembly::{
 };
 use soliddraft_assistant::{Caller, tools::call_checked};
 use soliddraft_document::{CacheOnlyStore, DocRef, identify_file};
+use soliddraft_kernel_api::pmi::{
+    DatumRef, DimensioningStandard, GdtCharacteristic, MaterialCondition, PartNotes, Pmi, PmiItem, PmiKind, SizeKind,
+    StepFace, StepProductNotes, Tolerance,
+};
 use soliddraft_kernel_api::{Kernel, StepComponent, StepContent, StepDefinition, StepStructure};
+use soliddraft_materials::Srgb;
 use soliddraft_model::Document as PartDocument;
 
 const TWO: &[u8] = include_bytes!("../../../ci/fixtures/import/two-blocks-5um.step");
@@ -75,6 +81,7 @@ fn rig() -> StepStructure {
             assembly("Rig", "R-1", top),
         ],
         problems: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -148,7 +155,9 @@ fn tree(dir: &Path) -> Vec<String> {
 /// A STEP file of `definitions`, the last one the root.
 fn composed(definitions: Vec<StepDefinition>) -> Vec<u8> {
     let root = definitions.len() - 1;
-    kernel().write_step_structure(&StepStructure { root, definitions, problems: Vec::new() }).unwrap()
+    kernel()
+        .write_step_structure(&StepStructure { root, definitions, problems: Vec::new(), ..Default::default() })
+        .unwrap()
 }
 
 fn pin_step() -> Vec<u8> {
@@ -548,4 +557,410 @@ fn a_step_assembly_keeps_its_structure_through_open_save_and_export() {
     assert_eq!(back.definitions.len(), 4, "each shared part and subassembly is written once");
     assert_eq!(kept(&back, back.root), kept(&source, source.root));
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The first entity whose record starts with `kind`.
+fn entity_id(file: &str, kind: &str) -> String {
+    file.lines()
+        .find_map(|line| {
+            let (id, record) = line.split_once('=')?;
+            record.starts_with(kind).then(|| id.to_owned())
+        })
+        .unwrap_or_else(|| panic!("no {kind} in {file}"))
+}
+
+/// The first entity whose record contains `kind`.
+fn entity_with(file: &str, kind: &str) -> String {
+    file.lines()
+        .find_map(|line| {
+            let (id, record) = line.split_once('=')?;
+            record.contains(kind).then(|| id.to_owned())
+        })
+        .unwrap_or_else(|| panic!("no {kind} in {file}"))
+}
+
+/// A pin's STEP file with a second product that places it by mapped items: once rigidly in a
+/// metre context, once mirrored and once scaled.
+fn mapped_assembly(pin: &[u8]) -> Vec<u8> {
+    let file = std::str::from_utf8(pin).unwrap();
+    let representation = entity_id(file, "ADVANCED_BREP_SHAPE_REPRESENTATION(");
+    let origin = entity_id(file, "AXIS2_PLACEMENT_3D(");
+    let context = entity_id(file, "PRODUCT_CONTEXT(");
+    let definition = entity_id(file, "PRODUCT_DEFINITION_CONTEXT(");
+    let added = format!(
+        "#9000=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT($,.METRE.));
+#9001=(GEOMETRIC_REPRESENTATION_CONTEXT(3)GLOBAL_UNIT_ASSIGNED_CONTEXT((#9000))REPRESENTATION_CONTEXT('',''));
+#9002=CARTESIAN_POINT('',(0.1,0.,0.));
+#9003=DIRECTION('',(1.,0.,0.));
+#9004=DIRECTION('',(0.,-1.,0.));
+#9005=DIRECTION('',(0.,0.,1.));
+#9006=AXIS2_PLACEMENT_3D('',#9002,#9003,#9005);
+#9007=REPRESENTATION_MAP({origin},{representation});
+#9008=MAPPED_ITEM('placed',#9007,#9006);
+#9009=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','','',$,$,#9002,-1.,$);
+#9010=MAPPED_ITEM('mirrored',#9007,#9009);
+#9011=CARTESIAN_TRANSFORMATION_OPERATOR_3D('','','',$,$,#9002,2.,$);
+#9012=MAPPED_ITEM('scaled',#9007,#9011);
+#9013=SHAPE_REPRESENTATION('',(#9008,#9010,#9012),#9001);
+#9014=PRODUCT('TOP-1','Mapped top','',({context}));
+#9015=PRODUCT_DEFINITION_FORMATION('','',#9014);
+#9016=PRODUCT_DEFINITION('design','',#9015,{definition});
+#9017=PRODUCT_DEFINITION_SHAPE('','',#9016);
+#9018=SHAPE_DEFINITION_REPRESENTATION(#9017,#9013);
+"
+    );
+    let at = file.rfind("ENDSEC;").expect("an ENDSEC");
+    let mut out = String::with_capacity(file.len() + added.len());
+    out.push_str(&file[..at]);
+    out.push_str(&added);
+    out.push_str(&file[at..]);
+    out.into_bytes()
+}
+
+/// The STEP file with one surface colour painted on its solid.
+fn painted_step(step: Vec<u8>, [r, g, b]: [u8; 3]) -> Vec<u8> {
+    let file = String::from_utf8(step).unwrap();
+    let solid = entity_id(&file, "MANIFOLD_SOLID_BREP(");
+    let context = entity_with(&file, "GEOMETRIC_REPRESENTATION_CONTEXT(3)");
+    let [rf, gf, bf] = [r, g, b].map(|v| f64::from(v) / 255.0);
+    let added = format!(
+        "#9100=COLOUR_RGB('',{rf},{gf},{bf});
+#9101=FILL_AREA_STYLE_COLOUR('',#9100);
+#9102=FILL_AREA_STYLE('',(#9101));
+#9103=SURFACE_STYLE_FILL_AREA(#9102);
+#9104=SURFACE_SIDE_STYLE('',(#9103));
+#9105=SURFACE_STYLE_USAGE(.BOTH.,#9104);
+#9106=PRESENTATION_STYLE_ASSIGNMENT((#9105));
+#9107=STYLED_ITEM('',(#9106),{solid});
+#9108=MECHANICAL_DESIGN_GEOMETRIC_PRESENTATION_REPRESENTATION('',(#9107),{context});
+"
+    );
+    let at = file.rfind("ENDSEC;").expect("an ENDSEC");
+    format!("{}{}{}", &file[..at], added, &file[at..]).into_bytes()
+}
+
+/// A pin whose circle is off the origin, coloured, extruded 40 mm up: its middle is
+/// (10, 0, 20) and a mirror or scale of it is not symmetric.
+fn offset_pin_step() -> Vec<u8> {
+    let mut state = AppState::new(Document::new("Part1", kernel()));
+    call(&mut state, "new_part", json!({}));
+    let circle = json!({ "shape": "circle", "center": [10, 0, 0], "diameter": 6 });
+    call(&mut state, "sketch", json!({ "plane": "top", "shapes": [circle] }));
+    call(&mut state, "extrude", json!({ "sketch": "Sketch1", "depth": 40, "flip": false }));
+    let raw = state.doc.model().export(soliddraft_exchange::Format::Step).unwrap().bytes;
+    painted_step(raw, [200, 40, 40])
+}
+
+fn near(a: [f64; 3], b: [f64; 3]) -> bool {
+    a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-3)
+}
+
+/// The `ADVANCED_FACE` entities of a part's file on a surface of one kind.
+fn faces_on(step: &[u8], surface: &str) -> Vec<u64> {
+    let records: BTreeMap<u64, &str> = std::str::from_utf8(step)
+        .unwrap()
+        .lines()
+        .filter_map(|line| {
+            let (id, record) = line.strip_prefix('#')?.split_once('=')?;
+            Some((id.parse().ok()?, record))
+        })
+        .collect();
+    let on = |record: &str| {
+        let surface_of = record.rsplit(',').nth(1)?.strip_prefix('#')?.parse().ok()?;
+        records.get(&surface_of)
+    };
+    records
+        .iter()
+        .filter(|(_, record)| record.starts_with("ADVANCED_FACE("))
+        .filter(|(_, record)| on(record).is_some_and(|found| found.starts_with(surface)))
+        .map(|(&id, _)| id)
+        .collect()
+}
+
+#[test]
+fn a_step_assembly_imports_mirrored_and_scaled_copies() {
+    let dir = folder("mapped");
+    let input = dir.join("mapped.step");
+    std::fs::write(&input, mapped_assembly(&offset_pin_step())).unwrap();
+    let mut state = AppState::new(Document::new("Part1", kernel()));
+    let out = dir.join("mapped.dwasm");
+    let opened = call(&mut state, "import_step_assembly", json!({ "path": input, "out": out }));
+    assert_eq!(&opened["problems"], &json!([]), "{opened}");
+    assert_eq!(&opened["parts"], &json!(3), "{opened}");
+    assert_eq!(&opened["occurrences"], &json!(3), "{opened}");
+    let parts_dir = dir.join("mapped.parts");
+    let mut files: Vec<String> =
+        std::fs::read_dir(&parts_dir).unwrap().map(|f| f.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    files.sort();
+    assert_eq!(files, ["Part1 (mirrored).dwprt", "Part1 (scale 2).dwprt", "Part1.dwprt"], "{opened}");
+
+    // Each copy is its own part: the mirror is the mirror of the pin, the scaled copy has
+    // its true size, and each keeps the pin's colour.
+    let volume = std::f64::consts::PI * 9.0 * 40.0;
+    let read_part = |name: &str| {
+        let bytes = std::fs::read(parts_dir.join(format!("{name}.dwprt"))).unwrap();
+        let doc = PartDocument::from_bytes(&bytes, kernel()).unwrap();
+        let body = doc.live_bodies()[0].1;
+        let mass = doc.kernel().mass_properties(body).unwrap();
+        let colour = doc.part_appearance(None).base_color;
+        ((mass.volume, [mass.centroid.x, mass.centroid.y, mass.centroid.z]), colour)
+    };
+    for (name, wanted_volume, wanted_middle) in [
+        ("Part1", volume, [10.0, 0.0, 20.0]),
+        ("Part1 (mirrored)", volume, [-10.0, 0.0, 20.0]),
+        ("Part1 (scale 2)", 8.0 * volume, [20.0, 0.0, 40.0]),
+    ] {
+        let ((got_volume, middle), colour) = read_part(name);
+        assert!((got_volume - wanted_volume).abs() < 1e-2, "{name}: {got_volume} not {wanted_volume}");
+        assert!(near(middle, wanted_middle), "{name}: {middle:?} not {wanted_middle:?}");
+        assert_eq!(colour, Srgb::new(200, 40, 40), "{name}: {colour:?}");
+    }
+
+    // The three occurrences stand where the file puts them, with the names it gives them.
+    let places = |doc: &AssemblyDocument| {
+        let truth = doc.assembly();
+        let mut out: Vec<(String, String, [f64; 3], [f64; 4])> = truth
+            .components
+            .iter()
+            .map(|c| {
+                let source = truth.source(c.source).expect("a source");
+                let file = source.document.path.rsplit('/').next().unwrap_or_default().to_owned();
+                (
+                    c.name.clone().unwrap_or_default(),
+                    file,
+                    c.placement.translation.to_array(),
+                    c.placement.rotation.to_array(),
+                )
+            })
+            .collect();
+        out.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+        out
+    };
+    let mut doc = AssemblyDocument::open(&out, options()).unwrap();
+    doc.finish_loading();
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let expected: Vec<(String, String, [f64; 3], [f64; 4])> = vec![
+        ("mirrored".into(), "Part1 (mirrored).dwprt".into(), [100.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]),
+        ("placed".into(), "Part1.dwprt".into(), [100.0, 0.0, 0.0], [half, 0.0, half, 0.0]),
+        ("scaled".into(), "Part1 (scale 2).dwprt".into(), [100.0, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0]),
+    ];
+    let got = places(&doc);
+    assert_eq!(got.len(), expected.len(), "{got:?}");
+    for (have, want) in got.iter().zip(&expected) {
+        assert_eq!(&have.0, &want.0, "{got:?}");
+        assert_eq!(&have.1, &want.1, "{got:?}");
+        assert!(near(have.2, want.2), "{} at {:?}, wanted {:?}", have.0, have.2, want.2);
+        let same_turn = have.3.iter().zip(&want.3).all(|(a, b)| (a - b).abs() < 1e-6)
+            || have.3.iter().zip(&want.3).all(|(a, b)| (a + b).abs() < 1e-6);
+        assert!(same_turn, "{} turn {:?}, wanted {:?}", have.0, have.3, want.3);
+    }
+
+    // Saved and opened again, then written back to STEP with the same structure.
+    call(&mut state, "assembly_save", json!({ "path": out }));
+    let step = dir.join("out.step");
+    let written = call(&mut state, "assembly_export_step", json!({ "path": step }));
+    assert_eq!(&written["problems"], &json!([]), "{written}");
+    let structure = kernel().read_step_structure(&std::fs::read(&step).unwrap()).unwrap();
+    let root = &structure.definitions[structure.root];
+    let StepContent::Assembly(components) = &root.content else { panic!("the root is not an assembly") };
+    let mut names: Vec<String> = components.iter().map(|c| structure.definitions[c.definition].name.clone()).collect();
+    names.sort();
+    assert_eq!(names, ["Part1", "Part1 (mirrored)", "Part1 (scale 2)"], "{names:?}");
+    let mut placed: Vec<String> = components.iter().map(|c| c.name.clone()).collect();
+    placed.sort();
+    assert_eq!(placed, ["mirrored", "placed", "scaled"], "{placed:?}");
+
+    let back = dir.join("back.dwasm");
+    call(&mut state, "import_step_assembly", json!({ "path": step, "out": back }));
+    let mut again = AssemblyDocument::open(&back, options()).unwrap();
+    again.finish_loading();
+    let got = places(&again);
+    assert_eq!(got.len(), expected.len(), "{got:?}");
+    for (have, want) in got.iter().zip(&expected) {
+        assert_eq!(&have.0, &want.0, "{got:?}");
+        assert_eq!(&have.1, &want.1, "{got:?}");
+        assert!(near(have.2, want.2), "{} at {:?}, wanted {:?}", have.0, have.2, want.2);
+        let same_turn = have.3.iter().zip(&want.3).all(|(a, b)| (a - b).abs() < 1e-6)
+            || have.3.iter().zip(&want.3).all(|(a, b)| (a + b).abs() < 1e-6);
+        assert!(same_turn, "{} turn {:?}, wanted {:?}", have.0, have.3, want.3);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn assembly_level_pmi_is_read_shown_saved_and_exported() {
+    let dir = folder("assembly-pmi");
+    let pin = pin_step();
+    let on = |numbers: &[u64]| numbers.iter().map(|&face| StepFace { definition: 0, face }).collect::<Vec<_>>();
+    let (side, caps) = (on(&faces_on(&pin, "CYLINDRICAL_SURFACE")), on(&faces_on(&pin, "PLANE")));
+    let item = |id: &str, kind| PmiItem { id: id.into(), kind };
+    let diameter = || PmiKind::Size {
+        size: SizeKind::Diameter,
+        features: vec![side.clone()],
+        tolerance: Tolerance::Deviation { upper: 0.127, lower: -0.05 },
+        through: false,
+        thread: None,
+        nominal: Some(6.35),
+    };
+    let square = PmiKind::Gdt {
+        characteristic: GdtCharacteristic::Perpendicularity,
+        tolerance: 0.254,
+        diameter: true,
+        material: MaterialCondition::Regardless,
+        datums: vec![DatumRef::new("A")],
+        features: vec![side.clone()],
+    };
+    let items = vec![
+        item("Seat", PmiKind::Datum { letter: "A".into(), feature: caps[..1].to_vec() }),
+        // Two equal dimensions stay two.
+        item("Bore", diameter()),
+        item("Bore again", diameter()),
+        item("Square", square),
+    ];
+    let note = "Assembly note: 9 N·m, tilt 2°";
+    let notes = PartNotes {
+        standard: Some(DimensioningStandard::AsmeY14_5_2018),
+        general_tolerance: Some("ISO 2768-mK".into()),
+        material: Some("Aluminium 6061-T6".into()),
+        notes: vec![note.into()],
+    };
+    let stated = ["Bore", "Bore again"].map(|id| (id.to_owned(), vec![6.35])).into();
+    // The assembly is named as its part is: what each says stays its own.
+    let mut structure = StepStructure {
+        root: 1,
+        definitions: vec![
+            part("Pin", "P-1", pin, Some([200, 40, 40])),
+            assembly("Pin", "P-1", vec![at("Pin:1", 0, [20.0, 0.0, 0.0], 0)]),
+        ],
+        ..Default::default()
+    };
+    let said = StepProductNotes { pmi: Pmi { items, part: notes }, holes: Default::default(), stated };
+    structure.notes.insert(1, said);
+    let input = dir.join("root.step");
+    std::fs::write(&input, kernel().write_step_structure(&structure).unwrap()).unwrap();
+
+    let out = dir.join("root.dwasm");
+    let mut state = AppState::new(Document::new("Part1", kernel()));
+    let opened = call(&mut state, "import_step_assembly", json!({ "path": input, "out": out }));
+    assert_eq!(opened["problems"], json!([]), "{opened}");
+    let pmi = opened["assembly"]["pmi"].clone();
+    assert_eq!(pmi["notes"]["standard"], "asme_y14_5_2018", "{pmi}");
+    assert_eq!(pmi["notes"]["general_tolerance"], "ISO 2768-mK", "{pmi}");
+    assert_eq!(pmi["notes"]["material"], "Aluminium 6061-T6", "{pmi}");
+    assert_eq!(pmi["notes"]["notes"], json!([note]), "{pmi}");
+    let read = |pmi: &Value| -> Vec<(String, String)> {
+        let text = |v: &Value| v.as_str().unwrap().to_owned();
+        pmi["items"].as_array().unwrap().iter().map(|i| (text(&i["name"]), text(&i["callout"]))).collect()
+    };
+    let expected = [
+        ("Seat", "Datum A"),
+        ("Bore", "Ø6.35 +0.127/-0.05"),
+        ("Bore again", "Ø6.35 +0.127/-0.05"),
+        ("Square", "Perpendicularity Ø0.254 A"),
+    ];
+    assert_eq!(read(&pmi), expected.map(|(name, callout)| (name.to_owned(), callout.to_owned())), "{pmi}");
+
+    // The open assembly's PMI pane lists the same.
+    call(&mut state, "show_assembly", json!({}));
+    let listed = call(&mut state, "pmi_list", json!({}));
+    assert_eq!((&listed["notes"], &listed["items"]), (&pmi["notes"], &pmi["items"]), "{listed}");
+
+    // Saved and opened again, then written back and imported: once as the part's own file
+    // is, and once with a hole in the assembly, which writes the part anew.
+    let mut reopened = AppState::new(Document::new("Part1", kernel()));
+    call(&mut reopened, "open", json!({ "path": out }));
+    assert_eq!(call(&mut reopened, "model_summary", json!({}))["assembly"]["pmi"], pmi);
+    for (round, cut) in [false, true].into_iter().enumerate() {
+        if cut {
+            let summary = call(&mut reopened, "model_summary", json!({}));
+            let occurrence = summary["assembly"]["occurrences"].as_object().unwrap().keys().next().unwrap().clone();
+            let series = json!({ "path": occurrence, "point": [20, 0, 20], "size": "M3", "into": "assembly" });
+            call(&mut reopened, "assembly_hole_series", series);
+        }
+        let exported = dir.join(format!("out{round}.step"));
+        let written = call(&mut reopened, "assembly_export_step", json!({ "path": exported }));
+        assert_eq!(written["problems"], json!([]), "{written}");
+        assert!(std::fs::read(&exported).unwrap().is_ascii(), "non-ASCII text is written as escapes");
+        let again = dir.join(format!("again{round}.dwasm"));
+        let mut fresh = AppState::new(Document::new("Part1", kernel()));
+        let back = call(&mut fresh, "import_step_assembly", json!({ "path": exported, "out": again }));
+        assert_eq!(back["assembly"]["pmi"], pmi, "round {round}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A body that a STEP file cannot hold information for is still written, as NIST's D2MI part
+/// 904 has to be, and the answer names what was left out.
+#[test]
+fn a_part_is_written_when_its_information_cannot_be() {
+    let dir = folder("unheld-pmi");
+    let sheet = dir.join("sheet.step");
+    std::fs::write(&sheet, include_str!("data/surface-square.step")).unwrap();
+    let mut state = AppState::new(Document::new("Part1", kernel()));
+    call(&mut state, "new_part", json!({}));
+    let shown = call(&mut state, "preview_import", json!({ "path": sheet }));
+    call(&mut state, "import_step", json!({ "path": sheet, "preview_token": shown["token"] }));
+    let face = state.doc.model().face_label(state.doc.faces[0].id).expect("the face has a name").text;
+    call(&mut state, "pmi_add", json!({ "kind": "datum", "faces": [face] }));
+    let out = dir.join("out.step");
+    let written = call(&mut state, "export_step", json!({ "path": out }));
+    assert_eq!(written["manufacturing_information"]["left_out"][0][0], "Datum A", "{written}");
+    assert!(std::fs::read_to_string(&out).unwrap().contains("OPEN_SHELL"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A dimension that an assembly's file states no value for, as some of NIST's CTC 01 and 03 do,
+/// cannot be stated again. It is named, and the file is written with the rest.
+#[test]
+fn an_assembly_dimension_with_no_value_is_named_and_the_file_written() {
+    let dir = folder("unstated-pmi");
+    let pin = pin_step();
+    let side = faces_on(&pin, "CYLINDRICAL_SURFACE");
+    let side: Vec<_> = side.iter().map(|&face| StepFace { definition: 0, face }).collect();
+    let size = |name: &str| PmiItem {
+        id: name.into(),
+        kind: PmiKind::Size {
+            size: SizeKind::Diameter,
+            features: vec![side.clone()],
+            tolerance: Tolerance::None,
+            through: false,
+            thread: None,
+            nominal: Some(6.0),
+        },
+    };
+    let mut structure = StepStructure {
+        root: 1,
+        definitions: vec![
+            part("Pin", "P-1", pin.clone(), None),
+            assembly("Rig", "R-1", vec![at("Pin:1", 0, [20.0, 0.0, 0.0], 0)]),
+        ],
+        ..Default::default()
+    };
+    let notes = PartNotes { material: Some("Steel".into()), ..Default::default() };
+    let pmi = Pmi { items: vec![size("Bore"), size("Other")], part: notes };
+    let stated = ["Bore", "Other"].map(|id| (id.to_owned(), vec![6.0])).into();
+    structure.notes.insert(1, StepProductNotes { pmi, holes: Default::default(), stated });
+    let text = String::from_utf8(kernel().write_step_structure(&structure).unwrap()).unwrap();
+    // The first dimension loses its value.
+    let first = text.lines().position(|line| line.contains("=DIMENSIONAL_CHARACTERISTIC_REPRESENTATION(")).unwrap();
+    let without: Vec<&str> = text.lines().enumerate().filter(|(i, _)| *i != first).map(|(_, line)| line).collect();
+    let input = dir.join("rig.step");
+    std::fs::write(&input, without.join("\n")).unwrap();
+
+    let mut state = AppState::new(Document::new("Part1", kernel()));
+    let out = dir.join("rig.dwasm");
+    let opened = call(&mut state, "import_step_assembly", json!({ "path": input, "out": out }));
+    let items = opened["assembly"]["pmi"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2, "{opened}");
+
+    call(&mut state, "show_assembly", json!({}));
+    let exported = dir.join("out.step");
+    let written = call(&mut state, "assembly_export_step", json!({ "path": exported }));
+    assert!(written["problems"].to_string().contains("states no value"), "{written}");
+    let again = dir.join("again.dwasm");
+    let mut fresh = AppState::new(Document::new("Part1", kernel()));
+    let back = call(&mut fresh, "import_step_assembly", json!({ "path": exported, "out": again }));
+    assert_eq!(back["assembly"]["pmi"]["items"].as_array().unwrap().len(), 1, "{back}");
+    assert_eq!(back["assembly"]["pmi"]["notes"]["material"], "Steel", "{back}");
+    let _ = std::fs::remove_dir_all(dir);
 }

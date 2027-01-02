@@ -389,6 +389,10 @@ fn file_rows(plan: &soliddraft_assembly::WritePlan, shared: SharedParts) -> Card
         .iter()
         .map(|part| {
             let used: Vec<_> = part.used_by.iter().map(|p| name(p)).collect();
+            let done = match part.held && shared != SharedParts::WriteAnyway {
+                true => "left as it is; the holes go in a copy",
+                false => done,
+            };
             let what = if used.is_empty() {
                 "written".to_owned()
             } else {

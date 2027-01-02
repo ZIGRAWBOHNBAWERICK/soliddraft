@@ -4,11 +4,12 @@
 //! It is written in two halves, so a window can rebuild off its own thread: [`StepPlan::read`]
 //! takes what the open document holds, and [`StepPlan::write`] needs only that.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::Value;
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocumentId};
+use soliddraft_kernel_api::pmi::{Pmi, PmiItem, PmiKind, StepFace, StepProductNotes};
 use soliddraft_kernel_api::{ImportFormat, Kernel, StepComponent, StepContent, StepDefinition, StepStructure};
 use soliddraft_model::Feature;
 use soliddraft_model::{Document as PartDocument, StepHead};
@@ -18,6 +19,7 @@ use crate::cuts::shape::apply_features;
 use crate::document::AssemblyDocument;
 use crate::file::AssemblyPackage;
 use crate::occurrence::{Flags, OccurrenceIndex};
+use crate::schema::{AssemblyFace, AssemblyPmi};
 use crate::source::KernelSource;
 use crate::store::DefinitionIndex;
 
@@ -56,7 +58,7 @@ pub struct StepPlan {
 
 enum Node {
     Part(PartJob),
-    Assembly { name: String, part_number: String, components: Vec<Placed> },
+    Assembly { name: String, part_number: String, components: Vec<Placed>, pmi: Box<AssemblyPmi> },
 }
 
 /// A part's file, the configuration shown and what assembly cuts add to it.
@@ -64,6 +66,8 @@ type PartFile = (Vec<u8>, Option<ConfigurationId>, Arc<Vec<Feature>>);
 
 /// A distinct part still to be written.
 struct PartJob {
+    /// Its document, by which an assembly's own information names its faces.
+    document: DocumentId,
     /// Its file name's stem.
     stem: String,
     /// Its file and the configuration placed.
@@ -100,8 +104,29 @@ impl StepPlan {
         const STOPPED: &str = "The export was cancelled";
         let total = self.nodes.iter().filter(|n| matches!(n, Node::Part(_))).count();
         let kernel = source.kernel().clone();
-        let mut writer =
-            Writer { source, kernel, definitions: Vec::new(), bodies: Vec::new(), parts: 0, notes: self.notes };
+        // The faces each part's own file has to say the numbers of.
+        let mut wanted: BTreeMap<DocumentId, BTreeSet<String>> = BTreeMap::new();
+        for node in &self.nodes {
+            if let Node::Assembly { pmi, .. } = node {
+                for item in &pmi.items {
+                    let _ = item.try_map(|face: &AssemblyFace| {
+                        wanted.entry(face.part).or_default().insert(face.key.clone());
+                        Ok::<_, std::convert::Infallible>(())
+                    });
+                }
+            }
+        }
+        let mut writer = Writer {
+            source,
+            kernel,
+            definitions: Vec::new(),
+            bodies: Vec::new(),
+            parts: 0,
+            notes: self.notes,
+            wanted,
+            faces: BTreeMap::new(),
+            product_notes: BTreeMap::new(),
+        };
         // Each node's definition and the parts it places, or `None` when it wrote nothing.
         let mut made: Vec<Option<(usize, usize)>> = Vec::with_capacity(self.nodes.len());
         let mut done = 0;
@@ -114,7 +139,7 @@ impl StepPlan {
                     done += 1;
                     writer.part(job).map(|definition| (definition, 1))
                 }
-                Node::Assembly { name, part_number, components } => {
+                Node::Assembly { name, part_number, components, pmi } => {
                     let mut occurrences = 0;
                     let components: Vec<StepComponent> = components
                         .into_iter()
@@ -130,12 +155,19 @@ impl StepPlan {
                         })
                         .collect();
                     (!components.is_empty()).then(|| {
+                        let said = writer.product_notes(&name, &components, &pmi);
                         let content = StepContent::Assembly(components);
                         let definition = StepDefinition { name, part_number, content };
-                        // Two sub-assembly occurrences arranged alike are one definition; a
-                        // flexible one posed differently is its own.
-                        let found = writer.definitions.iter().position(|d| *d == definition);
-                        (found.unwrap_or_else(|| writer.add(definition)), occurrences)
+                        // Two sub-assembly occurrences arranged alike that say the same are one
+                        // definition; a flexible one posed differently is its own.
+                        let found = writer.definitions.iter().enumerate().position(|(index, d)| {
+                            *d == definition && writer.product_notes.get(&index) == said.as_ref()
+                        });
+                        let index = found.unwrap_or_else(|| writer.add(definition));
+                        if let Some(said) = said {
+                            writer.product_notes.insert(index, said);
+                        }
+                        (index, occurrences)
                     })
                 }
             });
@@ -146,8 +178,13 @@ impl StepPlan {
         let (root, occurrences) = made.last().copied().flatten().ok_or("The assembly has no part to write")?;
         writer.number_bodies();
         let parts = writer.parts;
-        let structure = StepStructure { root, definitions: writer.definitions, problems: Vec::new() };
-        let bytes = writer.kernel.write_step_structure(&structure).map_err(said)?;
+        let structure = StepStructure {
+            root,
+            definitions: std::mem::take(&mut writer.definitions),
+            notes: std::mem::take(&mut writer.product_notes),
+            ..Default::default()
+        };
+        let bytes = writer.write(structure)?;
         Ok(StepWritten { bytes, parts, occurrences, notes: writer.notes })
     }
 }
@@ -213,7 +250,13 @@ impl Reader {
             });
         }
         let (name, part_number) = assembly_name(doc, row);
-        self.add(Node::Assembly { name, part_number, components })
+        let pmi = if row == OccurrenceIndex::ROOT {
+            doc.assembly().pmi.clone()
+        } else {
+            let def = doc.table().definition(row);
+            doc.store().get(def).assembly.as_ref().map(|a| a.pmi.clone()).unwrap_or_default()
+        };
+        self.add(Node::Assembly { name, part_number, components, pmi: Box::new(pmi) })
     }
 
     fn part(&mut self, doc: &mut AssemblyDocument, def: DefinitionIndex) -> usize {
@@ -228,7 +271,7 @@ impl Reader {
             Ok((bytes, r.configuration, cuts))
         });
         let colours = self.colours.get(&key).cloned().unwrap_or_default();
-        let node = self.add(Node::Part(PartJob { stem, file, colours }));
+        let node = self.add(Node::Part(PartJob { document: key.0, stem, file, colours }));
         self.parts.insert(key, node);
         node
     }
@@ -276,9 +319,53 @@ struct Writer<'a> {
     /// Parts written, however many bodies each has.
     parts: usize,
     notes: Vec<(String, String)>,
+    /// The faces of each part that an assembly's own information is on.
+    wanted: BTreeMap<DocumentId, BTreeSet<String>>,
+    /// By definition, a part's document and the number of each wanted face in its file.
+    faces: BTreeMap<usize, (DocumentId, BTreeMap<String, u64>)>,
+    /// What each assembly's definition says of itself.
+    product_notes: BTreeMap<usize, StepProductNotes>,
 }
 
+/// Whether a file's dimension needs a value and this item has none to give: an assembly's are
+/// written as they state them, with no faces measured.
+fn states_none(item: &PmiItem<AssemblyFace>, pmi: &AssemblyPmi) -> bool {
+    if pmi.stated.contains_key(&item.id) || pmi.holes.contains_key(&item.id) {
+        return false;
+    }
+    match &item.kind {
+        PmiKind::Size { nominal, .. } | PmiKind::Location { nominal, .. } => nominal.is_none(),
+        PmiKind::Hole { .. }
+        | PmiKind::Slot { .. }
+        | PmiKind::Width { .. }
+        | PmiKind::Chamfer { .. }
+        | PmiKind::EdgeBreak { .. }
+        | PmiKind::BasicAngle { .. } => true,
+        _ => false,
+    }
+}
+
+/// A part's definition and the number of each wanted face in its file.
+type Written = (StepDefinition, BTreeMap<String, u64>);
+
 impl Writer<'_> {
+    /// The file of `structure`. It is always written: what an assembly says of itself is left
+    /// out and named where the file cannot hold it.
+    fn write(&mut self, mut structure: StepStructure) -> Result<Vec<u8>, String> {
+        let refused = match self.kernel.write_step_structure(&structure) {
+            Err(e) if !structure.notes.is_empty() => said(e),
+            written => return written.map_err(said),
+        };
+        for (index, notes) in std::mem::take(&mut structure.notes) {
+            let name = &structure.definitions[index].name;
+            let items = notes.pmi.items.iter().map(|item| format!("{name}: {}", item.id));
+            let all = items.chain([format!("{name}: notes")]);
+            let why = format!("the file cannot hold it, so it is not written ({refused})");
+            self.notes.extend(all.map(|what| (what, why.clone())));
+        }
+        self.kernel.write_step_structure(&structure).map_err(said)
+    }
+
     fn add(&mut self, definition: StepDefinition) -> usize {
         self.definitions.push(definition);
         self.definitions.len() - 1
@@ -287,10 +374,13 @@ impl Writer<'_> {
     /// The definition of a part. One that cannot be written is named and left out.
     fn part(&mut self, job: PartJob) -> Option<usize> {
         let label = job.stem.clone();
+        let document = job.document;
         match self.part_definition(job) {
-            Ok(definition) => {
+            Ok((definition, faces)) => {
                 self.parts += 1;
-                Some(self.add(definition))
+                let index = self.add(definition);
+                self.faces.insert(index, (document, faces));
+                Some(index)
             }
             Err(e) => {
                 self.notes.push((format!("{label} (left out)"), e));
@@ -299,8 +389,72 @@ impl Writer<'_> {
         }
     }
 
-    fn part_definition(&mut self, job: PartJob) -> Result<StepDefinition, String> {
-        let PartJob { stem, file, colours } = job;
+    /// What an assembly that places `components` says of itself, with each face as the
+    /// number a part's file gave it. An item on a face no file holds is named and left out.
+    fn product_notes(
+        &mut self,
+        name: &str,
+        components: &[StepComponent],
+        pmi: &AssemblyPmi,
+    ) -> Option<StepProductNotes> {
+        if pmi.is_empty() {
+            return None;
+        }
+        // The parts placed, at every depth, in the order the tree has them.
+        let mut placed = Vec::new();
+        let mut stack: Vec<usize> = components.iter().rev().map(|c| c.definition).collect();
+        let mut seen = HashSet::new();
+        while let Some(index) = stack.pop() {
+            if !seen.insert(index) {
+                continue;
+            }
+            match &self.definitions[index].content {
+                StepContent::Assembly(inner) => stack.extend(inner.iter().rev().map(|c| c.definition)),
+                StepContent::Part { .. } => placed.push(index),
+            }
+        }
+        let face = |wanted: &AssemblyFace| {
+            placed.iter().find_map(|&definition| {
+                let (part, faces) = self.faces.get(&definition)?;
+                let face = *faces.get(&wanted.key).filter(|_| *part == wanted.part)?;
+                Some(StepFace { definition, face })
+            })
+        };
+        let mut items = Vec::with_capacity(pmi.items.len());
+        let mut lost: Vec<String> = Vec::new();
+        let mut left_out = Vec::new();
+        for item in &pmi.items {
+            if states_none(item, pmi) {
+                let why = "it states no value, so it is not written";
+                left_out.push((format!("{name}: {}", item.id), why.to_owned()));
+                continue;
+            }
+            let written = (!lost.iter().any(|letter| item.references_datum(letter)))
+                .then(|| item.try_map(|key| face(key).ok_or(())).ok())
+                .flatten();
+            match written {
+                Some(item) => items.push(item),
+                None => {
+                    if let PmiKind::Datum { letter, .. } = &item.kind {
+                        lost.push(letter.clone());
+                    }
+                    let why = "it is on a face that is not in the file, so it is not written";
+                    left_out.push((format!("{name}: {}", item.id), why.to_owned()));
+                }
+            }
+        }
+        self.notes.extend(left_out);
+        let kept: HashSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
+        let mut stated = pmi.stated.clone();
+        stated.retain(|id, _| kept.contains(id.as_str()));
+        let mut holes = pmi.holes.clone();
+        holes.retain(|id, _| kept.contains(id.as_str()));
+        Some(StepProductNotes { pmi: Pmi { items, part: pmi.notes.clone() }, holes, stated })
+    }
+
+    fn part_definition(&mut self, job: PartJob) -> Result<Written, String> {
+        let PartJob { document, stem, file, colours } = job;
+        let keys: Vec<String> = self.wanted.get(&document).into_iter().flatten().cloned().collect();
         let (bytes, configuration, cuts) = file?;
         let configuration = configuration.as_ref();
         let head =
@@ -322,9 +476,15 @@ impl Writer<'_> {
         let colour = assembly_colour.or(head.colour);
         let part_number = head.part_number.clone().unwrap_or_else(|| name.clone());
         let shown = colour.map(|c| c.map(|v| f64::from(v) / 255.0));
+        let mut faces = BTreeMap::new();
         // A part cut in the assembly is no longer the file it was imported from.
         let step = match self.own_file(&head, colour).filter(|_| cuts.is_empty()) {
-            Some(file) => file,
+            // Its faces are named for their numbers in it.
+            Some(file) => {
+                let number = |key: &String| Some((key.clone(), key.strip_prefix('#')?.parse().ok()?));
+                faces = keys.iter().filter_map(number).collect();
+                file
+            }
             None => {
                 let mut part = self.source.exact(&bytes, configuration)?;
                 apply_features(&mut part, &cuts);
@@ -332,14 +492,22 @@ impl Writer<'_> {
                 if part.live_bodies().len() > 1 {
                     let (structure, report) = part.step_bodies(&name, &part_number, shown)?;
                     self.note(&name, soliddraft_exchange::Report::Step(report));
-                    return Ok(self.splice(structure));
+                    return Ok((self.splice(structure), faces));
                 }
-                let out = part.export(soliddraft_exchange::Format::Step)?;
+                let out = if keys.is_empty() {
+                    part.export(soliddraft_exchange::Format::Step)?
+                } else {
+                    let (out, numbers) = part.export_step_naming(&keys)?;
+                    let named = keys.iter().zip(numbers).filter_map(|(key, n)| Some((key.clone(), n?)));
+                    faces = named.collect();
+                    out
+                };
                 self.note(&name, out.report);
                 out.bytes
             }
         };
-        Ok(StepDefinition { name, part_number, content: StepContent::Part { step, colour: shown } })
+        let content = StepContent::Part { step, colour: shown };
+        Ok((StepDefinition { name, part_number, content }, faces))
     }
 
     /// Says where a part is written less exactly than asked.

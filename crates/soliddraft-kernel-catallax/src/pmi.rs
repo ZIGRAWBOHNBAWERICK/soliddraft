@@ -14,9 +14,9 @@
 
 use std::collections::BTreeMap;
 
+use catallax_import::assembly::PartFace;
 use catallax_numbers::{Rational, Refusal};
 use catallax_step::pmi as cx;
-use soliddraft_kernel_api::pmi::KEEP_ON_DRAWING;
 use soliddraft_kernel_api::pmi::{
     Anchor, At, DatumRef, DatumTarget, Decimal, DimensioningStandard, FitClass, GdtCharacteristic, HoleHead,
     HoleHeadKind, HoleHeadNominals, HoleNominals, HoleThread, MaterialCondition, PartNotes, Pmi, PmiForStep, PmiItem,
@@ -24,6 +24,7 @@ use soliddraft_kernel_api::pmi::{
     StepGraphic, StepPmi, StepPmiEdit, StepView, StepViewWritten, SurfaceProcess, TargetArea, TargetKind, Tolerance,
     roughness,
 };
+use soliddraft_kernel_api::pmi::{KEEP_ON_DRAWING, StepProductNotes};
 use soliddraft_kernel_api::{
     ApproximateStep, BodyId, FaceId, KernelError, KernelResult, StepExport, StepOptions, StepReport,
 };
@@ -907,8 +908,12 @@ pub(super) fn export_step(
     };
     let (on_model, views) = on_model(view, body, pmi)?;
     let mut bytes = Vec::new();
+    let wanted = wanted_faces(view, pmi);
+    let mut numbers = crate::step::FaceNumbers::new();
     let answer = numerical("export_step", |dec| {
-        catallax_step::write_step_with_pmi(view.model, view.body, &catallax_options, &on_model, dec, &mut bytes)
+        let numbers = (!wanted.is_empty()).then_some(&mut numbers);
+        let (model, body) = (view.model, view.body);
+        crate::step::write_with_pmi(model, body, &catallax_options, &on_model, numbers, dec, &mut bytes)
     })
     .map_err(|e| error("export_step", e))?;
     let text = String::from_utf8(bytes).map_err(|e| KernelError::QueryFailed {
@@ -941,7 +946,21 @@ pub(super) fn export_step(
             tolerant,
         },
         views,
+        faces: numbered(&wanted, &numbers),
     })
+}
+
+/// The wanted faces of the body, each with the face of its model.
+pub(super) fn wanted_faces(view: &ModelBody<'_>, pmi: &PmiForStep) -> Vec<(FaceId, catallax_topology::FaceId)> {
+    pmi.faces_wanted.iter().filter_map(|&face| Some((face, view.engine_face(face)?))).collect()
+}
+
+/// Each wanted face with what it was written as.
+pub(super) fn numbered(
+    wanted: &[(FaceId, catallax_topology::FaceId)],
+    numbers: &crate::step::FaceNumbers,
+) -> Vec<(FaceId, Vec<u64>)> {
+    wanted.iter().filter_map(|(face, engine)| Some((*face, numbers.get(engine)?.clone()))).collect()
 }
 
 /// The values of every item, measured on the solid: one for a size, a distance, a
@@ -964,12 +983,124 @@ pub(super) fn nominals(view: &ModelBody<'_>, body: BodyId, pmi: &Pmi<FaceId>) ->
 /// Reads a STEP file's manufacturing information. Face keys are the entity names the
 /// file's import gives its faces.
 pub(super) fn read(source: &[u8]) -> KernelResult<StepPmi> {
-    let read = catallax_import::read_step_pmi(source)
-        .map_err(|e| KernelError::InvalidInput(format!("This STEP file could not be read: {e:?}")))?;
+    catallax_import::read_step_pmi(source).map(in_app).map_err(unreadable)
+}
+
+/// [`read`] for the product definitions `products`, each by itself.
+pub(super) fn read_products(source: &[u8], products: &[u64]) -> KernelResult<Vec<StepPmi>> {
+    let read = catallax_import::read_step_pmi_of(source, products).map_err(unreadable)?;
+    Ok(read.into_iter().map(in_app).collect())
+}
+
+fn unreadable(error: catallax_import::ImportRefusal) -> KernelError {
+    KernelError::InvalidInput(format!("This STEP file could not be read: {error:?}"))
+}
+
+/// The nominal values each dimension of a file states, by the name of the app's item.
+fn stated_values(
+    file: &cx::Pmi<String>,
+    app: &Pmi<String>,
+) -> (BTreeMap<String, Vec<f64>>, BTreeMap<String, HoleNominals>) {
+    let (mut stated, mut holes) = (BTreeMap::new(), BTreeMap::new());
+    let one = |value: &Option<Rational>| value.as_ref().map(|value| vec![number(value)]);
+    for item in &file.items {
+        let values = match &item.kind {
+            cx::ItemKind::Size(size) => match (&size.kind, &size.nominal) {
+                (cx::SizeKind::Hole(stated), Some(pilot)) => {
+                    let head = stated.head.as_ref().map(|head| match head {
+                        cx::HoleHead::Counterbore { diameter, depth } => {
+                            HoleHeadNominals::Counterbore { diameter_mm: number(diameter), depth_mm: number(depth) }
+                        }
+                        cx::HoleHead::Countersink { diameter, included_angle } => HoleHeadNominals::Countersink {
+                            diameter_mm: number(diameter),
+                            included_angle_deg: number(included_angle),
+                        },
+                    });
+                    let nominals = HoleNominals {
+                        pilot_diameter_mm: number(pilot),
+                        head,
+                        drill_depth_mm: stated.drill_depth.as_ref().map(number),
+                    };
+                    holes.insert(item.id.clone(), nominals);
+                    None
+                }
+                _ => one(&size.nominal),
+            },
+            cx::ItemKind::Location(location) => one(&location.nominal),
+            cx::ItemKind::Width { nominal, .. }
+            | cx::ItemKind::EdgeBreak { nominal, .. }
+            | cx::ItemKind::BasicAngle { nominal, .. } => one(nominal),
+            cx::ItemKind::Chamfer { nominal, .. } => {
+                nominal.as_ref().map(|nominal| vec![number(&nominal.setback_mm), number(&nominal.angle_deg)])
+            }
+            _ => None,
+        };
+        if let Some(values) = values {
+            stated.insert(item.id.clone(), values);
+        }
+    }
+    // A slot is three dimensions in a file and one item here, with its three values.
+    for item in app.items.iter().filter(|item| matches!(item.kind, PmiKind::Slot { .. })) {
+        let parts = [SLOT_LENGTH, SLOT_WIDTH, SLOT_RADIUS].map(|part| part_name(&item.id, part));
+        let values: Vec<f64> = parts.iter().filter_map(|name| stated.remove(name)?.first().copied()).collect();
+        if values.len() == parts.len() {
+            stated.insert(item.id.clone(), values);
+        }
+    }
+    (stated, holes)
+}
+
+/// An assembly's own information as a composed file holds it, each dimension with the
+/// nominal the assembly states.
+pub(super) fn product_pmi(notes: &StepProductNotes) -> KernelResult<cx::Pmi<PartFace>> {
+    let named =
+        notes.pmi.try_map(|_, face| Ok::<_, KernelError>(PartFace { definition: face.definition, face: face.face }))?;
+    let (mut held, _) = to_catallax(&named, Some(&notes.holes))?;
+    let mut values = BTreeMap::new();
+    for item in &named.items {
+        let Some(stated) = notes.stated.get(&item.id) else { continue };
+        if matches!(item.kind, PmiKind::Slot { .. }) {
+            for (part, value) in [SLOT_LENGTH, SLOT_WIDTH, SLOT_RADIUS].into_iter().zip(stated) {
+                values.insert(part_name(&item.id, part), vec![*value]);
+            }
+        } else {
+            values.insert(item.id.clone(), stated.clone());
+        }
+    }
+    for (name, hole) in &notes.holes {
+        values.insert(name.clone(), vec![hole.pilot_diameter_mm]);
+    }
+    for item in &mut held.items {
+        let Some(stated) = values.get(&item.id) else { continue };
+        let value = |index: usize| -> KernelResult<Option<Rational>> {
+            let Some(value) = stated.get(index) else { return Ok(None) };
+            let value = Decimal::from_f64(*value).ok_or_else(|| invalid(&item.id, "a nominal is not a number"))?;
+            exact(&value).map(Some)
+        };
+        match &mut item.kind {
+            cx::ItemKind::Size(size) => size.nominal = value(0)?,
+            cx::ItemKind::Location(location) => location.nominal = value(0)?,
+            cx::ItemKind::Width { nominal, .. }
+            | cx::ItemKind::EdgeBreak { nominal, .. }
+            | cx::ItemKind::BasicAngle { nominal, .. } => *nominal = value(0)?,
+            cx::ItemKind::Chamfer { nominal, .. } => {
+                *nominal = value(0)?
+                    .zip(value(1)?)
+                    .map(|(setback_mm, angle_deg)| cx::ChamferNominal { setback_mm, angle_deg });
+            }
+            _ => {}
+        }
+    }
+    Ok(held)
+}
+
+/// A file's information as the app holds it.
+fn in_app(read: catallax_import::StepPmi) -> StepPmi {
     let mut skipped: Vec<SkippedPmi> =
         read.skipped.into_iter().map(|s| SkippedPmi { entity: s.entity, kind: s.kind, reason: s.reason }).collect();
     // An item whose values the app has no form for is left out by name, like any other.
     let (pmi, lost) = from_catallax(&read.pmi);
+    let (stated, holes) = stated_values(&read.pmi, &pmi);
     skipped.extend(lost.into_iter().map(|id| SkippedPmi {
         entity: id,
         kind: "value".into(),
@@ -1005,7 +1136,7 @@ pub(super) fn read(source: &[u8]) -> KernelResult<StepPmi> {
             strokes: graphic.polylines_mm.len(),
         })
         .collect();
-    Ok(StepPmi { pmi, skipped, views, graphics, sources: read.sources })
+    StepPmi { pmi, skipped, views, graphics, sources: read.sources, stated, holes }
 }
 
 /// Makes `edits` in the records of a STEP file, one after another, and returns the new

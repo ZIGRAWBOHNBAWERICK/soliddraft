@@ -1285,8 +1285,14 @@ assembly are changed together to match, as one undo step with the save of the fi
 When the parts move, the series is marked and the holes stay until it is written again. A
 pattern's copies show their original's file, so the holes written there are in them too; a
 series that would give the copies different holes stays in the assembly. Parts inside
-sub-assemblies are not written. A part open in the part tab must be closed there first. The
-browser has no part files to write, and says to use the desktop app.
+sub-assemblies are written too, at any depth: every sub-assembly file that places a changed
+file, or that places one of those, is saved with the assembly as one undo step. The
+assembly's own sub-assembly files do not count as other users of a part, but one that an
+assembly outside it also holds, directly or through a file above it, does: every part under
+it is used elsewhere. Unless the user writes anyway, neither that sub-assembly nor the part
+under it is changed: copies of both, such as `s (holes).dwasm`, are written beside them and
+the assembly places the copies. A part open in the part tab must be closed there first. The browser has no part files to write,
+and says to use the desktop app.
 
 Tools: `assembly_hole_series`, `assembly_cut`, `assembly_suppress_cut`,
 `assembly_delete_cut` and `assembly_write_holes`; the assistant reaches them through

@@ -802,6 +802,10 @@ impl Kernel for Counting {
         self.inner.export_iges(bodies, options)
     }
 
+    fn export_step_as_opened(&self, bodies: &[BodyId]) -> KernelResult<Option<(Vec<BodyId>, crate::StepExport)>> {
+        self.inner.export_step_as_opened(bodies)
+    }
+
     fn export_step(&self, body: BodyId, options: &crate::StepOptions) -> KernelResult<crate::StepExport> {
         self.inner.export_step(body, options)
     }
@@ -837,6 +841,10 @@ impl Kernel for Counting {
 
     fn write_step_structure(&self, structure: &crate::StepStructure) -> KernelResult<Vec<u8>> {
         self.inner.write_step_structure(structure)
+    }
+
+    fn read_step_product_pmi(&self, source: &[u8], products: &[u64]) -> KernelResult<Vec<crate::pmi::StepPmi>> {
+        self.inner.read_step_product_pmi(source, products)
     }
 
     fn read_step_pmi(&self, source: &[u8]) -> KernelResult<crate::pmi::StepPmi> {

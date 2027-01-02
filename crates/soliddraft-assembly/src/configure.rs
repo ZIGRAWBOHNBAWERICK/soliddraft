@@ -3,6 +3,7 @@
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::Path;
 
 use glam::DVec3;
 use soliddraft_document::{ConfigurationId, ContentHash, DocKind, DocRef, DocumentId};
@@ -11,8 +12,11 @@ use soliddraft_materials::Appearance;
 use crate::configuration::{ExplodeStep, Shows};
 use crate::cuts::files::FileChange;
 use crate::document::{AssemblyDocument, Configured, EditError, Edited};
+use crate::file::AssemblyPackage;
+use crate::load::LoadError;
 use crate::mates::MateId;
 use crate::mesh::{MeshBounds, SharedMesh};
+use crate::occurrence::FlattenError;
 use crate::occurrence::{Flags, OccurrenceIndex, label_of};
 use crate::part_ops::Recheck;
 use crate::path::{ComponentId, OccurrencePath, Step};
@@ -301,7 +305,20 @@ impl AssemblyDocument {
         truth: Assembly,
         files: Vec<FileChange>,
     ) -> Result<Reconfigured, EditError> {
-        let (done, missed) = self.noting_missed(|doc| doc.remembering_mates(|doc| doc.shown_as(label, truth, files)));
+        self.reshow_with_packages(label, truth, files, Vec::new())
+    }
+
+    /// [`AssemblyDocument::reshow_with`] with sub-assembly files written again, read from
+    /// `packages` first.
+    pub(crate) fn reshow_with_packages(
+        &mut self,
+        label: &str,
+        truth: Assembly,
+        files: Vec<FileChange>,
+        packages: Vec<AssemblyPackage>,
+    ) -> Result<Reconfigured, EditError> {
+        let (done, missed) =
+            self.noting_missed(|doc| doc.remembering_mates(|doc| doc.shown_as(label, truth, files, packages)));
         let mut done = done?;
         done.unread.extend(missed);
         done.unread.sort();
@@ -314,6 +331,7 @@ impl AssemblyDocument {
         label: &str,
         mut truth: Assembly,
         files: Vec<FileChange>,
+        packages: Vec<AssemblyPackage>,
     ) -> Result<Reconfigured, EditError> {
         let shown = self.exploded;
         let mut done = Reconfigured::default();
@@ -335,7 +353,11 @@ impl AssemblyDocument {
         let mates = std::mem::take(&mut truth.mates);
         let lost = std::mem::take(&mut truth.unresolved_mates);
         let motion = truth.timeline.motion.take();
-        let mut candidate = self.read_candidate(truth)?;
+        let mut candidate =
+            self.candidate(self.path().map(Path::to_path_buf), self.id(), truth, packages).map_err(|e| match e {
+                LoadError::Flatten(FlattenError::Cycle(at)) => EditError::Cycle(at),
+                e => EditError::Invalid(e.to_string()),
+            })?;
         candidate.assembly.mates = mates;
         candidate.assembly.timeline.motion = motion;
         candidate.assembly.unresolved_mates = lost;

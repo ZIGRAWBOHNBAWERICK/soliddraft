@@ -47,6 +47,21 @@ use crate::source::{DisplaySource, KernelSource};
 use crate::store::{Definition, DefinitionIndex, DefinitionKey, DefinitionStore, LoadState};
 use crate::worked_out::Unsettled;
 
+/// A sub-assembly file on the way from the root to an occurrence, as it is on disk.
+pub(crate) struct ChainLink {
+    pub id: DocumentId,
+    pub file: PathBuf,
+    pub truth: Assembly,
+}
+
+/// Why a nested sub-assembly file could not be read.
+pub(crate) enum ChainError {
+    Invalid(String),
+    Missing(String),
+    Stale(PathBuf),
+    NotAssembly(String),
+}
+
 /// What changed since the renderer last asked ([`AssemblyDocument::take_changes`]).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Changes {
@@ -958,6 +973,7 @@ impl AssemblyDocument {
             }
         }
         self.store = store;
+        self.keep_built(&old);
         self.table = s.table;
         self.table.refresh_bounds(&self.store);
         // Built now, on whatever thread opens the document, rather than on the first
@@ -967,13 +983,27 @@ impl AssemblyDocument {
         self.refs = s.refs;
         self.parents = s.parents;
         self.packages = lookup.packages.clone();
-        self.exact.clear();
         self.mechanism = None;
         self.changes = Changes { structure: true, ..Changes::default() };
         self.bvh = None;
         self.bvh_job = None;
         self.generation += 1;
         Ok(())
+    }
+
+    /// Takes the built parts of `old`'s definitions over to the ones of the new store that show
+    /// the same revision, configuration and cut. Placing, moving or copying a part then builds
+    /// nothing.
+    fn keep_built(&mut self, old: &DefinitionStore) {
+        for (i, part) in std::mem::take(&mut self.exact) {
+            if let Some(j) = self.store.find(&old.get(i).key) {
+                self.exact.insert(j, part);
+                let d = self.store.get_mut(j);
+                if d.state == LoadState::DisplayReady {
+                    d.state = LoadState::ExactReady;
+                }
+            }
+        }
     }
 
     fn start_loading(&mut self, lookup: Lookup) {
@@ -3006,9 +3036,85 @@ impl AssemblyDocument {
 
     /// A resolver for this document's references.
     pub fn resolver(&self) -> Resolver {
-        Resolver::new(self.path.as_deref())
+        self.resolver_at(self.path.as_deref())
+    }
+
+    /// A resolver for references held by the assembly file at `referencing`.
+    pub(crate) fn resolver_at(&self, referencing: Option<&Path>) -> Resolver {
+        Resolver::new(referencing)
             .with_search_folders(self.options.search.iter())
             .with_open(self.options.open.iter().cloned())
+    }
+
+    /// The sub-assembly files a root path passes through, each of them on disk at the
+    /// revision its parent pins. The path's last step is included.
+    pub(crate) fn subassembly_chain(
+        &self,
+        root_truth: &Assembly,
+        path: &OccurrencePath,
+    ) -> Result<Vec<ChainLink>, ChainError> {
+        let mut links = Vec::new();
+        let mut current = root_truth.clone();
+        let mut holder = self.path().map(PathBuf::from);
+        for step in path.steps() {
+            let component = current
+                .component(step.component)
+                .ok_or_else(|| ChainError::Invalid(format!("the assembly has no component {}", step.component)))?;
+            let source = current
+                .source(component.source)
+                .ok_or_else(|| ChainError::Invalid("the component has no source".into()))?;
+            let document = &source.document;
+            if document.kind != DocKind::Assembly {
+                return Err(ChainError::NotAssembly(document.path.clone()));
+            }
+            let found = self
+                .resolver_at(holder.as_deref())
+                .resolve(document)
+                .target()
+                .and_then(|target| target.path().map(PathBuf::from));
+            let Some(file) = found else {
+                return Err(ChainError::Missing(document.path.clone()));
+            };
+            let bytes = std::fs::read(&file)
+                .map_err(|e| ChainError::Invalid(format!("cannot read {}: {e}", file.display())))?;
+            let package = AssemblyPackage::from_bytes(bytes)
+                .map_err(|e| ChainError::Invalid(format!("{}: {e}", file.display())))?;
+            if document.id.is_some_and(|id| package.id() != id) || package.manifest().semantic_hash != document.pinned {
+                return Err(ChainError::Stale(file));
+            }
+            let truth = (**package.assembly()).clone();
+            links.push(ChainLink {
+                id: document.id.unwrap_or_else(|| package.id()),
+                file: file.clone(),
+                truth: truth.clone(),
+            });
+            current = truth;
+            holder = Some(file);
+        }
+        Ok(links)
+    }
+
+    /// Serializes `truth` as the document `id` at `path`, with the display copies of what
+    /// it shows, reading `packages` first for new revisions of its references.
+    pub(crate) fn written_subassembly(
+        &self,
+        path: &Path,
+        id: DocumentId,
+        truth: &Assembly,
+        packages: Vec<AssemblyPackage>,
+        called: Option<StatedName>,
+    ) -> Result<(Vec<u8>, ContentHash, AssemblyPackage), EditError> {
+        let candidate = self
+            .candidate(Some(path.to_path_buf()), id, truth.clone(), packages)
+            .map_err(|e| EditError::Invalid(e.to_string()))?;
+        let copies = candidate.copies();
+        let bytes = candidate
+            .assembly
+            .bytes_stating(id, None, &copies, called)
+            .map_err(|e| EditError::Invalid(e.to_string()))?;
+        let revision = candidate.assembly.semantic_hash();
+        let package = AssemblyPackage::from_bytes(bytes.clone()).map_err(|e| EditError::Invalid(e.to_string()))?;
+        Ok((bytes, revision, package))
     }
 
     /// Whether every reference was checked with exactly these documents open, or is being
@@ -3199,14 +3305,15 @@ impl AssemblyDocument {
     ) -> Result<bool, MateRefusal> {
         self.assembly = candidate.assembly;
         self.out_of_place = None;
-        self.store = candidate.store;
+        let old = std::mem::replace(&mut self.store, candidate.store);
+        self.keep_built(&old);
+        self.exact.extend(candidate.exact);
         self.table = candidate.table;
         self.root = candidate.root;
         self.refs = candidate.refs;
         self.parents = candidate.parents;
         self.packages = candidate.packages;
         self.levels = None;
-        self.exact.clear();
         self.cut_shapes = candidate.cut_shapes;
         self.cut_meshes = candidate.cut_meshes;
         self.cut_states = candidate.cut_states;

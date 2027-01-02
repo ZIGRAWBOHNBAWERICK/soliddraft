@@ -28,8 +28,10 @@ Part files save every body's features and their stable body identities. Existing
 single-body files keep their format and load into the original body. Parts with new
 bodies use `soliddraft-part/3`, so older applications refuse them instead of joining
 the bodies by mistake. A part of
-several bodies exports to IGES only. Combine the bodies into one solid before exporting
-to another format, making a drawing, or inserting the part into an assembly.
+several bodies is exported and drawn with every body: STEP writes them as an assembly,
+IGES, STL, 3MF and OBJ put them all in the one file, and a drawing's views show each body
+hiding the others. Combine the bodies into one solid before exporting STEP with
+manufacturing information or a 3D PDF.
 
 ## Feature property panel
 

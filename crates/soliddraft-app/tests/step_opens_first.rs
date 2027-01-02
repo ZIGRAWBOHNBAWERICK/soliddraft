@@ -66,7 +66,9 @@ fn stack() -> Vec<u8> {
         part("Plate", plate),
         StepDefinition { name: "Stack".into(), part_number: "S".into(), content: StepContent::Assembly(placed) },
     ];
-    kernel().write_step_structure(&StepStructure { root: 2, definitions, problems: Vec::new() }).unwrap()
+    kernel()
+        .write_step_structure(&StepStructure { root: 2, definitions, problems: Vec::new(), ..Default::default() })
+        .unwrap()
 }
 
 fn call(app: &mut ribbon::App, name: &str, arguments: Value) -> Value {
@@ -239,7 +241,9 @@ fn a_surface_through_a_part_is_a_clash_and_never_a_clean_check() {
         part("Block", plate),
         StepDefinition { name: "Cut".into(), part_number: "C".into(), content },
     ];
-    let step = kernel().write_step_structure(&StepStructure { root: 3, definitions, problems: Vec::new() }).unwrap();
+    let step = kernel()
+        .write_step_structure(&StepStructure { root: 3, definitions, problems: Vec::new(), ..Default::default() })
+        .unwrap();
     std::fs::write(&input, step).unwrap();
     let mut app = ribbon::app(ribbon::blank());
     open(&mut app, &input);

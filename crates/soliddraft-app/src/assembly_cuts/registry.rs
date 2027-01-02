@@ -60,7 +60,8 @@ pub(crate) fn commands() -> Vec<CommandSpec> {
             .agents(
                 Agents::Mcp,
                 "Writes the series into the part files and saves them; after the parts move, moves the holes it wrote. \
-                 A part another assembly uses gets a new configuration unless used_elsewhere says otherwise. One undo \
+                 A part another assembly uses gets a new configuration unless used_elsewhere says otherwise, and one \
+                 it reaches through a sub-assembly is copied unless that says write_anyway. One undo \
                  step, which puts the files back.",
                 super::tools::write_params,
             )

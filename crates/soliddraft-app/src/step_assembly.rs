@@ -570,9 +570,11 @@ pub(crate) fn part_export_note(state: &mut AppState, path: &Path, result: Result
     match result {
         Ok(report) => {
             let kind = match &report {
-                // An approximate part's file says so in its summary; it is not over a tolerance
-                // it never claimed.
-                soliddraft_exchange::Report::Step(r) if !r.within_tolerance && r.approximate.is_none() => {
+                // A file whose distance from the part was not measured says so in its summary;
+                // it is not over a tolerance it never claimed.
+                soliddraft_exchange::Report::Step(r)
+                    if !r.within_tolerance && r.approximate.is_none() && !r.tolerant =>
+                {
                     NoteKind::Error
                 }
                 soliddraft_exchange::Report::Mesh(r) if !r.closed => NoteKind::Error,
@@ -640,8 +642,9 @@ mod tests {
                 content: StepContent::Assembly(vec![placed(0.0), placed(50.0)]),
             },
         ];
-        let source =
-            kernel.write_step_structure(&StepStructure { root: 1, definitions, problems: Vec::new() }).unwrap();
+        let source = kernel
+            .write_step_structure(&StepStructure { root: 1, definitions, problems: Vec::new(), ..Default::default() })
+            .unwrap();
         let state = AppState::new(crate::document::Document::new("Part1", kernel.clone()));
         let mut app = Harness::builder()
             .with_size(egui::vec2(1000.0, 700.0))

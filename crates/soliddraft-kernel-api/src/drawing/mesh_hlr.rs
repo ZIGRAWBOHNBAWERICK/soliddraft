@@ -38,7 +38,13 @@ pub(crate) const DEPTH_TOL_CHORDS: f64 = 30.0;
 /// Approximate view curves of `body`, from a fine tessellation and edge polylines.
 /// Sheet bodies are refused, as on the exact backends.
 pub fn view_curves(kernel: &dyn Kernel, body: BodyId, spec: &ViewSpec) -> KernelResult<ViewCurves> {
-    view_curves_impl(kernel, body, spec, false)
+    view_curves_impl(kernel, body, spec, false, false)
+}
+
+/// [`view_curves`] of a surface body, for a drawing of the part that has it: its edges and
+/// outlines, hidden by its own faces. No exact backend draws a surface.
+pub fn surface_view_curves(kernel: &dyn Kernel, body: BodyId, spec: &ViewSpec) -> KernelResult<ViewCurves> {
+    view_curves_impl(kernel, body, spec, false, true)
 }
 
 /// An on-screen view from a named rendering rule. The caller sets its tolerance to
@@ -47,16 +53,22 @@ pub fn rendering_view_curves(kernel: &dyn Kernel, body: BodyId, spec: &ViewSpec)
     if !spec.preview {
         return Err(KernelError::InvalidInput("Named rendering is only available for screen views".into()));
     }
-    let mut view = view_curves_impl(kernel, body, spec, true)?;
+    let mut view = view_curves_impl(kernel, body, spec, true, false)?;
     view.unproved = true;
     Ok(view)
 }
 
-fn view_curves_impl(kernel: &dyn Kernel, body: BodyId, spec: &ViewSpec, rendering: bool) -> KernelResult<ViewCurves> {
+fn view_curves_impl(
+    kernel: &dyn Kernel,
+    body: BodyId,
+    spec: &ViewSpec,
+    rendering: bool,
+    surfaces: bool,
+) -> KernelResult<ViewCurves> {
     let frame =
         spec.frame().ok_or_else(|| KernelError::InvalidInput("view direction is zero or parallel to up".into()))?;
     let topology = kernel.topology(body)?;
-    if topology.kind == BodyKind::Sheet {
+    if topology.kind == BodyKind::Sheet && !surfaces {
         return Err(KernelError::cannot("A drawing view cannot show a surface", "thicken it or pick a solid body"));
     }
     let size = topology.bbox.diagonal().max(1.0);

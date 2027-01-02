@@ -325,3 +325,155 @@ fn a_pending_form_does_not_follow_a_different_assembly() {
         assert_eq!((sha(&a), sha(&b)), (a_bytes.clone(), b_bytes.clone()), "{route}");
     }
 }
+
+/// Parts inside a sub-assembly form into a new sub-assembly inside it. The world poses,
+/// mates, values, configurations, hidden override and bill stay true; the container file
+/// changes, undo puts it back, and save and reopen keep both.
+#[test]
+fn parts_inside_a_subassembly_form_into_one_inside_it() {
+    let mut r = flat("nested-form");
+    let (root, pack) = (r.file("root.dwasm"), r.file("modules/pack.dwasm"));
+    r.ok("assembly_form_subassembly", r.form());
+    r.ok("assembly_save", json!({ "path": root }));
+    assert!(pack.exists());
+
+    let hidden: soliddraft_assembly::OccurrencePath = "16/4".parse().unwrap();
+    r.state.assembly.session.as_mut().unwrap().doc.set_hidden(&[hidden], true).unwrap();
+    r.ok("assembly_add_configuration", json!({ "name": "Other" }));
+    let before = r.assembly();
+    let before_truth = before["accepted_state"]["truth"].clone();
+    let (root_before, pack_before) = (sha(&root), sha(&pack));
+    let poses: Vec<Value> = ["16/4", "16/5", "16/6"].iter().map(|p| at(&before, p)).collect();
+    let bill_before = r.ok("assembly_bom", json!({}))["lines"].clone();
+    let mass_before = r.ok("assembly_mass_properties", json!({}))["mass_properties"].clone();
+
+    let inner = r.file("modules/inner.dwasm");
+    let request = json!({ "paths": ["16/4", "16/5"], "path": inner, "origin": "16/4" });
+    let formed = r.ok("assembly_form_subassembly", request.clone());
+    let component = formed["formed"]["migration"]["component"].as_u64().unwrap();
+    let inner_path = format!("16/{component}");
+    let made = r.assembly();
+    assert!(inner.is_file(), "the new file is written at Form");
+    assert_eq!(sha(&root), root_before, "the root file waits for Save");
+    let pack_after = sha(&pack);
+    assert_ne!(pack_after, pack_before, "the sub-assembly file holds the new file");
+
+    let moved = [format!("{inner_path}/4"), format!("{inner_path}/5")];
+    for (old, new) in ["16/4", "16/5"].iter().zip(&moved) {
+        assert_eq!(at(&made, new), at(&before, old), "{old} stays where it was");
+        assert!(made["occurrences"].get(*old).is_none(), "{old} moved");
+    }
+    assert_eq!(at(&made, "16/6"), poses[2], "the part left behind stays");
+    assert_eq!(made["solver"]["remaining_dof"], before["solver"]["remaining_dof"]);
+    assert_eq!(made["values"], before["values"]);
+    let bill_shape = |bill: &Value| -> Vec<Value> {
+        bill.as_array()
+            .unwrap()
+            .iter()
+            .map(|l| json!({ "name": l["name"], "part_number": l["part_number"], "quantity": l["quantity"] }))
+            .collect()
+    };
+    assert_eq!(
+        bill_shape(&r.ok("assembly_bom", json!({}))["lines"]),
+        bill_shape(&bill_before),
+        "the bill of materials is true"
+    );
+    let mass_made = r.ok("assembly_mass_properties", json!({}))["mass_properties"].clone();
+    assert_eq!(mass_made["volume_mm3"], mass_before["volume_mm3"], "the parts still hold the same material");
+    let overrides = made["accepted_state"]["truth"]["overrides"].as_array().cloned().unwrap_or_default();
+    assert!(
+        overrides.iter().any(|o| o["path"] == json!(format!("{inner_path}/4"))),
+        "the hidden override follows the part: {overrides:?}"
+    );
+    let configurations = made["accepted_state"]["truth"]["configurations"].as_array().cloned().unwrap_or_default();
+    assert!(
+        configurations.iter().any(|c| {
+            c["state"]["overrides"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|o| o["path"] == json!(format!("{inner_path}/4"))))
+        }),
+        "the other configuration's override follows too: {configurations:?}"
+    );
+    assert!(made["mates"].as_array().unwrap().iter().all(|m| m["status"] == "ok"), "{}", made["mates"]);
+
+    // Undo puts the root and the container file back as they were; redo returns them.
+    r.ok("undo", json!({}));
+    let undone = r.assembly();
+    assert_eq!(undone["accepted_state"]["truth"], before_truth, "undo restores the root truth");
+    assert_eq!(sha(&pack), pack_before, "undo restores the container file");
+    r.ok("redo", json!({}));
+    let redone = r.assembly();
+    assert_eq!(redone["accepted_state"]["truth"], made["accepted_state"]["truth"]);
+    assert_eq!(sha(&pack), pack_after, "redo restores the container file again");
+
+    // Save, reopen, and every file is true on its own too.
+    r.ok("assembly_save", json!({ "path": root }));
+    let reopened = r.ok("open", json!({ "path": root }))["assembly"].clone();
+    assert_eq!(reopened["accepted_state"]["truth"], made["accepted_state"]["truth"]);
+    for (old, new) in ["16/4", "16/5"].iter().zip(&moved) {
+        assert_eq!(at(&reopened, new), at(&before, old), "{old} after reopen");
+    }
+    assert!(reopened["mates"].as_array().unwrap().iter().all(|m| m["status"] == "ok"));
+    let child = r.ok("open", json!({ "path": inner }))["assembly"].clone();
+    assert_eq!(at(&child, "4"), json!([0.0, 0.0, 0.0]), "the origin part is at the new file's origin");
+    assert!(child["occurrences"].get("5").is_some(), "the second part is in the new file");
+    assert!(child["mates"].as_array().unwrap().iter().all(|m| m["status"] == "ok"), "{child}");
+    assert_eq!(child["solver"]["remaining_dof"], 6);
+
+    // Parts of different sub-assemblies cannot be formed together, and it says what to choose.
+    r.ok("open", json!({ "path": root }));
+    let wrong = json!({ "paths": ["16/6", &moved[1]], "path": r.file("modules/wrong.dwasm"), "origin": "16/6" });
+    let refused = r.call("assembly_form_subassembly", wrong).expect_err("two sub-assemblies");
+    assert_eq!(refused["refused"], "invalid", "{refused}");
+    assert!(refused["message"].as_str().unwrap().contains("one sub-assembly"), "{refused}");
+    assert!(!r.file("modules/wrong.dwasm").exists());
+}
+
+/// Forming inside a sub-assembly that is also placed at another depth rewrites every file that
+/// places it, and a mate into the other place follows.
+#[test]
+fn forming_inside_a_subassembly_placed_twice_keeps_every_place_and_mate() {
+    let mut r = flat("form-twice");
+    let (root, base, pack) = (r.file("root.dwasm"), r.file("parts/base.dwprt"), r.file("modules/pack.dwasm"));
+    r.ok("assembly_form_subassembly", r.form());
+    r.ok("assembly_save", json!({ "path": root }));
+    let insert = |r: &mut Rig, file: &Path, x: i32, z: i32| {
+        let placement = json!({ "translation": [x, 0, z], "rotation": [0, 0, 0, 1] });
+        let placed = r.ok("insert_component", json!({ "paths": [file], "placement": placement }));
+        placed["inserted"].as_str().unwrap().to_owned()
+    };
+    let (outer, top) = (r.file("modules/outer.dwasm"), r.file("top.dwasm"));
+    r.ok("open", json!({ "path": base }));
+    r.ok("make_assembly", json!({}));
+    let within = insert(&mut r, &pack, 0, 40);
+    r.ok("assembly_save", json!({ "path": outer }));
+    r.ok("open", json!({ "path": base }));
+    r.ok("make_assembly", json!({}));
+    let direct = insert(&mut r, &pack, 0, 30);
+    let through = insert(&mut r, &outer, 120, 0);
+    let mate = json!({ "name": "direct", "a": cap(2, "end_cap"),
+        "b": { "component": format!("{direct}/4"), "feature": "Boss-Extrude1", "generator": "start_cap" },
+        "distance": "20 mm", "alignment": "opposed" });
+    r.ok("assembly_mate_distance", mate);
+    r.ok("assembly_save", json!({ "path": top }));
+    let before = r.assembly();
+
+    let deep = format!("{through}/{within}");
+    let request = json!({ "paths": [format!("{deep}/4"), format!("{deep}/5")],
+        "path": r.file("modules/inner.dwasm"), "origin": format!("{deep}/4") });
+    let formed = r.ok("assembly_form_subassembly", request);
+    let component = formed["formed"]["migration"]["component"].as_u64().unwrap();
+    r.ok("assembly_save", json!({ "path": top }));
+
+    let reopened = r.ok("open", json!({ "path": top }))["assembly"].clone();
+    for held in reopened["components"].as_array().unwrap() {
+        assert_eq!(held["status"], "current", "{}", reopened["components"]);
+    }
+    assert!(reopened["mates"].as_array().unwrap().iter().all(|m| m["status"] == "ok"), "{}", reopened["mates"]);
+    for place in [&direct, &deep] {
+        for part in [4, 5] {
+            let now = at(&reopened, &format!("{place}/{component}/{part}"));
+            assert_eq!(now, at(&before, &format!("{place}/{part}")), "{place}/{part} stays where it was");
+        }
+    }
+}

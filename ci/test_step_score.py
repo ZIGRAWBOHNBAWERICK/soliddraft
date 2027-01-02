@@ -577,6 +577,21 @@ class Judgement(unittest.TestCase):
         self.assertIsNone(judged(1000.5))
         self.assertEqual(judged(1010.0), score.WRITTEN_VOLUME)
 
+    def test_a_body_that_either_integral_places_is_in_place(self):
+        off = {'centre': [5.2, 5.0, 5.0]}
+        def judged(**more):
+            facts = good()
+            source(facts).update(off | more)
+            source(facts)['placed'] = PLACE | off
+            return score.judge(facts)[1].get('shape')
+        plain = {'volume': 1000.4, 'centre': PLACE['centre'], 'inertia': PLACE['inertia']}
+        self.assertEqual(judged(), score.MOVED)
+        self.assertIsNone(judged(plain=plain))
+        self.assertEqual(judged(plain=plain | off), score.MOVED)
+        # A mesh that lost faces is no witness against an integral that finds the body's volume.
+        mesh = {'volume': 700.0, 'area': 400.0, 'centre': [9.0, 5.0, 5.0], 'inertia': PLACE['inertia']}
+        self.assertIsNone(judged(plain=plain, meshed=mesh, settled=True))
+
     def test_the_mesh_is_the_witness_of_where_a_body_lies(self):
         off = {'centre': [5.2, 5.0, 5.0]}
         solid = SOLID | off | {'placed': PLACE | off}

@@ -294,12 +294,12 @@ def occ(request, say):
         found, plain = GProp_GProps(), plain_volume(shape)
         error = BRepGProp.VolumePropertiesGK_s(shape, found, VOLUME_EPS, True, True, False, False, False)
         if error < 0 or not math.isfinite(error) or not math.isfinite(found.Mass()):
-            return plain.Mass(), None, plain
+            return plain.Mass(), None, plain, plain
         volume, at = found.Mass(), plain
         if not near(plain.Mass(), volume, CLOSE / 4):
             at = GProp_GProps()
             BRepGProp.VolumeProperties_s(shape, at, VOLUME_EPS, True)
-        return volume, abs(error * volume), at
+        return volume, abs(error * volume), at, plain
 
     def surfaced(shape):
         """Its area by adaptive integration, and that method's own absolute error."""
@@ -384,13 +384,23 @@ def occ(request, say):
         return BRepAdaptor_Surface(face).GetType() == GeomAbs_Plane or GeomLib_IsPlanarSurface(
             BRep_Tool.Surface_s(face), 1e-6).IsPlanar()
 
-    def place(shape, found=None):
-        """Where a body and its material lie."""
-        found = found or weighed(shape)[2]
+    def moments(found):
+        """Where an integral puts a body's material."""
         at, spread = found.CentreOfMass(), found.MatrixOfInertia()
         sign = -1 if found.Mass() < 0 else 1
         return {'centre': [at.X(), at.Y(), at.Z()],
-                'inertia': [[sign * spread.Value(i, j) for j in (1, 2, 3)] for i in (1, 2, 3)], 'box': box(shape)}
+                'inertia': [[sign * spread.Value(i, j) for j in (1, 2, 3)] for i in (1, 2, 3)]}
+
+    def place(shape, found=None):
+        """Where a body and its material lie. Where the plain and the adaptive integral drift apart,
+        neither is sure of it, and the plain one is kept beside."""
+        plain = None
+        if found is None:
+            _, _, found, plain = weighed(shape)
+        facts = moments(found) | {'box': box(shape)}
+        if plain is not None and plain is not found:
+            facts['plain'] = moments(plain) | {'volume': abs(plain.Mass())}
+        return facts
 
     def box(shape):
         # Of triangles: a spline's own box is that of its poles, which can be far off its face.
@@ -409,7 +419,7 @@ def occ(request, say):
 
     def solid(shape):
         # Each integral of a large body can take minutes, and one that is done says it goes on.
-        volume, volume_error, at = weighed(shape)
+        volume, volume_error, at, plain = weighed(shape)
         say('reading', 'volume')
         skin, area_error = surfaced(shape)
         say('reading', 'area')
@@ -425,7 +435,10 @@ def occ(request, say):
             fixed = ShapeFix_Shape(shape)
             fixed.Perform()
             facts['mended'] = BRepCheck_Analyzer(fixed.Shape()).IsValid()
-        return facts | place(shape, at)
+        facts |= place(shape, at)
+        if plain is not at:
+            facts['plain'] = moments(plain) | {'volume': abs(plain.Mass())}
+        return facts
 
     def read(path, shells=False):
         if not pathlib.Path(path).exists():
@@ -857,14 +870,18 @@ def astray(ours, theirs):
         if not at.get('box') or 'centre' not in ours:
             return False
         size = math.dist(*at['box'])
-        return math.dist(ours['centre'], at['centre']) > CLOSE * size or lean(ours, at) > SPREAD or boxed(at)
-    # A fine mesh of it is a witness of where its material is, and the better one: the integral
-    # over some faces is off. Where their volumes differ, the integral is none. Neither says where the
-    # centre of this body is when it does not even find its volume.
+        return boxed(at) or all(math.dist(mine['centre'], at['centre']) > CLOSE * size or lean(mine, at) > SPREAD
+                                for mine in (ours, ours | ours.get('plain', {})))
+    # Where OpenCASCADE's integrals drift apart, and in its fine mesh, there are other readings of the
+    # same body. One that has it here is agreement. None says where the centre of this body is when it
+    # does not even find its volume.
+    readings = [theirs] + ([theirs | theirs['plain']] if 'plain' in theirs else [])
     mesh = theirs.get('meshed')
-    readings = [theirs] if not mesh or near(theirs['volume'], mesh['volume']) else []
     if mesh:
-        readings.append(theirs | {'inertia': None} | mesh)
+        fine = theirs | {'inertia': None} | mesh
+        if not off(fine):
+            return False
+        readings.append(fine)
     witnesses = [at for at in readings if ours.get('volume') is None or near(ours['volume'], at['volume'])]
     if not all(off(at) for at in witnesses or [theirs]) or not off(theirs['placed']):
         return False
@@ -878,8 +895,8 @@ def pairs(bodies, solids):
     elsewhere is never taken for the nearer size. Mirror images share all of these, and only how their
     material is spread tells them apart."""
     left = list(solids)
-    # By its integral and by its fine mesh, whichever is nearer.
-    readings = lambda one: [one, one | one['meshed']] if one.get('meshed') else [one]
+    # By whichever of its readings is nearer.
+    readings = lambda one: [one] + [one | one[what] for what in ('plain', 'meshed') if one.get(what)]
 
     def off(body, solid):
         size = min(sum(abs((a.get(what) or 0) - (b.get(what) or 0))
@@ -1107,7 +1124,7 @@ def judge(facts, key=None):
     if key in KNOWN_MISREAD:
         # What was measured of the misread body gives way to what its surfaces hold.
         pin = KNOWN_MISREAD[key]
-        measured = ('meshed', 'settled', 'spread', 'volume_error', 'area_error')
+        measured = ('plain', 'meshed', 'settled', 'spread', 'volume_error', 'area_error')
         source_solids = [{k: v for k, v in one.items() if k not in measured} | pin
                          | {'placed': pin, 'centres': [pin['centre']], 'own': True} for one in source_solids]
     known = [one for one in source_solids if 'shell' not in one]

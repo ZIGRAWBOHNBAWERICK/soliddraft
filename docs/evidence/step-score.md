@@ -18,7 +18,7 @@ Scored with program a238097918be (3439 files). A program is named by the start o
 | draws | 422 of 422 | 2970 of 2999 | 12 of 12 |
 | tolerance | 422 of 422 | 2987 of 2999 | 12 of 12 |
 | reopens | 422 of 422 | 2983 of 2999 | 12 of 12 |
-| hole | 403 of 415 | 2831 of 2918 | 12 of 12 |
+| hole | 403 of 415 | 2832 of 2918 | 12 of 12 |
 | Not fully judged, so without full marks: OpenCASCADE could not decide | 0 | 95 | 0 |
 | Opens and draws in 10 s and 2048 MB | 417 of 422 | 2884 of 2999 | 12 of 12 |
 | Bodies, and exact ones | 890, 325 | 19479, 3855 | 18, 0 |
@@ -162,6 +162,7 @@ OpenCASCADE could not decide something about these files, so that counts neither
 | census | 00000402 | 124.79 | 1158 |
 | census | 00004180 | 120.57 | 295 |
 | census | 00008660 | 90.97 | 1558 |
+| census | 00007662 | 84.86 | 1020 |
 | census | 00005697 | 83.22 | 202 |
 | census | 00009705 | 79.08 | 1570 |
 | census | 00000623 | 74.12 | 466 |
@@ -172,7 +173,6 @@ OpenCASCADE could not decide something about these files, so that counts neither
 | census | 00001355 | 69.62 | 1002 |
 | census | 00003862 | 67.48 | 1635 |
 | census | 00006159 | 66.88 | 281 |
-| census | 00007662 | 66.45 | 1021 |
 | census | 00005476 | 61.06 | 581 |
 | census | 00003577 | 59.58 | 716 |
 | census | 00001761 | 57.57 | 276 |

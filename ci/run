@@ -13,8 +13,13 @@ case "${1:-}" in
     python3 ci/test-suites.py
     python3 ci/merge-tests.py check
     python3 ci/plant-faults.py
-    python3 -m unittest discover -s ci -p 'test_*.py'
-    python3 -m unittest discover -s ci/gpu-acceptance -p 'test_*.py'
+    # A test runs CI scripts, and one must not write into this job: the installer tests once
+    # set RUSTUP_TOOLCHAIN for every step after lint.
+    (
+      unset GITHUB_ENV GITHUB_PATH GITHUB_OUTPUT GITHUB_STEP_SUMMARY
+      python3 -m unittest discover -s ci -p 'test_*.py'
+      python3 -m unittest discover -s ci/gpu-acceptance -p 'test_*.py'
+    )
     ;;
   test-build)
     [[ $# -eq 2 || $# -eq 3 ]]

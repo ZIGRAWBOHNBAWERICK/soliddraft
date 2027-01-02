@@ -409,13 +409,23 @@ def occ(request, say):
         # Of triangles: a spline's own box is that of its poles, which can be far off its face.
         rough = Bnd_Box()
         BRepBndLib.Add_s(shape, rough)
-        BRepMesh_IncrementalMesh(shape, max(CHORD * rough.CornerMin().Distance(rough.CornerMax()), 1e-6), False, 0.5, False)
+        reach = rough.CornerMin().Distance(rough.CornerMax())
+        BRepMesh_IncrementalMesh(shape, max(CHORD * reach, 1e-6), False, 0.5, False)
         found = Bnd_Box()
         for face in each(shape, TopAbs_FACE):
             at = TopLoc_Location()
             mesh = BRep_Tool.Triangulation_s(TopoDS.Face(face), at)
-            if mesh is not None:
-                mesh.MinMax(found, at.Transformation(), True)
+            if mesh is None:
+                continue
+            move, surface = at.Transformation(), BRep_Tool.Surface_s(TopoDS.Face(face))
+            for i in range(1, mesh.NbNodes() + 1):
+                spot = mesh.Node(i).Transformed(move)
+                if not found.IsVoid() and not found.IsOut(spot):
+                    continue
+                # The mesher can leave a node at the origin, nowhere near its face.
+                uv = mesh.UVNode(i) if mesh.HasUVNodes() else None
+                if uv is None or spot.Distance(surface.Value(uv.X(), uv.Y())) <= BOX * reach:
+                    found.Add(spot)
         if found.IsVoid():
             return None
         return [[p.X(), p.Y(), p.Z()] for p in (found.CornerMin(), found.CornerMax())]

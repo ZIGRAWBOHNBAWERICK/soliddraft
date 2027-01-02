@@ -277,22 +277,39 @@ fn exact_view(view: ModelBody<'_>, spec: &ViewSpec, approximate_body: bool) -> K
         }
         Ok(Answer::with_marks(drawn, marks))
     })?;
-    let mut curves = Vec::with_capacity(drawn.value.len());
-    for (source, visibility, smooth, curve) in drawn.value {
-        curves.push(ViewCurve {
-            curve: curve3(&curve.curve),
-            source,
-            visible: visibility != Visibility::Hidden,
-            uncertain: visibility == Visibility::Uncertain,
-            smooth,
-            approximate: curve.fit.is_some() || visibility == Visibility::Uncertain || approximate_body,
-        });
-    }
+    let curves = drawn
+        .value
+        .into_iter()
+        .map(|(source, visibility, smooth, curve)| {
+            let fitted = curve.fit.is_some() || approximate_body;
+            stroke_curve(curve3(&curve.curve), source, visibility, smooth, fitted)
+        })
+        .collect();
     let mut approximate = view_marks(&drawn.marks);
     if approximate_body && !approximate.iter().any(|code| code == APPROXIMATE_BODY) {
         approximate.push(APPROXIMATE_BODY.into());
     }
     Ok(ViewCurves { catallax: true, approximate, ..ViewCurves::new(curves, &frame) })
+}
+
+/// One stroke of a hidden-line view. A stroke whose visibility the engine could not decide is
+/// kept, drawn as seen, and marked as undecided and approximate.
+fn stroke_curve(
+    curve: Curve3,
+    source: CurveSource,
+    visibility: Visibility,
+    smooth: bool,
+    approximate: bool,
+) -> ViewCurve {
+    let undecided = visibility == Visibility::Uncertain;
+    ViewCurve {
+        curve,
+        source,
+        visible: visibility != Visibility::Hidden,
+        uncertain: undecided,
+        smooth,
+        approximate: approximate || undecided,
+    }
 }
 
 /// The outline of `body` seen from `direction`: Catallax's contour generators, each drawn
@@ -786,5 +803,24 @@ fn missing(what: &str) -> KernelError {
         query: "drawing".into(),
         code: 0,
         message: format!("a Catallax {what} of the view has no SolidDraft id"),
+    }
+}
+
+#[cfg(test)]
+mod marked_strokes {
+    use super::*;
+
+    #[test]
+    fn an_undecided_stroke_is_drawn_and_marked() {
+        let line = || Curve3::Line { a: Vec3::ZERO, b: Vec3::X };
+        let curve =
+            |visibility, approximate| stroke_curve(line(), CurveSource::Unknown, visibility, false, approximate);
+        let undecided = curve(Visibility::Uncertain, false);
+        assert!(undecided.visible && undecided.uncertain && undecided.approximate);
+        for (visibility, seen) in [(Visibility::Visible, true), (Visibility::Hidden, false)] {
+            let exact = curve(visibility, false);
+            assert!(exact.visible == seen && !exact.uncertain && !exact.approximate);
+            assert!(curve(visibility, true).approximate);
+        }
     }
 }

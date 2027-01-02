@@ -294,7 +294,8 @@
         {
           "format": "step",
           "sentinel": "existing export sentinel\n",
-          "refused": "STEP export refused: the file's distance from the part is not known"
+          "accuracy_mm": "0.01",
+          "refused": "STEP export refused: 0.01 mm was asked for, and the file's distance from the part was not measured"
         }
       ]
     },

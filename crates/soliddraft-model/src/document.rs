@@ -429,9 +429,6 @@ impl Document {
     ) -> Result<soliddraft_exchange::Export, String> {
         let live = self.live_bodies();
         let several = live.len() > 1 && format == soliddraft_exchange::Format::Step;
-        if live.len() > 1 && !several && format != soliddraft_exchange::Format::Iges {
-            return Err(crate::one_body("exported", "combine them first or export STEP or IGES"));
-        }
         let mut tolerance = self.settings.export;
         if let Some(mm) = accuracy_mm {
             tolerance.chord_height = mm;
@@ -447,9 +444,15 @@ impl Document {
         if field && format != soliddraft_exchange::Format::Stl {
             return Err("field parts export as meshes; use labelled STL".into());
         }
-        if format == soliddraft_exchange::Format::Iges && live.len() > 1 {
+        if live.len() > 1 && !field && !several {
             let bodies: Vec<_> = live.into_iter().map(|(_, body)| body).collect();
-            return soliddraft_exchange::export_iges(self.kernel.as_ref(), &bodies).map_err(|error| error.to_string());
+            if format == soliddraft_exchange::Format::Iges {
+                return soliddraft_exchange::export_iges(self.kernel.as_ref(), &bodies)
+                    .map_err(|error| error.to_string());
+            }
+            self.every_feature_built()?;
+            return soliddraft_exchange::export_meshes(self.kernel.as_ref(), &bodies, &self.name, format, &tolerance)
+                .map_err(|e| self.export_refusal(&e));
         }
         if several && !field {
             let (structure, report) = self.step_bodies(&self.name, &self.name, None)?;

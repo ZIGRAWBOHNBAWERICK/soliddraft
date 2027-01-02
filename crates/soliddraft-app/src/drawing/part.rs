@@ -8,19 +8,26 @@ use soliddraft_drawing::measure::format_value;
 use soliddraft_drawing::project::{CircleInfo, Projected};
 use soliddraft_drawing::{ContentHash, DocumentId};
 use soliddraft_drawing::{
-    Entity, EntityKind, EntityRef, KernelBody, ModelDimension, ModelEntity, ModelMeasure, Namer, Part, PartSource,
-    Resolution, feature_name,
+    DrawingGeometry, Entity, EntityKind, EntityRef, KernelBody, ModelDimension, ModelEntity, ModelMeasure, Namer, Part,
+    PartBodies, PartSource, Resolution, feature_name, merged_topology,
 };
 use soliddraft_kernel_api::drawing::Curve3;
-use soliddraft_kernel_api::{BodyId, EdgeId, FaceId, Kernel, Point2, Topology, Vec3};
+use soliddraft_kernel_api::{BodyId, EdgeId, FaceId, Kernel, KernelResult, Point2, Topology, Vec3};
 use soliddraft_model::sheet_metal::{FlatNames, FlatPattern};
+use std::collections::HashMap;
 use std::sync::Arc;
 
-/// The current proved body and the definitions that produced it.
+/// The current proved bodies and the definitions that produced them.
 pub struct PartContext<'a> {
     pub doc: &'a Document,
     pub kernel: Arc<dyn Kernel>,
+    /// The first of `bodies`.
     pub body: BodyId,
+    /// Every body the drawing shows.
+    pub bodies: Vec<BodyId>,
+    /// Which body each edge is on, where there are several.
+    edge_bodies: HashMap<EdgeId, BodyId>,
+    /// Of all the bodies together.
     pub topology: Topology,
     /// The part's id.
     pub id: DocumentId,
@@ -35,13 +42,25 @@ impl<'a> PartContext<'a> {
         if !doc.proof_state().current_proved_model() {
             return None;
         }
-        let body = doc.model().body()?;
+        let bodies = match doc.model().live_bodies().len() {
+            0 | 1 => vec![doc.model().body()?],
+            _ => doc.model().solid_bodies(),
+        };
+        let body = *bodies.first()?;
         let kernel = doc.kernel().clone();
-        let topology = kernel.topology(body).ok()?;
+        let topology = merged_topology(kernel.as_ref(), &bodies).ok()?;
+        let mut edge_bodies = HashMap::new();
+        if bodies.len() > 1 {
+            for &one in &bodies {
+                edge_bodies.extend(kernel.topology(one).ok()?.edges.iter().map(|edge| (edge.id, one)));
+            }
+        }
         Some(PartContext {
             doc,
             kernel,
             body,
+            bodies,
+            edge_bodies,
             topology,
             id: doc.model().id(),
             digest: digest(doc),
@@ -53,8 +72,18 @@ impl<'a> PartContext<'a> {
     pub fn part(&self) -> Part<'_> {
         let mut properties = self.doc.model().resolved_properties();
         properties.entry(soliddraft_drawing::PART_NAME.to_owned()).or_insert_with(|| self.name.clone());
+        let geometry: Box<dyn DrawingGeometry + '_> = if self.bodies.len() == 1 {
+            Box::new(KernelBody::new(self.kernel.as_ref(), self.body))
+        } else {
+            let names = self.doc.model().live_bodies().into_iter().filter(|(_, body)| self.bodies.contains(body));
+            let named = names.enumerate().map(|(index, (key, body))| {
+                let own = self.doc.model().visibility().body_name(key).map(str::to_owned);
+                (body, own.unwrap_or_else(|| format!("Body {}", index + 1)))
+            });
+            Box::new(PartBodies::new(self.kernel.as_ref(), named.collect()))
+        };
         Part {
-            geometry: Box::new(KernelBody::new(self.kernel.as_ref(), self.body)),
+            geometry,
             digest: self.digest.clone(),
             dimensions: feature_dimensions(self),
             namer: Some(self),
@@ -65,6 +94,16 @@ impl<'a> PartContext<'a> {
                 notes: self.doc.model().part_notes(),
             },
         }
+    }
+
+    /// What `of` finds on the first body that has it.
+    fn on_bodies<T, E>(&self, of: impl Fn(BodyId) -> Result<T, E>) -> Result<T, E> {
+        self.bodies[1..].iter().fold(of(self.body), |found, &body| found.or_else(|_| of(body)))
+    }
+
+    fn edge_curve(&self, edge: EdgeId) -> KernelResult<Curve3> {
+        let body = self.edge_bodies.get(&edge).copied().unwrap_or(self.body);
+        self.kernel.edge_curve(body, edge)
     }
 
     fn feature_name(&self, id: u64) -> String {
@@ -198,8 +237,8 @@ impl Namer for PartContext<'_> {
             return Some(Resolution::Lost(format!("the {what} came from {name}, which no longer exists")));
         }
         let found = match r.model.as_ref()? {
-            ModelEntity::Edge(e) => self.doc.model().resolve_edge(e, self.body).map(Entity::Edge),
-            ModelEntity::Face(f) => self.doc.model().resolve_face(f, self.body).map(Entity::Face),
+            ModelEntity::Edge(e) => self.on_bodies(|body| self.doc.model().resolve_edge(e, body)).map(Entity::Edge),
+            ModelEntity::Face(f) => self.on_bodies(|body| self.doc.model().resolve_face(f, body)).map(Entity::Face),
             ModelEntity::MadeEdge(_) | ModelEntity::MadeFace(_) => return None,
         };
         Some(match found {
@@ -518,7 +557,7 @@ fn feature_anchor(ctx: &PartContext<'_>, feature: u64) -> Option<Vec3> {
 
 fn hole_geometry(ctx: &PartContext<'_>, h: &soliddraft_model::HoleFeature) -> Option<(Vec<Vec3>, Vec3, f64)> {
     let model = ctx.doc.model();
-    let face_id = model.resolve_face(&h.face, ctx.body).ok()?;
+    let face_id = ctx.on_bodies(|body| model.resolve_face(&h.face, body)).ok()?;
     let face = ctx.topology.faces.iter().find(|f| f.id == face_id)?;
     let normal = face.normal?;
     let plane = soliddraft_model::plane_on_face(normal, face.centroid);
@@ -713,7 +752,7 @@ fn fillet_dimensions(ctx: &PartContext<'_>, feature: u64, name: &str, p: &Fillet
         }
         face_at.get_or_insert(face.centroid);
         for eid in &face.edges {
-            if let Ok(Curve3::Arc { center, normal, radius, .. }) = ctx.kernel.edge_curve(ctx.body, *eid)
+            if let Ok(Curve3::Arc { center, normal, radius, .. }) = ctx.edge_curve(*eid)
                 && (radius - p.radius).abs() <= 1e-4 * size.max(1.0)
             {
                 best = Some((center, normal, radius));
@@ -724,7 +763,7 @@ fn fillet_dimensions(ctx: &PartContext<'_>, feature: u64, name: &str, p: &Fillet
         // The blend face keeps another feature's name when it merges; find an arc of this
         // radius near a face the fillet made.
         for e in &ctx.topology.edges {
-            if let Ok(Curve3::Arc { center, normal, radius, .. }) = ctx.kernel.edge_curve(ctx.body, e.id)
+            if let Ok(Curve3::Arc { center, normal, radius, .. }) = ctx.edge_curve(e.id)
                 && (radius - p.radius).abs() <= 1e-4 * size.max(1.0)
             {
                 best = Some((center, normal, radius));
@@ -761,7 +800,7 @@ fn chamfer_dimensions(ctx: &PartContext<'_>, feature: u64, name: &str, p: &Chamf
         }
     }
     for eid in &ctx.topology.edges {
-        if let Ok(Curve3::Circle { center, normal, radius }) = ctx.kernel.edge_curve(ctx.body, eid.id)
+        if let Ok(Curve3::Circle { center, normal, radius }) = ctx.edge_curve(eid.id)
             && let Some(face) = &face_at
             && face.distance(center) <= (size + radius).max(1.0) * 4.0
         {
@@ -769,7 +808,7 @@ fn chamfer_dimensions(ctx: &PartContext<'_>, feature: u64, name: &str, p: &Chamf
         }
     }
     let line_ends = |eid: EdgeId| -> Option<[Vec3; 2]> {
-        match ctx.kernel.edge_curve(ctx.body, eid).ok()? {
+        match ctx.edge_curve(eid).ok()? {
             Curve3::Line { a, b } => Some([a, b]),
             _ => None,
         }
@@ -881,7 +920,7 @@ fn shell_dimensions(
 
 fn draft_anchor(ctx: &PartContext<'_>, d: &soliddraft_model::DraftFeature) -> Option<Vec3> {
     for face in &d.faces {
-        if let Ok(id) = ctx.doc.model().resolve_face(face, ctx.body)
+        if let Ok(id) = ctx.on_bodies(|body| ctx.doc.model().resolve_face(face, body))
             && let Some(info) = ctx.topology.faces.iter().find(|f| f.id == id)
         {
             return Some(info.centroid);

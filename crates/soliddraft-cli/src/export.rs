@@ -29,9 +29,9 @@ extension of each --out file picks its format:
 Meshes use the part's export tolerance (`soliddraft quality --export`); a recipe
 uses the default, 0.01 mm. Each report gives what was written and how far it may
 lie from the exact part. A part with a feature that did not build is refused.
-STEP and IGES output over the requested tolerance is refused before any file is written.
-So is STEP of an approximate part, built within a stated tolerance: the file's distance
-from the part is not established, so no requested tolerance can be confirmed.
+STEP and IGES of a part whose file cannot be measured against it are written, and the
+report says so. With --accuracy-mm, a STEP or IGES file that may lie farther from the
+part than asked, or whose distance was not measured, is refused before any file is written.
 IGES also refuses unsupported definitions; it never substitutes a mesh or fitted surface.
 
 A part whose last feature is a lattice or gyroid exports its certified, labelled
@@ -40,9 +40,9 @@ field's source envelope as a massless surface and unit-density proxy solids
 whose proven moments lie inside the field's, never the field's boundary.
 
   --out       a file to write; repeat it for several formats
-  --accuracy-mm  request this mesh accuracy for this export only. A larger
-              value is a coarser choice and allows more deviation. Saved
-              settings and exact-geometry exports keep their own tolerances
+  --accuracy-mm  ask for this accuracy, for this export only: meshes are made to
+              it, and a STEP or IGES file not shown to lie within it is refused.
+              A larger value allows more deviation. Saved settings stay
   --stand-in  a .step file for a field part's mass stand-in
   --max-work  lower the request's deterministic work allowance from the
               application's 100000000 units. The whole request, opening and
@@ -200,35 +200,45 @@ fn build(a: &Args) -> Result<Vec<Export>, String> {
     Ok(exports)
 }
 
+/// Why a STEP or IGES file is not one within `asked` millimetres of its part, if it is not.
+fn over(report: &Report, asked: f64) -> Option<String> {
+    let unmeasured = "the file's distance from the part was not measured";
+    let farther = |format: &str, mm: f64| {
+        (mm > asked).then(|| {
+            let mm = soliddraft_exchange::bound_mm(mm);
+            format!("{format} export refused: the file may lie {mm} mm from the part, over the {asked} mm asked for")
+        })
+    };
+    match report {
+        Report::Step(step) => match &step.approximate {
+            // Rounding of the written lengths bounds no distance from the part.
+            Some(approximate) => Some(format!(
+                "STEP export refused: {asked} mm was asked for, the part is built within {} mm, and {unmeasured}",
+                approximate.tolerance_mm
+            )),
+            None if step.tolerant => Some(format!("STEP export refused: {asked} mm was asked for, and {unmeasured}")),
+            // A fitted surface's distance from its definition adds to the file's own.
+            None => farther(
+                "STEP",
+                if step.fit_mm > 0.0 { step.max_deviation_mm + step.fit_mm } else { step.max_deviation_mm },
+            ),
+        },
+        Report::Iges(iges) if iges.approximate => {
+            Some(format!("IGES export refused: {asked} mm was asked for, and {unmeasured}"))
+        }
+        Report::Iges(iges) => farther("IGES", iges.max_deviation_mm),
+        Report::Mesh(_) | Report::FieldMesh(_) | Report::StandIn(_) => None,
+    }
+}
+
 fn publish(a: &Args, exports: &[Export], work: RequestWork) -> Result<(), String> {
-    // A successful kernel call can still report a bound over the requested tolerance.
-    // Validate the whole batch before creating or replacing any destination.
-    for ((path, _), out) in a.outputs.iter().zip(exports) {
-        if let Report::Step(report) = &out.report
-            && !report.within_tolerance
-        {
-            if report.tolerant {
-                return Err(format!(
-                    "{}: STEP export refused: the file's distance from the part is not known, so the requested \
-                     tolerance cannot be confirmed",
-                    path.display()
-                ));
+    // Only a tolerance that was asked for can refuse a file that was made. The whole batch is
+    // checked before any destination is created or replaced.
+    if let Some(asked) = a.accuracy_mm {
+        for ((path, _), out) in a.outputs.iter().zip(exports) {
+            if let Some(why) = over(&out.report, asked) {
+                return Err(format!("{}: {why}. No files were written", path.display()));
             }
-            // An approximate part's file has no established distance from the part, so it
-            // cannot be held to the requested tolerance: written-length rounding is no bound.
-            if let Some(approximate) = &report.approximate {
-                return Err(format!(
-                    "{}: STEP export refused: the part is approximate, built within {} mm, and the file's \
-                     distance from it is not established, so the requested tolerance cannot be confirmed",
-                    path.display(),
-                    approximate.tolerance_mm
-                ));
-            }
-            return Err(format!(
-                "{}: STEP export refused: proven deviation {} mm exceeds the requested tolerance",
-                path.display(),
-                report.max_deviation
-            ));
         }
     }
     for ((path, format), out) in a.outputs.iter().zip(exports) {
@@ -292,13 +302,13 @@ mod tests {
     }
 
     #[test]
-    fn over_tolerance_step_leaves_every_destination_untouched() {
+    fn only_an_asked_tolerance_refuses_a_file_and_then_no_destination_changes() {
         let dir = std::env::temp_dir().join(format!("soliddraft-export-refusal-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let first = dir.join("first.stl");
         let second = dir.join("second.step");
         let a = Args {
-            accuracy_mm: None,
+            accuracy_mm: Some(0.0001),
             input: "unused.json".into(),
             outputs: vec![(first.clone(), Format::Stl), (second.clone(), Format::Step)],
             json: true,
@@ -346,8 +356,7 @@ mod tests {
         let exports = [mesh, step(false)];
         let error = publish(&a, &exports, work).unwrap_err();
         assert!(error.contains("second.step"));
-        assert!(error.contains("0.001"));
-        assert!(error.contains("exceeds the requested tolerance"));
+        assert!(error.contains("may lie 0.001 mm") && error.contains("0.0001 mm asked for"), "{error}");
         assert!(!first.exists());
         assert!(!second.exists());
 
@@ -366,7 +375,7 @@ mod tests {
         assert_eq!(std::fs::read(&second).unwrap(), accepted[1].bytes);
 
         // An approximate part's file rounds its lengths finely, but that bounds no distance
-        // from the part, so the gate refuses it before writing.
+        // from the part, and neither is it known for a part that is not exact.
         let mut approximate = step(false);
         if let Report::Step(report) = &mut approximate.report {
             report.max_deviation = soliddraft_kernel_api::NOT_ESTABLISHED.into();
@@ -374,11 +383,25 @@ mod tests {
             report.approximate =
                 Some(soliddraft_kernel_api::ApproximateStep { tolerance_mm: 0.01, max_length_rounding_mm: 1e-12 });
         }
-        let third = dir.join("third.step");
-        let a = Args { outputs: vec![(third.clone(), Format::Step)], ..a };
-        let error = publish(&a, &[approximate], work).unwrap_err();
-        assert!(error.contains("approximate") && error.contains("not established"), "{error}");
-        assert!(!third.exists());
+        let mut tolerant = step(false);
+        if let Report::Step(report) = &mut tolerant.report {
+            report.max_deviation = soliddraft_kernel_api::NOT_ESTABLISHED.into();
+            report.max_deviation_mm = 0.0;
+            report.tolerant = true;
+        }
+        for (name, out, said) in [("third.step", approximate, "built within 0.01 mm"), ("fourth.step", tolerant, "")] {
+            let path = dir.join(name);
+            let asked = Args { outputs: vec![(path.clone(), Format::Step)], ..a };
+            let error = publish(&asked, std::slice::from_ref(&out), work).unwrap_err();
+            assert!(error.contains("0.0001 mm was asked for") && error.contains("was not measured"), "{error}");
+            assert!(error.contains(said), "{error}");
+            assert!(!path.exists());
+            // An ordinary save writes the same file and says the same of it.
+            let ordinary = Args { accuracy_mm: None, ..asked };
+            publish(&ordinary, std::slice::from_ref(&out), work).unwrap();
+            assert_eq!(std::fs::read(&path).unwrap(), out.bytes);
+            assert!(out.report.summary().ends_with("the file's distance from the part was not measured"));
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -26,8 +26,9 @@ A file gets one point for each item of roadmap step 7.20:
 with the ocp-8.0 set of ci/downloads.json) reads the same files. This script only compares.
 An item that does not apply has no point to lose: a hole where no face is flat. What only
 OpenCASCADE can tell and did not, or could not, is no point lost either, but such a file is not
-judged and never has full marks. "planted" breaks good files on purpose and fails unless the
-score sees each fault.
+judged and never has full marks. A difference counts for nothing only where it lies inside the
+doubt of a reading. "planted" breaks good files on purpose and fails unless each broken one loses
+its point and each good one keeps them all.
 """
 import argparse
 import atexit
@@ -289,18 +290,15 @@ def occ(request, say):
         """Its volume by OpenCASCADE's adaptive Gauss-Kronrod method, that method's own absolute
         error, and the integral that says where its centre and inertia are. The adaptive integral is
         the witness where the plain integral of a spline face drifts: its volume, and then the centre
-        with it. Where the two agree, the plain one places it too: the adaptive one takes ten times as
-        long to do that."""
-        def adaptive(moments):
-            found = GProp_GProps()
-            error = BRepGProp.VolumePropertiesGK_s(shape, found, VOLUME_EPS, True, True, moments, moments, False)
-            return found, error
-        found, error = adaptive(False)
-        plain = plain_volume(shape)
+        with it, which the adaptive Gauss method places far quicker than Gauss-Kronrod."""
+        found, plain = GProp_GProps(), plain_volume(shape)
+        error = BRepGProp.VolumePropertiesGK_s(shape, found, VOLUME_EPS, True, True, False, False, False)
         if error < 0 or not math.isfinite(error) or not math.isfinite(found.Mass()):
             return plain.Mass(), None, plain
-        volume = found.Mass()
-        at = plain if near(plain.Mass(), volume, CLOSE / 4) else adaptive(True)[0]
+        volume, at = found.Mass(), plain
+        if not near(plain.Mass(), volume, CLOSE / 4):
+            at = GProp_GProps()
+            BRepGProp.VolumeProperties_s(shape, at, VOLUME_EPS, True)
         return volume, abs(error * volume), at
 
     def surfaced(shape):
@@ -1406,7 +1404,7 @@ def report(document, results, engine):
     for item in ITEMS:
         line(item, lambda n: '{} of {}'.format(sum(r['points'][item] is True for r in judged[n]),
                                                sum(r['points'][item] is not None for r in judged[n])))
-    line('Not fully judged, so without full marks: OpenCASCADE gave no answer', lambda n: sum('unjudged' in r['why'] for r in judged[n]))
+    line('Not fully judged, so without full marks: OpenCASCADE could not decide', lambda n: sum('unjudged' in r['why'] for r in judged[n]))
     fast = lambda r: r['seconds'] is not None and r['seconds'] <= SECONDS and (r['peak_mb'] or 0) <= MEGABYTES
     line(f'Opens and draws in {SECONDS} s and {MEGABYTES} MB', lambda n: f'{sum(map(fast, judged[n]))} of {len(judged[n])}')
     line('Bodies, and exact ones', lambda n: f"{sum(r['bodies'] for r in judged[n])}, {sum(r['exact'] for r in judged[n])}")
@@ -1432,7 +1430,8 @@ def report(document, results, engine):
             if 'unjudged' in r['why']:
                 unsure[r['why']['unjudged']].append(f"{name} {r['id']}")
     if unsure:
-        lines += ['## Not fully judged', '', 'OpenCASCADE gave no answer here, which says nothing about SolidDraft.', '']
+        lines += ['## Not fully judged', '',
+                  'OpenCASCADE could not decide something about these files, so that counts neither way.', '']
         for reason, ids in sorted(unsure.items(), key=lambda g: (-len(g[1]), g[0])):
             lines += [f"- {len(ids)}: {reason}: {', '.join(sorted(ids))}"]
         lines += ['']

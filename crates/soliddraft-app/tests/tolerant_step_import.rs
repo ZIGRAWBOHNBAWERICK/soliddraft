@@ -637,3 +637,31 @@ fn a_hole_keeps_the_tolerance_of_a_face_edited_import() {
     drill(&mut doc);
     assert_eq!(accuracy(&doc), stated);
 }
+
+/// A body that no writer takes goes out as its file had it, and the others beside it, so that
+/// a part nobody has edited is never refused for one of its bodies. The second body of the
+/// fixture is a faulty solid of the public ABC file 00008602, set beside a plain block.
+#[test]
+fn a_faulty_body_of_an_import_is_written_as_its_file_had_it() {
+    let source = include_bytes!("../../../ci/fixtures/import/block-and-junk.step");
+    let mut doc = Document::new("Faulty", soliddraft_app::startup::kernel());
+    let preview = Preview::from_bytes(&doc, "block-and-junk.step", source.to_vec()).unwrap();
+    commit(&mut doc, &preview).unwrap();
+    assert_eq!(doc.model().live_bodies().len(), 2);
+    // The faces and the solids a reader finds in the file written.
+    let read_back = |doc: &Document| {
+        let written = doc.model().export(soliddraft_exchange::Format::Step).unwrap();
+        let soliddraft_exchange::Report::Step(report) = &written.report else { panic!("not a STEP report") };
+        assert!(written.report.summary().ends_with("was not measured"), "{}", written.report.summary());
+        let kernel = soliddraft_app::startup::kernel();
+        let solids = kernel.source_solid_names(soliddraft_kernel_api::ImportFormat::Step, &written.bytes).unwrap();
+        (solids.len(), report.faces)
+    };
+    let both = read_back(&doc);
+    assert_eq!(both.0, 2);
+    // With the block suppressed the faulty body goes out alone, and nothing of the block.
+    let block = doc.features[0].id;
+    doc.apply(Command::Suppress { id: block, suppressed: true }).unwrap();
+    assert_eq!(doc.model().live_bodies().len(), 1);
+    assert_eq!(read_back(&doc), (1, both.1 - 6));
+}

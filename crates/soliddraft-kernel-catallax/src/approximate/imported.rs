@@ -462,45 +462,92 @@ pub(crate) fn export_step_of_file(file: &OpenedStep, places: &[usize]) -> Kernel
     let document =
         super::on_request_allowance(crate::RequestPolicy::Export, "export_step", |dec| file.export_step_document(dec))
             .map_err(|error| crate::query_error("export_step", error))?;
-    let kept: BTreeSet<u64> =
-        document.bodies().iter().filter(|b| places.contains(&b.source_index)).map(|b| b.source_entity).collect();
-    let dropped: BTreeSet<u64> =
-        document.bodies().iter().map(|b| b.source_entity).filter(|id| !kept.contains(id)).collect();
+    // A body is listed by its source's entity, whatever was written for it.
+    let listed = |kept: bool| -> BTreeSet<u64> {
+        document.bodies().iter().filter(|b| places.contains(&b.source_index) == kept).map(|b| b.source_entity).collect()
+    };
+    let dropped: BTreeSet<u64> = listed(false).difference(&listed(true)).copied().collect();
     let text = utf8(document.into_bytes())?;
-    let text = if dropped.is_empty() { text } else { unlisted(text, &dropped) };
+    let text = if dropped.is_empty() { text } else { without(text, &dropped) };
     Ok(of_a_file(text, places.len()))
 }
 
-/// `text` with the items at `dropped` taken out of every shape representation.
-fn unlisted(text: String, dropped: &BTreeSet<u64>) -> String {
+/// `text` without the bodies listed at `dropped`: they and their colours leave the lists that
+/// hold them, and what only they reach leaves the file. A reader takes every solid it finds, so
+/// unlisting alone would not do.
+fn without(text: String, dropped: &BTreeSet<u64>) -> String {
     let Some((header, data)) = text.split_once("DATA;") else { return text };
+    let mut statements: Vec<(Option<u64>, String)> =
+        step_statements(data).into_iter().map(|s| (entity_id(s), s.to_owned())).collect();
+    let mut gone = dropped.clone();
+    // A colour of a body that goes goes too.
+    for (id, statement) in &statements {
+        if statement.contains("STYLED_ITEM(") && references(statement).iter().any(|to| dropped.contains(to)) {
+            gone.extend(*id);
+        }
+    }
+    for (_, statement) in &mut statements {
+        if let Some(shorter) = without_items(statement, &gone) {
+            *statement = shorter;
+        }
+    }
+    let refs: BTreeMap<u64, Vec<u64>> = statements.iter().filter_map(|(id, s)| Some(((*id)?, references(s)))).collect();
+    let reached = |from: Vec<u64>| {
+        let mut seen = BTreeSet::new();
+        let mut next = from;
+        while let Some(id) = next.pop() {
+            if seen.insert(id) {
+                next.extend(refs.get(&id).into_iter().flatten().copied());
+            }
+        }
+        seen
+    };
+    let theirs = reached(gone.iter().copied().collect());
+    // The rest of the file keeps what it reaches, whoever else did.
+    let others = reached(refs.keys().copied().filter(|id| !theirs.contains(id)).collect());
     let mut rewritten = String::with_capacity(data.len());
-    for statement in step_statements(data) {
-        match without_items(statement, dropped) {
-            Some(shorter) => rewritten.push_str(&shorter),
-            None => rewritten.push_str(statement),
+    for (id, statement) in &statements {
+        if !id.is_some_and(|id| theirs.contains(&id) && !others.contains(&id)) {
+            rewritten.push_str(statement);
         }
     }
     format!("{header}DATA;{rewritten}")
 }
 
-/// A shape representation's statement without the items at `dropped`, where it lists one.
-fn without_items(statement: &str, dropped: &BTreeSet<u64>) -> Option<String> {
-    let (before, rest) = statement.split_once("SHAPE_REPRESENTATION(")?;
-    if !before.contains('=') {
-        return None;
+fn entity_id(statement: &str) -> Option<u64> {
+    statement.trim_start().strip_prefix('#')?.split_once('=')?.0.trim().parse().ok()
+}
+
+/// The entities a statement names, outside its strings.
+fn references(statement: &str) -> Vec<u64> {
+    let definition = statement.split_once('=').map_or("", |(_, definition)| definition);
+    let mut out = Vec::new();
+    for (at, part) in definition.split('\'').enumerate() {
+        if at % 2 == 0 {
+            for reference in part.split('#').skip(1) {
+                let digits = reference.bytes().take_while(u8::is_ascii_digit).count();
+                out.extend(reference[..digits].parse::<u64>());
+            }
+        }
     }
+    out
+}
+
+/// A representation's statement without the items at `dropped`, where it lists one.
+fn without_items(statement: &str, dropped: &BTreeSet<u64>) -> Option<String> {
+    let (before, rest) = statement.split_once("REPRESENTATION(")?;
     let (inside, after) = rest.split_at(closing_call(rest)?);
     let mut args = split_args(inside);
     let items: Vec<&str> = args.get(1)?.trim().strip_prefix('(')?.strip_suffix(')')?.split(',').collect();
     let held = |item: &&str| item.trim().strip_prefix('#').and_then(|id| id.parse().ok());
     let left: Vec<&str> =
         items.iter().copied().filter(|item| held(item).is_none_or(|id| !dropped.contains(&id))).collect();
-    if left.len() == items.len() || left.is_empty() {
+    if left.len() == items.len() {
         return None;
     }
+    // A list of nothing is no list STEP allows: the statement goes with what it held.
     args[1] = format!("({})", left.join(","));
-    Some(format!("{before}SHAPE_REPRESENTATION({}{after}", args.join(",")))
+    Some(format!("{before}REPRESENTATION({}{after}", args.join(",")))
 }
 
 /// Puts `name` in the STEP body's product and representation names, leaving the header alone.

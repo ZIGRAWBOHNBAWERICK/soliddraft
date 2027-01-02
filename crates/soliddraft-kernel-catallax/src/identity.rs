@@ -228,10 +228,6 @@ mod tests {
         BooleanOp, CurveKind, Draft, Extrude, Kernel, OpTag, Plane as SketchPlane, Point2, Profile, Vec3,
     };
 
-    fn text_equal<T: Debug>(a: &T, b: &T) -> bool {
-        format!("{a:?}") == format!("{b:?}")
-    }
-
     #[test]
     fn keys_compare_values_and_never_print_them() {
         // The text of this number doubles with every step, so it could never be printed.

@@ -12,7 +12,7 @@ use soliddraft_drawing::{
     PartBodies, PartSource, Resolution, feature_name, merged_topology,
 };
 use soliddraft_kernel_api::drawing::Curve3;
-use soliddraft_kernel_api::{BodyId, EdgeId, FaceId, Kernel, KernelResult, Point2, Topology, Vec3};
+use soliddraft_kernel_api::{BodyId, BodyKind, EdgeId, FaceId, Kernel, KernelResult, Point2, Topology, Vec3};
 use soliddraft_model::sheet_metal::{FlatNames, FlatPattern};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -72,7 +72,8 @@ impl<'a> PartContext<'a> {
     pub fn part(&self) -> Part<'_> {
         let mut properties = self.doc.model().resolved_properties();
         properties.entry(soliddraft_drawing::PART_NAME.to_owned()).or_insert_with(|| self.name.clone());
-        let geometry: Box<dyn DrawingGeometry + '_> = if self.bodies.len() == 1 {
+        let surface = || self.kernel.body_kind(self.body).is_ok_and(|kind| kind == BodyKind::Sheet);
+        let geometry: Box<dyn DrawingGeometry + '_> = if self.bodies.len() == 1 && !surface() {
             Box::new(KernelBody::new(self.kernel.as_ref(), self.body))
         } else {
             let named = self.doc.model().live_bodies().into_iter().enumerate().map(|(index, (key, body))| {

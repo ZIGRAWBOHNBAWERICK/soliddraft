@@ -379,6 +379,22 @@ fn assemblies_and_drawings_show_both_bodies() {
 }
 
 #[test]
+fn a_drawing_of_a_part_shows_its_surface_bodies_too() {
+    use soliddraft_app::import::{Preview, commit};
+    let mut doc = Document::new("Solid and surface", soliddraft_app::startup::kernel());
+    block(&mut doc, 10.0, 10.0);
+    let surface = include_bytes!("data/surface-square.step").to_vec();
+    let preview = Preview::from_bytes(&doc, "surface-square.step", surface).unwrap();
+    commit(&mut doc, &preview).unwrap();
+    assert_eq!(doc.model().live_bodies().len(), 2);
+    let state = soliddraft_app::state::AppState::new(doc);
+    let session = soliddraft_app::drawing::create_drawing(&state, &soliddraft_app::drawing::NewDrawing::new()).unwrap();
+    let context = soliddraft_app::drawing::part::PartContext::new(&state.doc).unwrap();
+    assert_eq!((context.bodies.len(), context.topology.faces.len()), (2, 7));
+    assert!(session.doc.drawing.sheets[0].views.iter().all(|view| !view.geometry.curves.is_empty()));
+}
+
+#[test]
 fn a_refused_first_feature_in_a_new_body_keeps_the_existing_body_visible() {
     let mut doc = Document::new("Refused new body", soliddraft_app::startup::kernel());
     block(&mut doc, 10.0, 10.0);

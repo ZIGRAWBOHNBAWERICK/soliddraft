@@ -279,7 +279,7 @@ fn every_mesh_file_has_the_part_in_place_in_millimetres_with_its_faces_outwards(
 }
 
 #[test]
-fn several_bodies_go_to_step_each_in_place_and_to_a_mesh_file_once_combined() {
+fn several_bodies_go_to_step_each_in_place_and_all_into_one_mesh_file() {
     let mut s = Shop::new("bodies");
     s.part(&[block()], 4.0);
     // A second body that runs into the block: x 15 to 21, y -7 to -5, z 0 to 8, so 96 mm3.
@@ -287,12 +287,17 @@ fn several_bodies_go_to_step_each_in_place_and_to_a_mesh_file_once_combined() {
     s.call("extrude", json!({ "sketch": "Sketch2", "depth": 8, "flip": false, "merge": false }));
     let second_middle = DVec3::new(18.0, -6.0, 4.0);
     let meshes = ["stl", "obj", "3mf"];
-    // A mesh file takes one body: it says what to do instead, and writes nothing.
+    // A mesh file holds both, each closed by itself, so what they share counts twice.
     for extension in meshes {
-        let path = s.path(&format!("two.{extension}"));
-        let why = s.attempt(&format!("export_{extension}"), json!({ "path": path })).unwrap_err();
-        assert!(why.contains("combine them first"), "{extension}: {why}");
-        assert!(!std::path::Path::new(&path).exists(), "{extension}");
+        let name = format!("two.{extension}");
+        s.call(&format!("export_{extension}"), json!({ "path": s.path(&name) }));
+        let bytes = std::fs::read(s.path(&name)).unwrap();
+        let mesh = match extension {
+            "stl" => stl(&bytes),
+            "obj" => obj(std::str::from_utf8(&bytes).unwrap()),
+            _ => three_mf(bytes),
+        };
+        close(weigh(&mesh).0, 240.0 + 96.0, 1e-2, &name);
     }
 
     // STEP takes both, each a part of its own where it was.

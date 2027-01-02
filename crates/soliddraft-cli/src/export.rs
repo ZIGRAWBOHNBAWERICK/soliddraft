@@ -373,7 +373,7 @@ mod tests {
         let exports = [mesh, step(false)];
         let error = publish(&a, &exports, work).unwrap_err();
         assert!(error.contains("second.step"));
-        assert!(error.contains("may lie 0.001 mm") && error.contains("0.0001 mm asked for"), "{error}");
+        assert!(error.contains("may lie 0.001") && error.contains("0.0001 mm asked for"), "{error}");
         assert!(!first.exists());
         assert!(!second.exists());
 

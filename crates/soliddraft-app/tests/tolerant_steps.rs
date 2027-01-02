@@ -352,6 +352,32 @@ fn the_outline_is_whole(part: &Part, view: drawing::StandardView, seen: &drawing
     }
 }
 
+/// A fillet or a hole asked for by a face or an edge of one body is made on that body,
+/// whichever body is active.
+#[test]
+fn a_step_joins_the_body_it_is_made_on() {
+    for (from, mut part) in Part::from_everywhere() {
+        let (top, bottom, edge) = (part.face(Vec3::Z), part.face(-Vec3::Z), part.edge(Vec3::new(0.0, 8.0, 6.0)));
+        let apart = json!([{ "shape": "circle", "center": [100, 100, 0], "diameter": 10 }]);
+        part.ok("sketch", json!({ "plane": "top", "shapes": apart }));
+        let sketch = last_sketch(&part);
+        part.ok("extrude", json!({ "sketch": sketch, "depth": 5, "flip": false, "merge": false }));
+        let bodies = |part: &Part| -> Vec<f64> {
+            let kernel = part.doc.kernel();
+            let volume = |body| kernel.mass_properties(body).unwrap().volume.without_mark();
+            part.doc.model().live_bodies().into_iter().map(|(_, body)| volume(body)).collect()
+        };
+        let between = part.call("measure", json!({ "a": top, "b": bottom })).unwrap();
+        assert_eq!(between["distance_mm"], 6.0, "{from}");
+        let before = bodies(&part);
+        part.ok("hole", json!({ "face": top, "points": [[-6.5, 0, 6]], "diameter": 3 }));
+        part.ok("fillet", json!({ "edges": [edge], "radius": 1 }));
+        let after = bodies(&part);
+        assert_eq!(after.len(), 2, "{from}");
+        assert!(after[0] < before[0] - 40.0 && (after[1] - before[1]).abs() < 1e-3, "{from}: {before:?} {after:?}");
+    }
+}
+
 /// A cut, a hole or a pattern placed beside the part would build and change nothing, so it is
 /// refused with where it went wrong, wherever the part came from.
 #[test]

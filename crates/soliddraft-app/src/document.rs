@@ -4296,7 +4296,8 @@ impl Document {
                 model::FeatureKind::Sweep(s) => Some(s.sketch),
                 _ => None,
             };
-            let mut body = sketch.and_then(|id| self.model.feature(id)).map_or(self.active_body, |f| f.body);
+            let mut body =
+                sketch.and_then(|id| self.model.feature(id)).map_or_else(|| self.body_made_on(&kind), |f| f.body);
             if !merge && self.model.features().iter().any(|f| f.body == body && makes_solid(&f.kind)) {
                 body = self.model.next_body();
             }
@@ -5252,6 +5253,40 @@ impl Document {
     /// Gives the features a copy makes next these ids.
     pub(crate) fn plan_ids(&mut self, ids: Vec<model::FeatureId>) {
         self.model.plan_ids(ids);
+    }
+
+    /// The body a feature with no sketch of its own joins: the one that holds the faces,
+    /// edges or features it is made on. The active body where it names none, or names that
+    /// body too.
+    fn body_made_on(&self, kind: &model::FeatureKind) -> u32 {
+        // A combine's target is the body it is added to, and what it reads is its tool.
+        if matches!(kind, model::FeatureKind::Combine { .. }) {
+            return self.active_body;
+        }
+        // Where a body's faces are now: a combine takes its tool into its own body.
+        let holder = |mut body: u32| {
+            while let Some(combine) = self
+                .model
+                .features()
+                .iter()
+                .find(|f| matches!(f.kind, model::FeatureKind::Combine { tool, .. } if tool == body))
+            {
+                body = combine.body;
+            }
+            body
+        };
+        let read = kind.dependencies().into_iter().filter_map(|id| self.model.feature(id));
+        // Sketches and planes place a feature; they are not what it is made on.
+        let bodies: Vec<u32> = read
+            .filter(|f| {
+                !matches!(f.kind, model::FeatureKind::Sketch(_) | model::FeatureKind::Parting(_)) && !f.kind.is_plane()
+            })
+            .map(|f| holder(f.body))
+            .collect();
+        match bodies.first() {
+            Some(&first) if !bodies.contains(&self.active_body) => first,
+            _ => self.active_body,
+        }
     }
 
     /// Takes back ids given to what has been abandoned.

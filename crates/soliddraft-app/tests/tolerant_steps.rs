@@ -352,6 +352,29 @@ fn the_outline_is_whole(part: &Part, view: drawing::StandardView, seen: &drawing
     }
 }
 
+/// A cut, a hole or a pattern placed beside the part would build and change nothing, so it is
+/// refused with where it went wrong, wherever the part came from.
+#[test]
+fn what_takes_nothing_from_the_part_is_refused_wherever_it_came_from() {
+    for (from, mut part) in Part::from_everywhere() {
+        let top = part.face(Vec3::Z);
+        let beside = json!([{ "shape": "circle", "center": [200, 200, 6], "diameter": 5 }]);
+        part.ok("sketch", json!({ "plane": top, "shapes": beside }));
+        let sketch = last_sketch(&part);
+        let (volume, depth) = (part.volume(), part.doc.undo_depth());
+        let far = json!([200, 200, 6]);
+        for (tool, input, says) in [
+            ("cut", json!({ "sketch": sketch, "through_all": true, "depth": 1, "flip": false }), "does not meet"),
+            ("hole", json!({ "face": top, "points": [far], "diameter": 2 }), "does not meet"),
+        ] {
+            let why = part.call(tool, input).expect_err(&format!("{from}: {tool} beside the part"));
+            let why = soliddraft_app::geometry_message::for_user(&why);
+            assert!(why.contains(says), "{from}: {tool}: {why}");
+            assert_eq!((part.doc.undo_depth(), part.volume()), (depth, volume), "{from}: {tool}");
+        }
+    }
+}
+
 /// A drawing of an opened spline or a form box keeps the engine's clean visible outlines and
 /// what they cost: the sampled whole-curve view, not a screen preview.
 #[test]

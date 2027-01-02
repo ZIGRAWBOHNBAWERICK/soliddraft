@@ -4224,6 +4224,10 @@ impl Document {
                 }
                 return Err(msg);
             }
+            if !deferred && let Some(why) = done.created.and_then(|id| self.model.took_nothing(id)) {
+                self.withdraw(depth, drawn, retained).map_err(|e| format!("{why}; {e}"))?;
+                return Err(why.to_owned());
+            }
             // A body with no display mesh would leave the viewport empty, so it does not
             // replace the part on screen.
             if !deferred

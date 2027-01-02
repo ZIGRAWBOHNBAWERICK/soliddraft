@@ -91,10 +91,12 @@ class Concurrency(unittest.TestCase):
         self.assertNotEqual(render(group, **values),
                             render(group, **values, inputs={'benchmark_boat': True}))
         boat = re.search(r"^          USE_BOAT: (.*)$", text, re.M)[1]
-        for requested, enabled in ((True, 'false'), (False, 'false'), (True, 'true'), (False, 'true')):
-            self.assertEqual(evaluate(boat.removeprefix('${{ ').removesuffix(' }}'),
-                                      inputs={'benchmark_boat': requested}, variables={'USE_BOAT': enabled}),
-                             requested or enabled == 'true')
+        for event in ('workflow_dispatch', 'schedule', 'push'):
+            for requested, enabled in ((True, 'false'), (False, 'false'), (True, 'true'), (False, 'true')):
+                with self.subTest(event=event, requested=requested, enabled=enabled):
+                    self.assertEqual(evaluate(boat.removeprefix('${{ ').removesuffix(' }}'), event_name=event,
+                                              inputs={'benchmark_boat': requested}, variables={'USE_BOAT': enabled}),
+                                     event == 'workflow_dispatch' and (requested or enabled == 'true'))
 
     def test_a_manual_run_on_a_branch_is_grouped_by_the_branch(self):
         for path in WORKFLOWS:

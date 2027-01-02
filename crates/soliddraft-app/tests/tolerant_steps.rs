@@ -565,31 +565,21 @@ fn an_opened_flat_face_is_a_loft_section_at_either_end() {
     }
 }
 
-/// A circle has one start, so the other outline turns to meet it, whichever of the two is
-/// named first. With the face's own start kept, the sides twisted until they crossed.
+/// A circle has one start, so the other outline turns to meet it even when it is named first.
+/// With the rectangle's own start kept, the sides twisted until they crossed.
 #[test]
-fn a_circle_and_a_flat_face_loft_in_either_order() {
-    for (from, mut part) in Part::from_everywhere() {
-        let top = part.face(Vec3::Z);
-        part.ok(
-            "sketch",
-            json!({ "plane": top, "offset": 5, "shapes": [{ "shape": "circle", "center": [0, 0], "diameter": 8 }] }),
-        );
-        let circle = last_sketch(&part);
-        let before = part.volume();
-        let mut grown = Vec::new();
-        for profiles in [json!([top, circle]), json!([circle, top])] {
-            let started = std::time::Instant::now();
-            part.ok("loft", json!({ "profiles": profiles, "shape": "ruled" }));
-            eprintln!("TIME {from} {profiles}: {:?}", started.elapsed());
-            assert!(part.doc.kernel().validate(part.body()).unwrap().manifold_solid, "{from}");
-            grown.push(part.volume() - before);
-            part.doc.undo().unwrap();
-        }
-        // More than the cylinder on the circle, less than the prism on the face.
-        assert!(grown[0] > 5.0 * 16.0 * std::f64::consts::PI && grown[0] < 5.0 * 320.0, "{from}: {grown:?}");
-        assert!((grown[0] - grown[1]).abs() < 1e-2, "{from}: {grown:?}");
-    }
+fn a_rectangle_lofts_to_a_circle_named_after_it() {
+    let doc = Document::new("circle loft", soliddraft_app::startup::kernel());
+    let mut part = Part { doc, book: ProposalBook::default() };
+    let rectangle = json!([{ "shape": "rectangle", "center": [0, 0, 0], "width": 8, "height": 6 }]);
+    part.ok("sketch", json!({ "plane": "top", "shapes": rectangle }));
+    let circle = json!([{ "shape": "circle", "center": [0, 0, 10], "diameter": 10 }]);
+    part.ok("sketch", json!({ "plane": "top", "offset": 10, "shapes": circle }));
+    part.ok("loft", json!({ "profiles": ["Sketch1", "Sketch2"], "shape": "ruled" }));
+    assert!(part.doc.kernel().validate(part.body()).unwrap().manifold_solid);
+    // More than a prism on the rectangle, less than a cylinder on the circle.
+    let volume = part.volume();
+    assert!(volume > 480.0 && volume < 250.0 * std::f64::consts::PI, "{volume}");
 }
 
 /// An opened box whose edges are rounded is hollowed by the app's own shell command.

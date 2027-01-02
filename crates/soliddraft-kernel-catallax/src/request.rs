@@ -242,7 +242,7 @@ mod tests {
             RequestPolicy::Edit.run(|| catallax_features::evaluate(&recipe, &mut catallax_numbers::Decider::default()))
         });
         assert!(built.is_err(), "the cut cannot be made");
-        assert!(!work.exhausted && started.elapsed() < Duration::from_secs(30), "{work:?}");
+        assert!(!work.request.exhausted && started.elapsed() < Duration::from_secs(30), "{:?}", work.request);
     }
 
     #[test]

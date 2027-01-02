@@ -8,8 +8,8 @@ use soliddraft_kernel_api::{FaceId, FilletStyle, HoleDepth, HoleTip, Vec3};
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_model::sketch::{ConstraintKind, EntityKind, P2, PointRef, Sketch, solve::solve};
 use soliddraft_model::{
-    BlendFeature, Command, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FeatureId, FeatureKind,
-    FeatureStatus, HoleFeature, ProfileSource, SketchFeature, SketchPlane, plane_on_face,
+    BLENDS_MEET, BlendFeature, Command, DatumPlane, Document, EndCondition, ExtrudeFeature, ExtrudeOp, FeatureId,
+    FeatureKind, FeatureStatus, HoleFeature, ProfileSource, SketchFeature, SketchPlane, plane_on_face,
 };
 
 fn add(d: &mut Document, kind: FeatureKind) -> FeatureId {
@@ -208,7 +208,8 @@ fn refused(d: &mut Document, blend: BlendFeature, kind: fn(BlendFeature) -> Feat
     why
 }
 
-/// Blends of picked edges that meet are built, and what two of them share is taken once.
+/// Blends of picked edges that meet. Chamfers are built, and what two of them share is taken
+/// once; rounds that would cross on their shared face are refused with the radius they meet at.
 #[test]
 fn blends_of_picked_edges_that_meet_take_what_they_share_once() {
     let mut d = plate(100.0, 100.0);
@@ -232,14 +233,9 @@ fn blends_of_picked_edges_that_meet_take_what_they_share_once() {
     let mut d = plate(40.0, 10.0);
     let mut both = blend(&d, Vec3::new(0.0, -5.0, 10.0), 6.0);
     both.edges.extend(blend(&d, Vec3::new(0.0, 5.0, 10.0), 6.0).edges);
-    let taken = takes(&mut d, both, FeatureKind::Fillet);
-    let deep = |x: f64| if x < 6.0 { 6.0 - (36.0 - (6.0 - x).powi(2)).sqrt() } else { 0.0 };
-    let steps = 200_000;
-    let across: f64 = (0..steps)
-        .map(|i| (f64::from(i) + 0.5) * 10.0 / f64::from(steps))
-        .map(|x| deep(x).max(deep(10.0 - x)) * 10.0 / f64::from(steps))
-        .sum();
-    assert!((taken - 40.0 * across).abs() < 1e-3, "{taken} for {}", 40.0 * across);
+    let why = refused(&mut d, both, FeatureKind::Fillet);
+    let (_, sides) = why.split_once(&format!("radius limit 5 mm{BLENDS_MEET} at ")).unwrap_or_else(|| panic!("{why}"));
+    assert_eq!(sides.matches("Side of").count(), 2, "{why}");
 }
 
 /// A hole 5 mm in from the front top edge of a plate 10 thick. What is in the way of a blend

@@ -363,13 +363,26 @@ fn what_was_added_to_a_model_element_goes_with_it() {
     let own = text(&a, Format::Mjcf);
     let pair = "<connect body1=\"upper\" body2=\"palm\"";
     keep(&mut a, Format::Mjcf, &own.replace(pair, &format!("{pair} solref=\"0.01 1\"")));
-    assert_eq!(text(&a, Format::Mjcf).matches("solref").count(), 2);
+    assert_eq!(text(&a, Format::Mjcf).matches("solref=\"0.01 1\"").count(), 2);
     // The other loop's constraints are of one of the same bodies, and take nothing.
     a.links.pop();
     a.joints.pop();
     a.loops.pop();
     let out = text(&a, Format::Mjcf);
-    assert!(out.contains("body2=\"fore\" anchor") && !out.contains("solref"), "{out}");
+    assert!(out.contains("body2=\"fore\" anchor") && !out.contains("solref=\"0.01 1\""), "{out}");
+}
+
+#[test]
+fn a_files_own_softness_of_equality_constraints_stands_in_the_exports_place() {
+    let mut a = arm();
+    let own = text(&a, Format::Mjcf);
+    assert!(own.contains("<equality solref=\"0.004 1\""), "{own}");
+    assert_eq!(keep(&mut a, Format::Mjcf, &own), "");
+    assert!(a.extras.is_empty(), "{:?}", a.extras);
+    assert_eq!(keep(&mut a, Format::Mjcf, &swap(&own, "0.004 1", "0.02 1")), "");
+    let out = text(&a, Format::Mjcf);
+    assert!(out.contains("solref=\"0.02 1\"") && !out.contains("0.004 1"), "{out}");
+    assert_eq!(out.matches("<equality solref").count(), 1, "{out}");
 }
 
 #[test]

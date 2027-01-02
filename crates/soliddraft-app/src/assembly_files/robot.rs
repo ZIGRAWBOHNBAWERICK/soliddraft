@@ -99,12 +99,10 @@ pub(crate) fn export_to(state: &mut AppState, path: &Path, over: &Over) {
     }
 }
 
-/// Reads an edited URDF or MJCF file back into the assembly's simulator values.
+/// Reads an edited robot file back into the assembly's simulator values.
 pub(crate) fn read_values(state: &mut AppState, name: &str, bytes: &[u8]) {
     let Some(s) = state.assembly.session.as_mut() else { return };
-    let read = std::str::from_utf8(bytes)
-        .map_err(|_| format!("{name} is not a text file"))
-        .and_then(|text| weigh(|w| export::read_values_from(&mut s.doc, Path::new(name), text, w)));
+    let read = weigh(|w| export::read_values_from(&mut s.doc, Path::new(name), bytes, w));
     match read {
         Ok(read) => {
             let mut said = read.words();
@@ -351,7 +349,8 @@ pub(crate) fn show(ctx: &egui::Context, state: &mut AppState) {
                 asks.push(Ask::Export(dialog.format));
             }
             let read = ui.add_enabled(ready, egui::Button::new("Read values…"));
-            if read.on_hover_text("Read simulator values back from an edited URDF or MJCF file").clicked() {
+            if read.on_hover_text("Read simulator values back from an edited URDF, MJCF, SDF or OpenUSD file").clicked()
+            {
                 asks.push(Ask::Read);
             }
         });

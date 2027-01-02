@@ -381,29 +381,40 @@ impl ReadBack {
     }
 }
 
-/// Reads an edited URDF or MJCF file back: where it says something else of the links and
-/// joints it holds than SolidDraft's own export would now, that replaces what the assembly
-/// stored for them. One undo step.
+/// Reads an edited URDF, MJCF, SDF or OpenUSD file back: where it says something else of
+/// the links and joints it holds than SolidDraft's own export would now, that replaces
+/// what the assembly stored for them. One undo step.
 pub fn read_values(doc: &mut AssemblyDocument, path: &Path, weigh: &Weigh) -> Result<ReadBack, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    read_values_from(doc, path, &text, weigh)
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    read_values_from(doc, path, &bytes, weigh)
 }
 
 /// [`read_values`] of a file already read, `path` naming it.
 pub fn read_values_from(
     doc: &mut AssemblyDocument,
     path: &Path,
-    text: &str,
+    bytes: &[u8],
     weigh: &Weigh,
 ) -> Result<ReadBack, String> {
-    let root = super::xml::root_tag(text).map_err(|e| format!("the file cannot be read: {e}"))?;
-    let format = match root.as_str() {
-        "robot" => Format::Urdf,
-        "mujoco" => Format::Mjcf,
-        _ => return Err("read values from a URDF or MJCF robot file".into()),
+    let ending = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
+    let usd = matches!(ending.as_str(), "usd" | "usda" | "usdc" | "usdz") || bytes.starts_with(b"#usda");
+    let (a, edited) = if usd {
+        let a = articulate(doc, weigh)?;
+        let edited = super::usd_read::read(&a, bytes, path)?;
+        (a, edited)
+    } else {
+        let text = std::str::from_utf8(bytes).map_err(|_| format!("{} is not a text file", path.display()))?;
+        let root = super::xml::root_tag(text).map_err(|e| format!("the file cannot be read: {e}"))?;
+        let format = match root.as_str() {
+            "robot" => Format::Urdf,
+            "mujoco" => Format::Mjcf,
+            "sdf" => Format::Sdf,
+            _ => return Err("read values from a URDF, MJCF, SDF or OpenUSD robot file".into()),
+        };
+        let a = articulate(doc, weigh)?;
+        let edited = overlay::read(&a, format, text, path)?;
+        (a, edited)
     };
-    let a = articulate(doc, weigh)?;
-    let edited = overlay::read(&a, format, text, path)?;
     let [links, joints] = edited.given;
     store(doc, &a, edited.links, edited.joints, edited.file)?;
     Ok(ReadBack { links, joints, notes: edited.notes })

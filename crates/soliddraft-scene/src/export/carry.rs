@@ -87,6 +87,11 @@ pub(super) fn listed(mut lines: Vec<String>) -> String {
     format!("{}{and}", lines.join("; "))
 }
 
+/// What a read says of the values of a file it could not read.
+pub(super) fn unreadable(found: Vec<String>) -> String {
+    format!("these values in the file could not be read, so what is stored was kept: {}", listed(found))
+}
+
 /// The stored values a file of `format` leaves out.
 pub(super) fn notes(a: &Articulation, format: Format) -> Option<String> {
     let mut lines = Vec::new();

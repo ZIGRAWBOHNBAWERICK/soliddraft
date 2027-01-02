@@ -33,6 +33,7 @@ mod shapes;
 mod shown;
 mod solids;
 mod stl;
+mod subdivide;
 mod urdf;
 mod usd;
 mod usd_files;
@@ -159,6 +160,8 @@ pub struct Scene {
     pub nodes: Vec<Node>,
     /// The meshes bodies use.
     pub meshes: Vec<Mesh>,
+    /// The control meshes of the subdivision surfaces among `meshes`, by mesh index.
+    pub cages: BTreeMap<usize, SubdivisionCage>,
     /// The materials bodies use.
     pub materials: Vec<Material>,
     /// The images the materials' textures show.
@@ -220,6 +223,16 @@ pub struct Mesh {
     /// A material per triangle, for a mesh whose faces do not share one. It takes the
     /// place of the body's material.
     pub face_materials: Option<Vec<Option<usize>>>,
+}
+
+/// The control mesh of a Catmull-Clark surface: one closed body of four-sided faces, which
+/// the engine's freeform faces follow.
+#[derive(Clone, Debug)]
+pub struct SubdivisionCage {
+    /// The points, in the frame of the mesh it refines to.
+    pub points: Vec<DVec3>,
+    /// The faces, counter-clockwise seen from outside.
+    pub faces: Vec<[u32; 4]>,
 }
 
 /// A solid of the file as a part.
@@ -382,6 +395,7 @@ impl Scene {
                 hidden: false,
             }],
             meshes: Vec::new(),
+            cages: BTreeMap::new(),
             materials: Vec::new(),
             images: Vec::new(),
             breps: Vec::new(),
@@ -609,10 +623,14 @@ impl Scene {
         // Meshes no body uses are dropped, the rest renumbered in first-use order.
         let mut used = vec![usize::MAX; self.meshes.len()];
         let mut meshes = Vec::new();
+        let mut cages = std::mem::take(&mut self.cages);
         for node in &mut self.nodes {
             if let Some(b) = &mut node.body {
                 if used[b.mesh] == usize::MAX {
                     used[b.mesh] = meshes.len();
+                    if let Some(cage) = cages.remove(&b.mesh) {
+                        self.cages.insert(meshes.len(), cage);
+                    }
                     meshes.push(std::mem::take(&mut self.meshes[b.mesh]));
                 }
                 b.mesh = used[b.mesh];
@@ -648,6 +666,9 @@ impl Scene {
                     *v = r * *v;
                 }
             }
+        }
+        for cage in self.cages.values_mut() {
+            cage.points.iter_mut().for_each(|p| *p = c.transform_point3(*p));
         }
         for b in &mut self.breps {
             b.to_root = c * b.to_root;

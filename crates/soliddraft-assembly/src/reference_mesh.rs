@@ -15,7 +15,10 @@
 //! - `surface.bin` (required when `mesh.json` names it): the materials, texture
 //!   coordinates and images of a mesh that has textures or several materials, as
 //!   [`Surface::encode`] writes them. A version that does not know it refuses the file
-//!   rather than dropping the textures on its next save.
+//!   rather than dropping the textures on its next save;
+//! - `cage.json` (required when `mesh.json` names it): the control cage of a mesh that was
+//!   a subdivision surface, as a freeform feature saves one, in millimetres in the body's
+//!   own frame.
 //!
 //! The semantic hash covers `mesh.json`, which names the mesh's hash, so a changed mesh
 //! is a new revision. The geometry hash is the mesh's hash alone. An assembly keeps the
@@ -27,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use soliddraft_document::manifest::{self, Entry, Manifest, Package, Section};
 use soliddraft_document::{ContentHash, DocKind, DocumentId, EnvelopeError, kind::format_major};
+use soliddraft_kernel_api::Cage;
 
 use crate::file::{FileError, RefCopy};
 use crate::mesh::DisplayMesh;
@@ -40,6 +44,8 @@ pub const TRUTH: &str = "mesh.json";
 pub const MESH: &str = "mesh.bin";
 /// The surface entry.
 pub const SURFACE: &str = "surface.bin";
+/// The cage entry.
+pub const CAGE: &str = "cage.json";
 /// What made the mesh, as its display copy records it.
 pub const MADE_BY: &str = "import";
 
@@ -61,6 +67,9 @@ pub struct MeshTruth {
     /// The BLAKE3 hash of `surface.bin`, for a mesh that has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface: Option<ContentHash>,
+    /// The BLAKE3 hash of `cage.json`, for a subdivision surface with a cage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cage: Option<ContentHash>,
 }
 
 /// Where a mesh reference body came from.
@@ -87,6 +96,8 @@ pub struct MeshDocument {
     pub mesh: DisplayMesh,
     /// The materials and textures, for a mesh that has them.
     pub surface: Option<Surface>,
+    /// The control cage of a subdivision surface.
+    pub cage: Option<Cage>,
     /// `mesh.bin`'s bytes, as written.
     bytes: Vec<u8>,
     /// `surface.bin`'s bytes, as written; empty without a surface.
@@ -107,9 +118,11 @@ impl MeshDocument {
                 vertices: mesh.positions.len() as u32,
                 triangles: mesh.triangle_count() as u32,
                 surface: None,
+                cage: None,
             },
             mesh,
             surface: None,
+            cage: None,
             bytes,
             surface_bytes: Vec::new(),
         }
@@ -121,6 +134,13 @@ impl MeshDocument {
         self.surface_bytes = surface.encode();
         self.truth.surface = Some(ContentHash::of_bytes(&self.surface_bytes));
         self.surface = Some(surface);
+        self
+    }
+
+    /// This body with the `cage` its surface subdivides.
+    pub fn with_cage(mut self, cage: Cage) -> MeshDocument {
+        self.truth.cage = Some(ContentHash::of_bytes(cage.to_json().as_bytes()));
+        self.cage = Some(cage);
         self
     }
 
@@ -144,6 +164,11 @@ impl MeshDocument {
             m.sections.push(Section::required(SURFACE));
             entries.push(Entry::new(SURFACE, self.surface_bytes.as_slice()));
         }
+        let cage = self.cage.as_ref().map(Cage::to_json);
+        if let Some(cage) = &cage {
+            m.sections.push(Section::required(CAGE));
+            entries.push(Entry::new(CAGE, cage.as_bytes()));
+        }
         Ok(manifest::write_package(&m, &entries)?)
     }
 
@@ -160,7 +185,7 @@ impl MeshDocument {
             .manifest()
             .cloned()
             .ok_or_else(|| EnvelopeError::Unsupported("not a SolidDraft mesh reference: no manifest".into()))?;
-        m.check(DocKind::Mesh, 1, &[TRUTH, MESH, SURFACE])?;
+        m.check(DocKind::Mesh, 1, &[TRUTH, MESH, SURFACE, CAGE])?;
         let json = package.read(TRUTH)?.ok_or_else(|| EnvelopeError::Unsupported(format!("no {TRUTH}")))?;
         let truth: MeshTruth = serde_json::from_slice(&json)?;
         if format_major(&truth.format, "soliddraft-mesh") != Some(1) {
@@ -190,7 +215,16 @@ impl MeshDocument {
             }
             surface = Some(read);
         }
-        Ok(MeshDocument { id: m.id, truth, mesh, surface, bytes, surface_bytes })
+        let mut cage = None;
+        if let Some(named) = &truth.cage {
+            let bytes = package.read(CAGE)?.ok_or_else(|| EnvelopeError::Unsupported(format!("no {CAGE}")))?;
+            if ContentHash::of_bytes(&bytes) != *named {
+                return Err(damaged(format!("{CAGE} is not the cage {TRUTH} names; the file is damaged")));
+            }
+            let text = std::str::from_utf8(&bytes).map_err(|e| damaged(format!("{CAGE}: {e}")))?;
+            cage = Some(Cage::from_json(text).map_err(|e| damaged(format!("{CAGE}: {e}")))?);
+        }
+        Ok(MeshDocument { id: m.id, truth, mesh, surface, cage, bytes, surface_bytes })
     }
 
     /// Reads a file.

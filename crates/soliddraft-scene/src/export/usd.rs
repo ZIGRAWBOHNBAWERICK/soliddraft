@@ -275,7 +275,7 @@ fn rigid_body(x: &mut String, a: &Articulation, root: &str, looks: &str, i: usiz
 }
 
 /// The drives a joint takes: the freedoms a controller moves.
-fn drives(motion: JointMotion) -> &'static [&'static str] {
+pub(super) fn drives(motion: JointMotion) -> &'static [&'static str] {
     match motion {
         JointMotion::Revolute | JointMotion::Screw { .. } => &["angular"],
         JointMotion::Prismatic => &["linear"],
@@ -409,6 +409,8 @@ fn layer(a: &Articulation, textures: &str) -> String {
     let _ = writeln!(x, "    doc = \"Written by SolidDraft from the assembly {}\"", escape(&a.name));
     let _ = writeln!(x, "    kilogramsPerUnit = 1\n    metersPerUnit = 1\n    upAxis = \"Z\"\n)\n");
     let _ = writeln!(x, "def Xform \"{root}\" (\n    prepend apiSchemas = [\"PhysicsArticulationRootAPI\"]\n)\n{{");
+    // The assembly the links' and joints' ids are of.
+    let _ = writeln!(x, "    custom string soliddraft:robot = \"{}\"", escape(&a.document));
     let scope = "Looks";
     let looks = format!("/{root}/{scope}");
     for i in 1..a.links.len() {

@@ -331,10 +331,10 @@ USD is read at the stage's start time code, which is the default value wherever 
 | `orientation` | `leftHanded` turns the winding; authored normals keep their direction |
 | `normals`, `primvars:normals` | read, indexed or not, per vertex, face, corner or constant |
 | `holeIndices` | hole faces are not drawn; a mesh that is all holes is left out |
-| `subdivisionScheme` | `none` and `bilinear` are the polygons; `catmullClark` (USD's default when a mesh names none) and `loop` are read as flat facets, their control polygons, and the record names the meshes |
+| `subdivisionScheme` | `none` and `bilinear` are the polygons. `catmullClark`, USD's default when a mesh names none, and `loop` are subdivided with their creases, corners and `interpolateBoundary`, and the points are put on the limit surface; the record names the meshes that took the default. A mesh that cannot be subdivided, such as one with three faces on an edge, stays as its control polygons and is named. A closed `catmullClark` surface with no crease keeps its cage, and Convert to solid gives it a [freeform part](assemblies.md#convert-to-solid) |
 | `GeomSubset` materials | each face takes its subset's material |
 | `primvars:st` and `UsdPrimvarReader`, `UsdTransform2d` | texture coordinates, baked with the transform |
-| `BrepArray`, `PrelimBrep`, `UsdSolidBrepArray` | each solid becomes a part, with its material and its face subsets' colours; one that is no closed solid, or whose frame stretches, shears or mirrors it, is left out and named with the reason |
+| `BrepArray`, `PrelimBrep`, `UsdSolidBrepArray` | each solid becomes a part, with its material and its face subsets' colours; one that is no closed solid, or whose frame stretches, shears or mirrors it, is left out and named with the reason. A prim of one B-rep, as NVIDIA's [usd-brep](https://github.com/NVIDIA-Omniverse/usd-brep) writes it, is read too |
 | `primvars:displayColor`, `displayOpacity` | a constant colour is the body's colour when no material it can read is bound; other interpolations give a note |
 | materials | UsdPreviewSurface and OmniPBR with their textures; any other surface gives a note, as do an input fed by another shader and the inputs not read (`opacityThreshold`, `clearcoat`, `specularColor`, `ior`, `displacement`, OmniPBR opacity and emission) |
 | root prims beside the default prim | left out, named, except a material library |

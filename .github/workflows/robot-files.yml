@@ -1,13 +1,17 @@
 name: Robot export readers
 
 # The robot export read by programs that are not SolidDraft: MuJoCo, urdfdom, libsdformat and
-# NVIDIA's USD validator (ci/check-robot-files.py). It runs on a change to what writes the
-# files or reads them, every night, on release branches and by hand.
+# NVIDIA's USD validator (ci/check-robot-files.py), and the arm and gripper run under control
+# in MuJoCo with the app's live link on (ci/simulate-robot.py). It runs on a change to what
+# writes the files or reads them, every night, on release branches and by hand.
 on:
   pull_request:
     paths:
       - .github/workflows/robot-files.yml
       - ci/check-robot-files.py
+      - ci/simulate-robot.py
+      - crates/soliddraft-app/src/assembly_files/**
+      - crates/soliddraft-app/tests/live_link_simulator.rs
       - ci/downloads.json
       - crates/soliddraft-scene/**
       - crates/soliddraft-assembly/**
@@ -35,7 +39,7 @@ jobs:
   robot-files:
     name: Robot files in MuJoCo, URDF, SDF and USD readers
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,3 +76,8 @@ jobs:
           python3 ci/fetch.py pip robot-readers "$RUNNER_TEMP/readers/bin/python"
       - name: Read every file
         run: '"$RUNNER_TEMP/readers/bin/python" ci/check-robot-files.py "$RUNNER_TEMP/robot-files"'
+      - name: Run the arm and gripper under control, with the live link on
+        run: |
+          export SD_ROBOT_PROOF="$RUNNER_TEMP/robot-files"
+          export SD_SIMULATOR="$RUNNER_TEMP/readers/bin/python"
+          cargo test --locked -p soliddraft-app --test suite live_link_simulator:: -- --nocapture

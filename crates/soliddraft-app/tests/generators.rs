@@ -8,6 +8,7 @@
 mod ribbon;
 
 use std::f64::consts::PI;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use egui_kittest::kittest::Queryable;
@@ -18,9 +19,10 @@ use soliddraft_app::document::Document;
 use soliddraft_app::generators::{self, sizes};
 use soliddraft_app::script;
 use soliddraft_app::state::AppState;
-use soliddraft_assembly::Placement;
+use soliddraft_assembly::{KernelSource, Placement};
 use soliddraft_assistant::Caller;
 use soliddraft_assistant::tools::call_checked;
+use soliddraft_kernel_catallax::CatallaxKernel;
 
 fn state() -> AppState {
     // The app is its own script engine, and this process is the test runner.
@@ -1235,4 +1237,91 @@ fn a_turned_cut_the_common_part_and_a_thread_are_commands_and_script_lines() {
     tool(&mut common, "thread", json!({ "feature": "Thread1", "size": 8, "pitch": 1, "length": 25 }));
     let source = common.doc.model().script().unwrap().source.clone();
     assert!(source.contains("length: 25"), "{source}");
+}
+
+/// A part's volume and the names of its faces.
+fn shape(part: &soliddraft_model::Document) -> (f64, Vec<String>) {
+    let mut volume = 0.0;
+    let mut faces = Vec::new();
+    for (_, body) in part.live_bodies() {
+        volume += part.kernel().mass_properties(body).unwrap().volume.without_mark();
+        for face in &part.kernel().topology(body).unwrap().faces {
+            faces.push(serde_json::to_string(&part.face_ref(face.id).unwrap()).unwrap());
+        }
+    }
+    faces.sort();
+    (volume, faces)
+}
+
+/// An assembly with a gear in it, which is then placed again, joined by a washer, moved,
+/// patterned and taken back step by step. `after` runs when each of these is done.
+fn gear_rearranged(folder: &std::path::Path, kernel: &Arc<CatallaxKernel>, mut after: impl FnMut(&str, &mut AppState)) {
+    std::fs::create_dir_all(folder).unwrap();
+    script::use_engine(env!("CARGO_BIN_EXE_soliddraft-app"));
+    let mut state = AppState::new(Document::new("Part1", kernel.clone()));
+    assembly::apply(&mut state, AssemblyAction::New);
+    assembly::apply(&mut state, AssemblyAction::Save(Some(folder.join("gears.dwasm"))));
+    state.assembly.active = true;
+    place(&mut state, "gear", 1);
+    after("placed", &mut state);
+    place(&mut state, "gear", 2);
+    after("placed again", &mut state);
+    place(&mut state, "washer", 3);
+    after("another part placed", &mut state);
+    let session = state.assembly.session.as_ref().unwrap();
+    let gear = session.doc.table().path(session.components()[0]);
+    assembly::apply(&mut state, AssemblyAction::SetFixed(Some(gear.clone()), false));
+    let to = Placement::new(glam::DQuat::from_rotation_z(0.4), glam::DVec3::new(300.0, 20.0, 5.0));
+    assembly::apply(&mut state, AssemblyAction::Place(gear.clone(), to));
+    after("moved", &mut state);
+    let row =
+        json!({ "paths": [gear.to_string()], "kind": "linear", "direction": [0, 1, 0], "spacing": 100, "count": 3 });
+    tool(&mut state, "assembly_pattern", row);
+    after("patterned", &mut state);
+    for step in ["pattern undone", "move undone", "float undone", "washer undone"] {
+        assembly::apply(&mut state, AssemblyAction::Undo);
+        after(step, &mut state);
+    }
+}
+
+/// The built part the first component shows, as a click on one of its faces asks for it.
+fn built(state: &mut AppState, kernel: &Arc<CatallaxKernel>) -> Arc<Mutex<soliddraft_model::Document>> {
+    let session = state.assembly.session.as_mut().unwrap();
+    let placed = session.components()[0];
+    let definition = session.doc.table().definition(placed);
+    session.doc.exact(definition, &KernelSource::new(kernel.clone())).unwrap()
+}
+
+#[test]
+fn a_gear_that_is_placed_again_moved_or_copied_is_not_built_again() {
+    let folder = std::env::temp_dir().join(format!("soliddraft-gear-builds-{}", std::process::id()));
+    let kernel = Arc::new(CatallaxKernel::with_operation_log());
+    let extruded = |kernel: &CatallaxKernel| {
+        let log = kernel.take_diagnostics().unwrap();
+        log["calls"].as_array().unwrap().iter().filter(|call| call["operation"] == "extrude").count()
+    };
+    gear_rearranged(&folder, &kernel, |what, state| {
+        // Making a part builds it, once. Nothing after that does.
+        let made = usize::from(what == "placed" || what == "another part placed");
+        built(state, &kernel);
+        assert_eq!(extruded(&kernel), made, "{what}");
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+#[test]
+fn the_kept_gear_is_the_one_its_file_builds() {
+    let folder = std::env::temp_dir().join(format!("soliddraft-gear-kept-{}", std::process::id()));
+    let kernel = Arc::new(CatallaxKernel::with_operation_log());
+    let mut fresh = None;
+    gear_rearranged(&folder, &kernel, |what, state| {
+        let (volume, faces) = fresh.get_or_insert_with(|| {
+            let file = std::fs::read(folder.join("Spur gear.dwprt")).unwrap();
+            shape(&soliddraft_model::Document::from_bytes(&file, soliddraft_app::startup::kernel()).unwrap())
+        });
+        let kept = shape(&built(state, &kernel).lock().unwrap());
+        close(kept.0, *volume, what);
+        assert_eq!(&kept.1, faces, "{what}");
+    });
+    std::fs::remove_dir_all(&folder).unwrap();
 }

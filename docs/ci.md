@@ -19,6 +19,8 @@ Every input is optional. `packages` runs Clippy on those packages, all targets, 
 
 `merge.yml` runs on every pull request and every push to `main`. Its last job, `Merge gate`, is the one check a merge needs. [Testing](testing.md) says what it tests and why. It has three jobs: `ci/run lint`; every quick test, shared by two machines, through `ci/merge-tests.py run`; and five journeys in Chrome through `ci/browser-journeys.py`. The tests build without optimisation, which compiles in a third of the time. The Rust caches come from pushes to `main`; after a dependency changes, the first run builds without them and takes longer.
 
+The three jobs run on boat-large while the repository variable `USE_BOAT` is `true`, and on `ubuntu-latest` otherwise. Only runs that `BohnBawerick` started and triggered in this repository reach boat, and a pull request also has to be their own, from a branch of this repository. The gate always runs on GitHub. No health check comes first: if boat does not take jobs, set `USE_BOAT=false` and run again.
+
 To run it locally:
 
 ```sh

@@ -4,6 +4,7 @@ import json
 import pathlib
 import re
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -39,7 +40,7 @@ def good():
     ]
     # Through text, so that no two places share one object.
     return json.loads(json.dumps({
-        'declared': {'solids': 1, 'surfaces': 0, 'uncertainty': 1e-5}, 'stopped': None, 'stages': stages,
+        'declared': {'solids': 1, 'shells': [], 'sets': False, 'uncertainty': 1e-5}, 'stopped': None, 'stages': stages,
         'occ': {'stopped': None, 'source': {'solids': [SOLID], 'loose_faces': 0}, 'whole': None, 'parts': {'0': {
             'part': {'solids': [SOLID], 'loose_faces': 0}, 'hole': {'solids': [SOLID | {'volume': 990.0, 'faces': 9}]},
             'drilled': [{'volume': 1000.0, 'cut': 10.0, 'shared': 10.0, 'front': 25.0}],
@@ -48,6 +49,315 @@ def good():
 
 def stage(facts, name):
     return next(s for s in facts['stages'] if s['stage'] == name)
+
+
+def two():
+    """A part of two bodies, the second 50 mm along, that has every point."""
+    facts = good()
+    for name in ('measured', 'reopened', 'hole', 'hole-reopened'):
+        bodies = stage(facts, name)['bodies']
+        bodies.append(moved(copy.deepcopy(BODY), 50.0) | {'body': 1})
+    for solids in (facts['occ']['source']['solids'], facts['occ']['parts']['0']['part']['solids'],
+                   facts['occ']['parts']['0']['hole']['solids']):
+        solids.append(moved(copy.deepcopy(SOLID), 50.0))
+    facts['occ']['parts']['0']['drilled'].append(dict(facts['occ']['parts']['0']['drilled'][0]))
+    facts['declared']['solids'] = 2
+    stage(facts, 'opened')['solids'] = 2
+    return facts
+
+
+def moved(body, by):
+    """A body or a reading of one, `by` mm along x."""
+    for at in (body, body.get('placed')):
+        if at:
+            at['centre'] = [at['centre'][0] + by, *at['centre'][1:]]
+            at['box'] = [[p[0] + by, *p[1:]] for p in at['box']]
+    if 'centres' in body:
+        body['centres'] = [body['centre']]
+    return body
+
+
+def shown(facts, change, body=0):
+    """Changes a body the same way in all SolidDraft said of it, as a fault of its reader would."""
+    for one in facts['stages']:
+        if one['stage'] in ('measured', 'reopened', 'hole', 'hole-reopened'):
+            for each in one['bodies']:
+                if each['body'] == body:
+                    change(each)
+
+
+def written(facts, change, body=0):
+    """Changes what OpenCASCADE reads of a body in the written file, as a fault of the writer would."""
+    change(facts['occ']['parts']['0']['part']['solids'][body])
+
+
+def times(what, by):
+    return lambda body: body.update({what: body[what] * by})
+
+
+def along(by):
+    return lambda body: moved(body, by)
+
+
+def source(facts, body=0):
+    return facts['occ']['source']['solids'][body]
+
+
+def unsure(what, share):
+    """OpenCASCADE's doubt of a source volume: 'volume_error' or 'spread'."""
+    return lambda f: source(f).update({what: share * source(f)['volume']})
+
+
+def sheet(body, faces=1):
+    return {'body': body, 'solid': False, 'faces': faces, 'edges': 4, 'unmeasured': 'no volume',
+            'tolerance': {'exact': True}}
+
+
+def with_sheets(facts, faces, shells, loose=None):
+    """SolidDraft's surface bodies of these face counts, beside a file whose surface models have
+    shells of those, with what OpenCASCADE reads of it all."""
+    facts['declared']['shells'] = list(shells)
+    stage(facts, 'opened')['surfaces'] = len(faces)
+    for name in ('measured', 'reopened'):
+        stage(facts, name)['bodies'] += [sheet(1 + i, count) for i, count in enumerate(faces)]
+    facts['occ']['source']['loose_faces'] = sum(shells) if loose is None else loose
+    facts['occ']['parts']['0']['part']['loose_faces'] = sum(faces)
+    return facts
+
+
+class Planted(unittest.TestCase):
+    """The faults planted by the check of this score, each of which once kept its point."""
+
+    def judged(self, facts=None, prepare=None, fault=None, key=None):
+        facts = facts or good()
+        if prepare:
+            prepare(facts)
+        points, why = score.judge(copy.deepcopy(facts), key)
+        self.assertEqual((False in points.values(), why), (False, {}) if not prepare else (False, why), 'before the fault')
+        fault(facts)
+        return score.judge(facts, key)
+
+    def lost(self, item, facts=None, prepare=None, fault=None, key=None):
+        points, why = self.judged(facts, prepare, fault, key)
+        self.assertIs(points[item], False, (points, why))
+        return why[item]
+
+    def test_a_doubt_about_a_volume_excuses_nothing_outside_it(self):
+        error, spread = unsure('volume_error', 2e-3), unsure('spread', 2e-3)
+        half = lambda f: shown(f, times('volume', 0.5)) or written(f, times('volume', 0.5))
+        inside_out = lambda f: shown(f, times('volume', -1.0))
+        far = lambda by: lambda f: shown(f, along(by)) or written(f, along(by))
+        writes_half = lambda f: written(f, times('volume', 0.5)) or written(f, lambda s: s.update(volume_error=2.0))
+        for name, prepare, fault in (('half the volume', error, half), ('inside out', error, inside_out),
+                                     ('half the volume written', None, writes_half), ('100 mm off', spread, far(100)),
+                                     ('1 mm off', error, far(1))):
+            with self.subTest(name):
+                self.lost('shape', prepare=prepare, fault=fault)
+        # Inside the doubt nothing is said, either way.
+        points, why = self.judged(prepare=error, fault=lambda f: shown(f, times('volume', 1.0015)))
+        self.assertEqual((points['shape'], why), (None, {'unjudged': score.NO_VOLUME}))
+
+    def test_a_volume_that_is_plainly_wrong_is_lost(self):
+        self.assertEqual(self.lost('shape', fault=lambda f: shown(f, times('volume', -1.0))), 'a volume is below zero')
+        self.lost('shape', fault=lambda f: shown(f, times('area', 0.98)) or written(f, times('area', 0.98)))
+
+    def test_an_area_outside_both_readings_is_lost(self):
+        def meshed(facts):
+            one = source(facts)
+            one['meshed'] = {'volume': one['volume'], 'area': one['area'] * 1.006, 'centre': one['centre'],
+                             'inertia': one['inertia']}
+        self.lost('shape', prepare=meshed,
+                  fault=lambda f: shown(f, times('area', 0.5)) or written(f, times('area', 0.5)))
+
+    def test_a_body_written_elsewhere_is_seen_beside_one_whose_volume_is_unsure(self):
+        for name, fault in (('alone', lambda f: written(f, along(100), 1)),
+                            ('and the unsure one a little off',
+                             lambda f: written(f, times('volume', 1.0015)) or written(f, along(100), 1))):
+            with self.subTest(name):
+                why = self.lost('shape', facts=two(), prepare=unsure('volume_error', 2e-3), fault=fault)
+                self.assertEqual(why, score.WRITTEN_MOVED)
+
+    def test_the_errors_of_reading_and_writing_do_not_add_up(self):
+        self.lost('shape', fault=lambda f: shown(f, times('volume', 1.0009)) or written(f, times('volume', 1.0018)))
+
+    def test_a_writer_that_leaves_a_surface_body_out_is_seen(self):
+        facts = with_sheets(good(), [6], [6])
+        why = self.lost('shape', facts=facts, fault=lambda f: f['occ']['parts']['0']['part'].update(loose_faces=0))
+        self.assertEqual(why, 'the written STEP file leaves a loose surface out')
+
+    def test_a_face_lost_from_a_surface_body_is_seen_when_the_shell_is_closed(self):
+        facts = with_sheets(good(), [6], [6])
+        # OpenCASCADE takes the file's closed shell for a body too.
+        facts['occ']['source']['solids'].append(SOLID | {'shell': True, 'faces': 6, 'centres': [[50, 0, 0]]})
+        def one_less(f):
+            for name in ('measured', 'reopened'):
+                stage(f, name)['bodies'][1]['faces'] = 5
+            f['occ']['parts']['0']['part']['loose_faces'] = 5
+        self.assertEqual(self.lost('opens', facts=facts, fault=one_less), 'a face of a loose surface is left out')
+
+    def test_a_surface_face_is_counted_where_opencascade_fails_to_build_a_solid(self):
+        facts = with_sheets(good(), [6], [6])
+        facts['occ']['source'] = {'solids': [], 'loose_faces': 253}
+        points, why = score.judge(facts)
+        self.assertIs(points['opens'], True, why)
+        stage(facts, 'measured')['bodies'][1]['faces'] = 5
+        self.assertIs(score.judge(facts)[0]['opens'], False)
+
+    def test_a_loose_surface_in_a_set_of_curves_is_no_body_too_many(self):
+        facts = with_sheets(good(), [1], [], loose=1)
+        facts['declared']['sets'] = True
+        self.assertEqual(score.judge(facts)[1], {})
+
+    def test_two_shells_of_one_surface_model_are_two_bodies(self):
+        self.assertEqual(score.judge(with_sheets(good(), [1, 1], [1, 1]))[1], {})
+
+    def test_a_solid_in_the_place_of_a_surface_is_seen(self):
+        for name, faces in (('the same solid twice', 7), ('another solid', 6)):
+            with self.subTest(name):
+                facts = with_sheets(good(), [1], [1])
+                self.assertEqual(score.judge(facts)[1], {})
+                stage(facts, 'opened').update(solids=2, surfaces=0)
+                for stage_name in ('measured', 'reopened'):
+                    stage(facts, stage_name)['bodies'][1] = BODY | {'body': 1, 'faces': faces}
+                points, why = score.judge(facts)
+                self.assertEqual((points['opens'], why['opens']), (False, 'a solid the file does not have'))
+
+    def test_what_soliddraft_cannot_weigh_is_lost_whatever_opencascade_reads(self):
+        facts = good()
+        facts['occ']['source']['solids'] = []
+        def unweighed(f):
+            for name in ('measured', 'reopened'):
+                body = stage(f, name)['bodies'][0]
+                del body['volume']
+                body['unmeasured'] = 'The file does not say on which side the material is'
+        unweighed(facts)
+        points, why = score.judge(facts)
+        self.assertEqual((points['shape'], why['shape']), (False, 'The file does not say on which side the material is'))
+
+    def test_the_whole_assembly_is_checked_beside_a_body_that_is_not_judged(self):
+        def assembled(total):
+            facts = two()
+            unsure('volume_error', 2e-3)(facts)
+            shown(facts, times('volume', 1.0015))
+            mass = {'mass_properties': {'volume_mm3': total}}
+            facts['stages'].append({'stage': 'whole', 'mass': mass, 'reopened': mass, 'exported': {'ok': True}})
+            facts['occ']['whole'] = {'solids': copy.deepcopy(facts['occ']['source']['solids'])}
+            return score.judge(facts)[1]
+        self.assertEqual(assembled(2001.5), {'unjudged': score.NO_VOLUME})
+        self.assertEqual(assembled(1000.0).get('shape'), 'the whole assembly has another volume')
+
+
+class HeadBack(unittest.TestCase):
+    """The one named misread: only OpenCASCADE's reading of the source gives way."""
+    KEY = ('assemblies', 'HEAD_BACK')
+
+    def facts(self):
+        pin = score.KNOWN_MISREAD[self.KEY]
+        facts = good()
+        for name in ('measured', 'reopened'):
+            stage(facts, name)['bodies'][0].update(copy.deepcopy(pin))
+        stage(facts, 'drawn')['bodies'][0].update(volume=pin['volume'], area=pin['area'], box=pin['box'])
+        stage(facts, 'reopened')['drawn'][0].update(volume=pin['volume'], area=pin['area'], box=pin['box'])
+        for name in ('hole', 'hole-reopened'):
+            stage(facts, name)['bodies'][0].update(copy.deepcopy(pin) | {'volume': pin['volume'] - 10.0, 'faces': 9})
+        stage(facts, 'hole')['drawn'][0].update(volume=pin['volume'] - 10.0, area=pin['area'], box=pin['box'])
+        stage(facts, 'hole-reopened')['drawn'][0].update(volume=pin['volume'], area=pin['area'], box=pin['box'])
+        read = SOLID | copy.deepcopy(pin) | {'placed': copy.deepcopy(pin), 'centres': [pin['centre']]}
+        facts['occ']['source']['solids'] = [read | {'volume': 880933.0, 'area': 71281.0, 'spread': 213.0}]
+        parts = facts['occ']['parts']['0']
+        parts['part']['solids'] = [copy.deepcopy(read)]
+        parts['hole']['solids'] = [copy.deepcopy(read) | {'volume': pin['volume'] - 10.0}]
+        parts['drilled'][0].update(volume=pin['volume'])
+        return facts
+
+    def test_its_source_reading_is_replaced_by_what_its_surfaces_hold(self):
+        self.assertIs(score.judge(self.facts())[0]['shape'], False)
+        points, why = score.judge(self.facts(), self.KEY)
+        self.assertEqual((points['shape'], why), (True, {}))
+
+    def test_everything_soliddraft_shows_and_writes_is_still_held_to_it(self):
+        half = lambda what: lambda f: shown(f, times(what, 0.5)) or written(f, times(what, 0.5))
+        for name, fault in (('half the volume, written so', half('volume')), ('half the area', half('area')),
+                            ('100 mm off, written so', lambda f: shown(f, along(100)) or written(f, along(100))),
+                            ('only the written file 100 mm off', lambda f: written(f, along(100))),
+                            ('only the written volume 1% off', lambda f: written(f, times('volume', 1.01)))):
+            with self.subTest(name):
+                facts = self.facts()
+                fault(facts)
+                points, why = score.judge(facts, self.KEY)
+                self.assertIs(points['shape'], False, why)
+
+
+class Dimple(unittest.TestCase):
+    """A knob that OpenCASCADE reads as a dimple: only the box of its reading gives way."""
+    KEY = ('census', '00008579')
+
+    def facts(self):
+        box = score.KNOWN_MISREAD[self.KEY]['box']
+        facts = good()
+        for name in ('measured', 'reopened', 'hole', 'hole-reopened'):
+            stage(facts, name)['bodies'][0]['box'] = box
+        stage(facts, 'drawn')['bodies'][0]['box'] = box
+        for name in ('reopened', 'hole', 'hole-reopened'):
+            stage(facts, name)['drawn'][0]['box'] = box
+        # The source as OpenCASCADE reads it ends lower than its surfaces do.
+        low = [box[0], [box[1][0], box[1][1], 0.0]]
+        facts['occ']['source']['solids'] = [SOLID | {'box': low, 'placed': PLACE | {'box': low}}]
+        parts = facts['occ']['parts']['0']
+        for name in ('part', 'hole'):
+            reading = parts[name]['solids'][0]
+            reading.update(box=box, placed=PLACE | {'box': box})
+        return facts
+
+    def test_the_box_of_its_surfaces_stands_for_the_source(self):
+        self.assertIs(score.judge(self.facts())[0]['shape'], False)
+        points, why = score.judge(self.facts(), self.KEY)
+        self.assertEqual((points['shape'], why), (True, {}))
+
+    def test_a_dimple_written_or_shown_is_still_lost(self):
+        box = score.KNOWN_MISREAD[self.KEY]['box']
+        low = [box[0], [*box[1][:2], 0.0]]
+        written = lambda f: f['occ']['parts']['0']['part']['solids'][0].update(box=low, placed=PLACE | {'box': low})
+        seen = lambda f: stage(f, 'measured')['bodies'][0].update(box=low)
+        for name, fault in (('written', written), ('shown', seen)):
+            with self.subTest(name):
+                facts = self.facts()
+                fault(facts)
+                points, why = score.judge(facts, self.KEY)
+                self.assertIs(points['shape'], False, why)
+
+
+class Pairing(unittest.TestCase):
+    def test_a_broken_integral_does_not_pair_two_bodies_crosswise(self):
+        def at(x, wide, volume, **more):
+            place = {'centre': [x, 5.0, 5.0], 'box': [[x - wide, 0.0, 0.0], [x + wide, 10.0, 10.0]]}
+            return SOLID | place | {'placed': PLACE | place, 'volume': volume} | more
+        bodies = [BODY | at(0.0, 5, 1000.0), BODY | at(1.0, 6, 1200.0)]
+        # The integrals are off so far that by volume each is the other's; the boxes are not.
+        solids = [at(0.0, 5, 1190.0), at(1.0, 6, 1010.0)]
+        for body, solid in score.pairs(bodies, solids):
+            self.assertEqual(body['box'], solid['box'])
+
+    def test_a_centre_no_reading_witnesses_is_not_judged(self):
+        facts = good()
+        # Both readings of OpenCASCADE's put it elsewhere, and neither finds its volume.
+        source(facts).update(volume=1100.0, spread=200.0, centre=[5.1, 5.0, 5.0])
+        source(facts)['placed']['centre'] = [5.1, 5.0, 5.0]
+        points, why = score.judge(facts)
+        self.assertEqual((points['shape'], why), (None, {'unjudged': score.NO_VOLUME}))
+
+
+class Declared(unittest.TestCase):
+    def test_each_shell_of_a_surface_model_is_counted_with_its_faces(self):
+        text = """#1=SHELL_BASED_SURFACE_MODEL('two (shells), it''s',(#2,#3));
+            #2=OPEN_SHELL('',(#10,#11));#3=ORIENTED_CLOSED_SHELL('',*,#4,.F.);#4=CLOSED_SHELL('',(#12));
+            #5=FACE_BASED_SURFACE_MODEL('',(#6));#6=CONNECTED_FACE_SET('',(#13,#14,#15));
+            #7=GEOMETRIC_SET('',(#16));#8=MANIFOLD_SOLID_BREP('',#9);"""
+        with tempfile.TemporaryDirectory() as folder:
+            path = pathlib.Path(folder) / 'a.step'
+            path.write_text(text)
+            said = score.declared(path)
+        self.assertEqual((said['solids'], said['shells'], said['sets']), (1, [2, 1, 3], True))
 
 
 class Judgement(unittest.TestCase):
@@ -85,7 +395,7 @@ class Judgement(unittest.TestCase):
             return lambda f: f.update(stages=f['stages'][:count], stopped='drawing takes over 300 s')
         def surface(f, faces):
             sheet = {'body': 1, 'solid': False, 'faces': faces, 'edges': 4, 'unmeasured': 'no volume', 'tolerance': {'exact': True}}
-            f['declared'].update(surfaces=1)
+            f['declared'].update(shells=[faces])
             f['stages'][0].update(surfaces=1)
             f['occ']['source'].update(loose_faces=faces)
             f['occ']['parts']['0']['part'].update(loose_faces=faces)
@@ -101,14 +411,16 @@ class Judgement(unittest.TestCase):
             'a body written elsewhere': (lambda f: written('part')(f).update(moved), {'shape'}),
             'a body reopened elsewhere': (lambda f: stage(f, 'reopened')['bodies'][0].update(moved), {'reopens'}),
             'a drawing that lies elsewhere': (mesh(box=[[0.0, 0.0, 1.0], [10.0, 10.0, 11.0]]), {'draws'}),
-            'a loose surface left out': (lambda f: f['declared'].update(surfaces=1), {'opens'}),
+            'a loose surface left out': (lambda f: f['declared'].update(shells=[1]), {'opens'}),
             'a loose surface only OpenCASCADE tells of': (lambda f: f['occ']['source'].update(loose_faces=1), {'opens'}),
-            'a face of a loose surface left out': (lambda f: surface(f, 1) or f['occ']['source'].update(loose_faces=2), {'opens'}),
+            'a face of a loose surface left out': (lambda f: surface(f, 1) or f['declared'].update(shells=[2]), {'opens'}),
             'a loose surface not written': (lambda f: surface(f, 1) or f['occ']['parts']['0']['part'].update(loose_faces=0), {'shape'}),
             # The volumes agree within what they scatter: only the points tell.
             'a written file without its hole': (lambda f: f['occ']['parts']['0'].update(stray=0.4), {'hole'}),
             'a stop after opening': (stopped(1), set(score.ITEMS) - {'opens'}),
             'a missing body': (solids(2), {'opens', 'shape'}),
+            # 1% off: a wrong volume that no picture can show.
+            'a volume 1% off': (lambda f: f['occ']['source']['solids'][0].update(volume=1010.0), {'shape'}),
             'an assembly that stops before its parts': (
                 lambda f: stopped(1)(f) or f['stages'][0].update(kind='assembly') or [f['stages'][0].pop(k) for k in ('solids', 'surfaces')],
                 set(score.ITEMS)),
@@ -159,6 +471,91 @@ class Judgement(unittest.TestCase):
         self.assertIsNone(points['shape'])
         self.assertIn('unjudged', why)
 
+    def test_a_solid_opencascade_cannot_build_does_not_lose_the_loose_surfaces(self):
+        for surfaces in (0, 1):
+            facts = good()
+            facts['declared'].update(shells=[1] * surfaces)
+            stage(facts, 'opened').update(surfaces=surfaces)
+            if surfaces:
+                sheet = {'body': 1, 'solid': False, 'faces': 1, 'edges': 4, 'unmeasured': 'no volume',
+                         'tolerance': {'exact': True}}
+                stage(facts, 'measured')['bodies'].append(sheet)
+                stage(facts, 'reopened')['bodies'].append(sheet)
+            # OpenCASCADE failed to build the declared solid and left its faces loose.
+            facts['occ']['source'] = {'solids': [], 'loose_faces': 253}
+            points, why = score.judge(facts)
+            self.assertIs(points['opens'], True, why)
+            self.assertIsNone(points['shape'])
+            self.assertIn('unjudged', why)
+
+    def test_a_promoted_shell_count_opencascade_cannot_reconcile_is_not_lost(self):
+        facts = good()
+        facts['declared'].update(shells=[1, 1])
+        stage(facts, 'opened').update(solids=2, surfaces=1)
+        promoted = BODY | {'body': 1, 'volume': 1000.0, 'area': 600.0}
+        sheet = {'body': 2, 'solid': False, 'faces': 1, 'edges': 4, 'unmeasured': 'no volume',
+                 'tolerance': {'exact': True}}
+        for name in ('measured', 'reopened'):
+            stage(facts, name)['bodies'] = [BODY, promoted | {'faces': 1}, sheet]
+        one = SOLID | {'shell': True, 'faces': 1, 'volume': 1000.0, 'area': 600.0, 'centres': [[50, 0, 0]]}
+        # Two closed shells in OpenCASCADE where SolidDraft took one surface for a solid.
+        facts['occ']['source'] = {'solids': [SOLID, one, one], 'loose_faces': 2}
+        facts['occ']['parts']['0']['part'] = {'solids': [SOLID, SOLID | {'volume': 1000.0, 'area': 600.0}], 'loose_faces': 1}
+        points, why = score.judge(facts)
+        self.assertIs(points['opens'], True, why)
+        self.assertIsNone(points['shape'])
+        self.assertIn(score.NO_SHELLS, why.values())
+
+    def test_shell_faces_are_not_counted_as_loose_surface_faces(self):
+        facts = good()
+        facts['declared'].update(shells=[1, 1])
+        stage(facts, 'opened').update(solids=1, surfaces=2)
+        sheets = [{'body': 1, 'solid': False, 'faces': 1, 'edges': 4, 'unmeasured': 'no volume',
+                   'tolerance': {'exact': True}},
+                  {'body': 2, 'solid': False, 'faces': 1, 'edges': 4, 'unmeasured': 'no volume',
+                   'tolerance': {'exact': True}}]
+        for name in ('measured', 'reopened'):
+            stage(facts, name)['bodies'] = [BODY, *sheets]
+        shell = SOLID | {'shell': True, 'faces': 1, 'volume': 1000.0, 'area': 600.0}
+        facts['occ']['source'] = {'solids': [SOLID, shell], 'loose_faces': 3}
+        points, why = score.judge(facts)
+        self.assertIs(points['opens'], True, why)
+
+    def test_an_adaptive_volume_error_beyond_tolerance_is_unjudged_not_lost(self):
+        facts = good()
+        facts['occ']['source']['solids'][0].update(volume=1005.0, volume_error=6.0)
+        self.assertIsNone(score.judge(facts)[0]['shape'])
+        facts['occ']['source']['solids'][0].update(volume=1010.0, volume_error=1.0)
+        self.assertIs(score.judge(facts)[0]['shape'], False)
+
+    def test_a_written_volume_covered_by_the_source_spread_is_unjudged(self):
+        facts = good()
+        facts['occ']['source']['solids'][0].update(volume=1010.0, spread=20.0)
+        points, why = score.judge(facts)
+        self.assertIsNone(points['shape'])
+        self.assertIn(score.NO_VOLUME, why.values())
+        self.assertNotIn(score.WRITTEN_VOLUME, why.values())
+
+    def test_a_volume_that_ran_out_of_mesh_is_unjudged_not_lost(self):
+        facts = good()
+        facts['occ']['source']['solids'][0].update(volume=1010.0)
+        facts['occ']['fine_stopped'] = 'takes over 4096 MB'
+        points, why = score.judge(facts)
+        self.assertIsNone(points['shape'])
+        self.assertIn('unjudged', why)
+
+    def test_an_area_matching_one_opencascade_reading_while_they_disagree_is_not_lost(self):
+        facts = good()
+        facts['occ']['source']['solids'][0].update(
+            meshed={'volume': 1010.0, 'area': 610.0, 'centre': PLACE['centre'], 'inertia': PLACE['inertia']})
+        self.assertIs(score.judge(facts)[0]['shape'], True)
+        facts['stages'][2]['bodies'][0]['area'] = 605.0
+        stage(facts, 'reopened')['bodies'][0]['area'] = 605.0
+        facts['occ']['parts']['0']['part']['solids'][0]['area'] = 605.0
+        points, why = score.judge(facts)
+        self.assertIsNone(points['shape'])
+        self.assertIn(score.NO_AREA, why.values())
+
     def test_a_volume_that_moves_with_the_point_it_is_summed_about_is_no_witness(self):
         def judged(volume, spread):
             facts = good()
@@ -178,7 +575,7 @@ class Judgement(unittest.TestCase):
     def test_a_closed_shell_taken_for_a_solid_is_held_to_it(self):
         def shell(taken, volume=1000.0):
             def change(facts):
-                facts['declared'].update(solids=1, surfaces=1)
+                facts['declared'].update(solids=1, shells=[7])
                 facts['occ']['source'].update(solids=[SOLID, SOLID | {'shell': True}], loose_faces=7)
                 stage(facts, 'opened').update(solids=1 + taken, surfaces=1 - taken)
                 stage(facts, 'measured')['bodies'] = [BODY, BODY | {'body': 1, 'solid': taken, 'volume': volume}]
@@ -204,6 +601,35 @@ class Judgement(unittest.TestCase):
         paired = [(body['centre'][0], solid['centre'][0]) for body, solid in
                   score.pairs([at(5.0, 1000.0, BODY), at(55.0, 1001.0, BODY)], solids)]
         self.assertEqual(sorted(paired), [(5.0, 5.0), (55.0, 55.0)])
+
+    def test_a_written_body_is_meshed_to_be_compared_like_with_like(self):
+        def judged(written_volume):
+            facts = good()
+            source(facts).update(volume=1020.0, spread=30.0,
+                                 meshed={'volume': 1000.0, 'area': 600.0, 'centre': PLACE['centre'],
+                                         'inertia': PLACE['inertia']}, settled=True)
+            written(facts, lambda s: s.update(volume=1040.0))
+            written(facts, lambda s: s.update(meshed={'volume': written_volume, 'area': 600.0,
+                                                      'centre': PLACE['centre'], 'inertia': PLACE['inertia']}))
+            return score.judge(facts)[1].get('shape')
+        # The integral of the written file is off, and its mesh is that of the source.
+        self.assertIsNone(judged(1000.5))
+        self.assertEqual(judged(1010.0), score.WRITTEN_VOLUME)
+
+    def test_a_body_that_either_integral_places_is_in_place(self):
+        off = {'centre': [5.2, 5.0, 5.0]}
+        def judged(**more):
+            facts = good()
+            source(facts).update(off | more)
+            source(facts)['placed'] = PLACE | off
+            return score.judge(facts)[1].get('shape')
+        plain = {'volume': 1000.4, 'centre': PLACE['centre'], 'inertia': PLACE['inertia']}
+        self.assertEqual(judged(), score.MOVED)
+        self.assertIsNone(judged(plain=plain))
+        self.assertEqual(judged(plain=plain | off), score.MOVED)
+        # A mesh that lost faces is no witness against an integral that finds the body's volume.
+        mesh = {'volume': 700.0, 'area': 400.0, 'centre': [9.0, 5.0, 5.0], 'inertia': PLACE['inertia']}
+        self.assertIsNone(judged(plain=plain, meshed=mesh, settled=True))
 
     def test_the_mesh_is_the_witness_of_where_a_body_lies(self):
         off = {'centre': [5.2, 5.0, 5.0]}
@@ -293,14 +719,14 @@ class Judgement(unittest.TestCase):
         facts = good()
         facts['stages'][0]['problems'] = ["Body 2: This STEP body's surfaces could not be read. Body 3: It is open surfaces."]
         self.assertEqual(score.judge(facts)[1], {})
-        facts['declared']['surfaces'] = 1
+        facts['declared']['shells'] = [1]
         self.assertEqual(score.judge(facts)[1], {'opens': 'a loose surface is left out: It is open surfaces'})
 
     def test_an_answer_that_stops_keeps_what_was_said(self):
         said = score.heard([['reading', 'a.step'], ['source', {'solids': []}], ['whole', None], ['part', '0', {'solids': [1]}],
                             ['meshed', 0, 1], ['meshed', 0, 2]])
         self.assertEqual(said, {'source': {'solids': []}, 'whole': None, 'parts': {'0': {'part': {'solids': [1]}}},
-                                'meshed': {0: 2}, 'spread': {}, 'settled': {}})
+                                'meshed': {0: 2}, 'spread': {}, 'settled': {}, 'written': {}})
 
     def test_an_assembly_has_its_parts_where_the_file_has_them(self):
         facts = good()

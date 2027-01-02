@@ -973,6 +973,7 @@ impl AssemblyDocument {
             }
         }
         self.store = store;
+        self.keep_built(&old);
         self.table = s.table;
         self.table.refresh_bounds(&self.store);
         // Built now, on whatever thread opens the document, rather than on the first
@@ -982,13 +983,27 @@ impl AssemblyDocument {
         self.refs = s.refs;
         self.parents = s.parents;
         self.packages = lookup.packages.clone();
-        self.exact.clear();
         self.mechanism = None;
         self.changes = Changes { structure: true, ..Changes::default() };
         self.bvh = None;
         self.bvh_job = None;
         self.generation += 1;
         Ok(())
+    }
+
+    /// Takes the built parts of `old`'s definitions over to the ones of the new store that show
+    /// the same revision, configuration and cut. Placing, moving or copying a part then builds
+    /// nothing.
+    fn keep_built(&mut self, old: &DefinitionStore) {
+        for (i, part) in std::mem::take(&mut self.exact) {
+            if let Some(j) = self.store.find(&old.get(i).key) {
+                self.exact.insert(j, part);
+                let d = self.store.get_mut(j);
+                if d.state == LoadState::DisplayReady {
+                    d.state = LoadState::ExactReady;
+                }
+            }
+        }
     }
 
     fn start_loading(&mut self, lookup: Lookup) {
@@ -3290,14 +3305,15 @@ impl AssemblyDocument {
     ) -> Result<bool, MateRefusal> {
         self.assembly = candidate.assembly;
         self.out_of_place = None;
-        self.store = candidate.store;
+        let old = std::mem::replace(&mut self.store, candidate.store);
+        self.keep_built(&old);
+        self.exact.extend(candidate.exact);
         self.table = candidate.table;
         self.root = candidate.root;
         self.refs = candidate.refs;
         self.parents = candidate.parents;
         self.packages = candidate.packages;
         self.levels = None;
-        self.exact.clear();
         self.cut_shapes = candidate.cut_shapes;
         self.cut_meshes = candidate.cut_meshes;
         self.cut_states = candidate.cut_states;

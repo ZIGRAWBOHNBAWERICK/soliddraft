@@ -570,9 +570,11 @@ pub(crate) fn part_export_note(state: &mut AppState, path: &Path, result: Result
     match result {
         Ok(report) => {
             let kind = match &report {
-                // An approximate part's file says so in its summary; it is not over a tolerance
-                // it never claimed.
-                soliddraft_exchange::Report::Step(r) if !r.within_tolerance && r.approximate.is_none() => {
+                // A file whose distance from the part was not measured says so in its summary;
+                // it is not over a tolerance it never claimed.
+                soliddraft_exchange::Report::Step(r)
+                    if !r.within_tolerance && r.approximate.is_none() && !r.tolerant =>
+                {
                     NoteKind::Error
                 }
                 soliddraft_exchange::Report::Mesh(r) if !r.closed => NoteKind::Error,

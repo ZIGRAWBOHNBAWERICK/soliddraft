@@ -4218,6 +4218,29 @@ impl Kernel for CatallaxKernel {
         })
     }
 
+    fn export_step_as_opened(&self, bodies: &[BodyId]) -> KernelResult<Option<(Vec<BodyId>, StepExport)>> {
+        self.observe_export("export_step", || {
+            let mut held = Vec::new();
+            for &body in bodies {
+                if let Some(approximate) = self.approximate(body)? {
+                    held.push((body, approximate));
+                }
+            }
+            let mut untouched = held.iter().filter_map(|(body, held)| Some((*body, held.untouched_file()?)));
+            let Some((first, (file, places))) = untouched.next() else { return Ok(None) };
+            let (mut taken, mut places) = (vec![first], places.to_vec());
+            for (body, (of, own)) in untouched {
+                if std::sync::Arc::ptr_eq(of, file) {
+                    taken.push(body);
+                    places.extend_from_slice(own);
+                }
+            }
+            let write = || approximate::export_step_of_file(file, &places);
+            let (export, _) = lattice::export_allowance("export_step", write)?;
+            Ok(Some((taken, export)))
+        })
+    }
+
     fn export_step(&self, body: BodyId, options: &StepOptions) -> KernelResult<StepExport> {
         self.observe_export("export_step", || {
             let write = || match self.approximate(body)? {

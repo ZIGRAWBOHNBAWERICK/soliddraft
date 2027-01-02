@@ -118,7 +118,7 @@ impl Part {
     /// established.
     fn iges(&mut self) -> Vec<u8> {
         let (bytes, report) = self.export("iges");
-        assert!(report["report"].to_string().contains("not established"), "{report}");
+        assert!(report["report"].to_string().contains("was not measured"), "{report}");
         let bodies = self.state.doc.model().live_bodies();
         let faces: usize =
             bodies.iter().map(|&(_, body)| self.state.doc.kernel().topology(body).unwrap().faces.len()).sum();

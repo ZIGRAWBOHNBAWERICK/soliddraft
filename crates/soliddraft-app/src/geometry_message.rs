@@ -500,6 +500,11 @@ fn known(message: &str) -> Option<String> {
          different edges."
     } else if says(&["edit.work-stopgap"]) {
         "This change took too long to build and was stopped. Try a simpler change."
+    } else if says(&["numbers.operation-budget"]) && says(&["export_iges failed"]) {
+        // An export that ran out names the format asked for and one to try.
+        "IGES export reached its calculation limit, so export the part as STEP."
+    } else if says(&["numbers.operation-budget"]) && says(&["export_step failed"]) {
+        "STEP export reached its calculation limit, so export STL or try a simpler shape."
     } else if says(&["numbers.operation-budget"]) {
         "This operation reached its calculation limit. Try a simpler shape or suppress a feature."
     } else if says(&["measure.unsupported-pair", "measure.angle-domain"]) {
@@ -817,8 +822,17 @@ mod tests {
             "The fillets cannot meet at this corner, so round fewer edges."
         );
         assert_eq!(
-            for_user("export_step failed: numbers.operation-budget: operation work allowance exhausted"),
+            for_user("extrude failed: numbers.operation-budget: operation work allowance exhausted"),
             "This operation reached its calculation limit. Try a simpler shape or suppress a feature."
+        );
+        // An export that ran out names the format asked for and one that can be tried.
+        assert_eq!(
+            for_user("export_iges failed (status 0): numbers.operation-budget: operation work allowance exhausted"),
+            "IGES export reached its calculation limit, so export the part as STEP."
+        );
+        assert_eq!(
+            for_user("export_step failed (status 0): numbers.operation-budget: operation work allowance exhausted"),
+            "STEP export reached its calculation limit, so export STL or try a simpler shape."
         );
         assert_eq!(
             for_user("Cut-Extrude2: edit.work-stopgap: the edit did not finish within 1,000,000,000 work units"),

@@ -301,11 +301,16 @@ fn export_writes_every_body_in_step_and_never_drops_one() {
     }
     let soliddraft_exchange::Report::Step(report) = written.report else { panic!("not a STEP report") };
     assert_eq!((report.solids, report.faces), (2, 12));
-    assert_eq!(
-        doc.model().export_at(soliddraft_exchange::Format::Stl, Some(0.01)).unwrap_err(),
-        "Only one body can be exported at a time and this part has several, so \
-         combine them first or export STEP or IGES."
-    );
+    // A mesh file holds every body too, each closed by itself.
+    use soliddraft_exchange::{Format, Report};
+    for format in [Format::Stl, Format::ThreeMf, Format::Obj] {
+        let written = doc.model().export_at(format, Some(0.01)).unwrap();
+        let Report::Mesh(report) = written.report else { panic!("not a mesh report") };
+        assert_eq!((report.triangles, report.closed), (24, true), "{format:?}");
+        if format == Format::Stl {
+            assert_eq!(written.bytes.len(), 84 + 50 * 24);
+        }
+    }
 }
 
 #[test]
@@ -338,7 +343,7 @@ fn a_new_body_can_start_on_an_existing_bodys_face_without_joining_it() {
 }
 
 #[test]
-fn assemblies_show_both_bodies_and_drawings_explain_their_limit() {
+fn assemblies_and_drawings_show_both_bodies() {
     use soliddraft_assembly::source::{DisplaySource, KernelSource};
     let doc = pair();
     let bytes = doc.model().to_bytes().unwrap();
@@ -350,16 +355,45 @@ fn assemblies_show_both_bodies_and_drawings_explain_their_limit() {
         soliddraft_model::display::read(&bytes, soliddraft_tessellation::Level::Standard).unwrap().unwrap();
     assert_eq!(cached, mesh, "the assembly can also load both bodies from the part's cache");
     let state = soliddraft_app::state::AppState::new(doc);
-    let make = soliddraft_app::commands::get("make_drawing").unwrap();
-    assert!(!make.is_enabled(&state));
-    assert_eq!(
-        make.tip(&state),
-        "Only one body can be drawn at a time and this part has several, so combine them first."
-    );
-    assert_eq!(
-        soliddraft_app::drawing::create_drawing(&state, &soliddraft_app::drawing::NewDrawing::new()).err().unwrap(),
-        "Only one body can be drawn at a time and this part has several, so combine them first."
-    );
+    assert!(soliddraft_app::commands::get("make_drawing").unwrap().is_enabled(&state));
+
+    // The drawing of the part shows both blocks: 10 wide and 20 wide, on one centre.
+    let session = soliddraft_app::drawing::create_drawing(&state, &soliddraft_app::drawing::NewDrawing::new()).unwrap();
+    let context = soliddraft_app::drawing::part::PartContext::new(&state.doc).unwrap();
+    assert_eq!((context.bodies.len(), context.topology.faces.len(), context.topology.edges.len()), (2, 12, 24));
+    let faces: std::collections::HashSet<_> = context.topology.faces.iter().map(|face| face.id).collect();
+    let edges: std::collections::HashSet<_> = context.topology.edges.iter().map(|edge| edge.id).collect();
+    assert_eq!((faces.len(), edges.len()), (12, 24), "no two bodies share an id");
+    let front = &session.doc.drawing.sheets[0].views[0].geometry;
+    let mut across: Vec<f64> = front
+        .curves
+        .iter()
+        .map(|curve| kurbo::Shape::bounding_box(&curve.path))
+        .flat_map(|bounds| [bounds.x0, bounds.x1])
+        .collect();
+    across.sort_by(f64::total_cmp);
+    across.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+    // The sides of both: the narrower block's between the wider's.
+    assert_eq!(across.len(), 4, "{across:?}");
+    assert!(((across[3] - across[0]) - 2.0 * (across[2] - across[1])).abs() < 1e-6, "{across:?}");
+}
+
+#[test]
+fn a_drawing_of_a_part_shows_its_surface_bodies_too() {
+    use soliddraft_app::import::{Preview, commit};
+    let mut doc = Document::new("Solid and surface", soliddraft_app::startup::kernel());
+    block(&mut doc, 10.0, 10.0);
+    let surface = include_bytes!("data/surface-square.step").to_vec();
+    let preview = Preview::from_bytes(&doc, "surface-square.step", surface).unwrap();
+    commit(&mut doc, &preview).unwrap();
+    assert_eq!(doc.model().live_bodies().len(), 2);
+    let state = soliddraft_app::state::AppState::new(doc);
+    let session = soliddraft_app::drawing::create_drawing(&state, &soliddraft_app::drawing::NewDrawing::new()).unwrap();
+    let context = soliddraft_app::drawing::part::PartContext::new(&state.doc).unwrap();
+    assert_eq!((context.bodies.len(), context.topology.faces.len()), (2, 7));
+    // Every view is drawn, and keeps line work that an export takes.
+    let views = &session.doc.drawing.sheets[0].views;
+    assert!(views.iter().all(|view| !view.geometry.curves.is_empty() && view.has_saved_catallax_linework()));
 }
 
 #[test]

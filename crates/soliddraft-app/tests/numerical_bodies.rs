@@ -112,7 +112,7 @@ fn a_numerical_body_saves_reopens_and_writes_an_approximate_step_file() {
     assert_eq!(text.matches("ADVANCED_FACE").count(), 6);
     let summary = export.report.summary();
     assert!(summary.contains("approximate part built within 0.01 mm"), "{summary}");
-    assert!(summary.contains("the file's distance from the part is not established"), "{summary}");
+    assert!(summary.contains("the file's distance from the part was not measured"), "{summary}");
     assert!(!summary.contains("proven"), "{summary}");
     let proof = export.proof.as_ref().unwrap();
     assert!(

@@ -2396,9 +2396,9 @@ fn registry() -> Vec<CommandSpec> {
         )
         .key(Scope::Part, ctrl_shift, Key::D)
         .run(|_| AppAction::Drawing(DrawingAction::MakeDrawing))
-        .when(|s| has_body(s) && s.doc.model().live_bodies().len() == 1)
+        .when(|s| has_body(s) || s.doc.model().live_bodies().len() > 1)
         .lit(|s| s.drawing.new.is_some())
-        .hint(|s| if s.doc.model().live_bodies().len() > 1 { Some(soliddraft_model::one_body("drawn", "combine them first")) } else { (!has_body(s)).then(|| "Make drawing needs a body".into()) })
+        .hint(|s| (!has_body(s) && s.doc.model().live_bodies().len() < 2).then(|| "Make drawing needs a body".into()))
 .agents(
             Agents::Mcp,
             "With the template's default views (Front, Top, Left and Isometric) fitted to the sheet and centre marks \

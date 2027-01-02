@@ -421,6 +421,20 @@ impl Document {
         }
     }
 
+    /// [`Self::export_refusal`] for a mesh format, which names the format where the work for it
+    /// ran out: all the bodies are meshed on one allowance.
+    fn mesh_refusal(&self, format: soliddraft_exchange::Format, error: &soliddraft_exchange::ExportError) -> String {
+        let why = self.export_refusal(error);
+        if !why.contains("numbers.operation-budget") {
+            return why;
+        }
+        let name = format.name();
+        soliddraft_kernel_api::cannot(
+            format!("{name} export reached its calculation limit"),
+            "set a coarser export accuracy or export STEP",
+        )
+    }
+
     /// Why an export failed, with the faces it is about called by their names in the tree.
     pub(crate) fn export_refusal(&self, error: &soliddraft_exchange::ExportError) -> String {
         error.naming(|face| self.face_label(face).map(|label| label.text))
@@ -466,9 +480,6 @@ impl Document {
     ) -> Result<soliddraft_exchange::Export, String> {
         let live = self.live_bodies();
         let several = live.len() > 1 && format == soliddraft_exchange::Format::Step;
-        if live.len() > 1 && !several && format != soliddraft_exchange::Format::Iges {
-            return Err(crate::one_body("exported", "combine them first or export STEP or IGES"));
-        }
         let mut tolerance = self.settings.export;
         if let Some(mm) = accuracy_mm {
             tolerance.chord_height = mm;
@@ -484,12 +495,21 @@ impl Document {
         if field && format != soliddraft_exchange::Format::Stl {
             return Err("field parts export as meshes; use labelled STL".into());
         }
-        if format == soliddraft_exchange::Format::Iges && live.len() > 1 {
+        if live.len() > 1 && !field && !several {
             let bodies: Vec<_> = live.into_iter().map(|(_, body)| body).collect();
-            return soliddraft_exchange::export_iges(self.kernel.as_ref(), &bodies).map_err(|error| error.to_string());
+            if format == soliddraft_exchange::Format::Iges {
+                return soliddraft_exchange::export_iges(self.kernel.as_ref(), &bodies)
+                    .map_err(|error| error.to_string());
+            }
+            self.every_feature_built()?;
+            return soliddraft_exchange::export_meshes(self.kernel.as_ref(), &bodies, &self.name, format, &tolerance)
+                .map_err(|e| self.mesh_refusal(format, &e));
         }
         if several && !field {
-            let (structure, report) = self.step_bodies(&self.name, &self.name, None)?;
+            let (structure, report) = match self.step_bodies(&self.name, &self.name, None) {
+                Ok(written) => written,
+                Err(why) => return self.step_as_opened(why),
+            };
             let bytes = self.kernel.write_step_structure(&structure).map_err(|e| e.to_string())?;
             let report = soliddraft_exchange::Report::Step(report);
             return Ok(soliddraft_exchange::Export { bytes, report, proof: Some(self.proof_report()), pmi: None });
@@ -513,13 +533,47 @@ impl Document {
         let mut out = if format == soliddraft_exchange::Format::Step && stated {
             self.export_step_with_pmi(body, wanted)?
         } else {
-            soliddraft_exchange::export(self.kernel.as_ref(), body, &self.name, format, &tolerance)
-                .map_err(|e| self.export_refusal(&e))?
+            match soliddraft_exchange::export(self.kernel.as_ref(), body, &self.name, format, &tolerance) {
+                Ok(out) => out,
+                Err(e) if format == soliddraft_exchange::Format::Step => {
+                    return self.step_as_opened(self.export_refusal(&e));
+                }
+                Err(e) => return Err(self.mesh_refusal(format, &e)),
+            }
         };
         if out.proof.is_some() {
             out.proof = Some(self.proof_report());
         }
         Ok(out)
+    }
+
+    /// The part as STEP where a body could not be written by itself: the bodies nobody has
+    /// edited go out together as the file they came from has them, which keeps such a body,
+    /// and the others each by itself beside them. `why` is answered where that does not help.
+    fn step_as_opened(&self, why: String) -> Result<soliddraft_exchange::Export, String> {
+        let live: Vec<_> = self.live_bodies().into_iter().collect();
+        let ids: Vec<_> = live.iter().map(|(_, body)| *body).collect();
+        let Ok(Some((taken, together))) = self.kernel.export_step_as_opened(&ids) else { return Err(why) };
+        let others: Vec<_> = live
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, body))| !taken.contains(body))
+            .map(|(index, (key, body))| {
+                let own = self.view.body_name(*key).map(str::to_owned);
+                (*body, own.unwrap_or_else(|| format!("{} {}", self.name, index + 1)))
+            })
+            .collect();
+        let (bytes, report) = if others.is_empty() {
+            (together.text.into_bytes(), together.report)
+        } else {
+            let kernel = self.kernel.as_ref();
+            let (mut structure, report) =
+                soliddraft_exchange::step_bodies(kernel, &others, &self.name, &self.name, None).map_err(|_| why)?;
+            let report = soliddraft_exchange::beside(&mut structure, report, together, "Imported bodies");
+            (self.kernel.write_step_structure(&structure).map_err(|e| e.to_string())?, report)
+        };
+        let report = soliddraft_exchange::Report::Step(report);
+        Ok(soliddraft_exchange::Export { bytes, report, proof: Some(self.proof_report()), pmi: None })
     }
 
     /// The part's several bodies as STEP products under the part's name, each body at its

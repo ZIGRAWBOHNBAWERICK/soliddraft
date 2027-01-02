@@ -28,7 +28,7 @@ mod shapes;
 mod steps;
 mod written;
 
-pub(crate) use imported::{imported_tolerance, listed_faces};
+pub(crate) use imported::{export_step_of_file, imported_tolerance, listed_faces};
 pub(crate) use reading::recognise_import;
 pub(crate) use shapes::drawn_support;
 use steps::Opened;
@@ -441,6 +441,16 @@ impl Approximate {
     pub(crate) fn opened_file(&self) -> Option<(&Arc<catallax_import::tolerant::opened::OpenedStep>, &[usize])> {
         match &self.geometry {
             Geometry::Opened(opened) => Some((&opened.file, &opened.bodies)),
+            _ => None,
+        }
+    }
+
+    /// [`Self::opened_file`] of a body that is still as the file has it.
+    pub(crate) fn untouched_file(&self) -> Option<(&Arc<catallax_import::tolerant::opened::OpenedStep>, &[usize])> {
+        match &self.geometry {
+            Geometry::Opened(opened) if opened.written.is_none() && !self.recipe_built => {
+                Some((&opened.file, &opened.bodies))
+            }
             _ => None,
         }
     }

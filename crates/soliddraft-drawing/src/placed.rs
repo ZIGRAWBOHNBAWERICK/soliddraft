@@ -21,10 +21,10 @@
 //! `c2/f3` is the operation tagged `f3` in component `c2`.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use serde::{Deserialize, Serialize};
-use soliddraft_kernel_api::drawing::mesh_hlr::MeshOccluder;
+use soliddraft_kernel_api::drawing::mesh_hlr::{self, MeshOccluder};
 use soliddraft_kernel_api::drawing::section::cut_and_cap;
 use soliddraft_kernel_api::drawing::{
     Curve3, CurveSource, CutRegion, SectionSpec, SectionView, ViewCurve, ViewCurves, ViewFrame, ViewSpec, sheet_bounds,
@@ -242,6 +242,12 @@ impl<'k> PlacedBodies<'k> {
     /// The parts as one drawing geometry, reading each part's topology and history once.
     /// A part whose body is not a solid is refused by name, as is an assembly with no part.
     pub fn new(parts: Vec<PlacedPart<'k>>) -> KernelResult<PlacedBodies<'k>> {
+        PlacedBodies::of(parts, false)
+    }
+
+    /// [`Self::new`], taking surface bodies too where `surfaces`: a part's own drawing shows
+    /// whatever the part has.
+    fn of(parts: Vec<PlacedPart<'k>>, surfaces: bool) -> KernelResult<PlacedBodies<'k>> {
         if parts.is_empty() {
             return Err(KernelError::InvalidInput("the assembly places no part to draw".into()));
         }
@@ -270,7 +276,7 @@ impl<'k> PlacedBodies<'k> {
         let mut next_vertex = 0u64;
         for (i, part) in parts.iter().enumerate() {
             let topology = part.geometry.topology().map_err(|e| named(&part.label, e))?;
-            if topology.kind != BodyKind::Solid {
+            if topology.kind != BodyKind::Solid && !surfaces {
                 return Err(KernelError::Unsupported(format!("{} is not a solid, so it cannot be drawn", part.label)));
             }
             let history = part.geometry.history().map_err(|e| named(&part.label, e))?;
@@ -764,6 +770,194 @@ impl<'k> PlacedBodies<'k> {
             }
         }
         Ok(out)
+    }
+}
+
+/// The topology of several bodies of one kernel as one body's. Their ids are the kernel's own,
+/// which no two bodies share.
+pub fn merged_topology(kernel: &dyn Kernel, bodies: &[BodyId]) -> KernelResult<Topology> {
+    let mut all = kernel
+        .topology(*bodies.first().ok_or_else(|| KernelError::InvalidInput("the part has no body to draw".into()))?)?;
+    for &body in &bodies[1..] {
+        let one = kernel.topology(body)?;
+        all.faces.extend(one.faces);
+        all.edges.extend(one.edges);
+        all.vertices.extend(one.vertices);
+        all.bbox = Aabb { min: min3(all.bbox.min, one.bbox.min), max: max3(all.bbox.max, one.bbox.max) };
+        all.display_chord_height = match (all.display_chord_height, one.display_chord_height) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
+    }
+    all.vertex_count = all.vertices.len();
+    // What the first body's places were worked out for says nothing of the others.
+    all.index = Default::default();
+    Ok(all)
+}
+
+/// A surface body of a part, which has no view of its own: its lines are found on its mesh.
+struct Surface<'k>(KernelBody<'k>);
+
+impl DrawingGeometry for Surface<'_> {
+    fn topology(&self) -> KernelResult<Topology> {
+        self.0.topology()
+    }
+
+    fn history(&self) -> KernelResult<Vec<HistoryRecord>> {
+        self.0.history()
+    }
+
+    fn face_carriers(&self) -> KernelResult<Vec<FaceCarrier>> {
+        self.0.face_carriers()
+    }
+
+    fn edge_drawing(&self, edge: EdgeId) -> KernelResult<ViewCurve> {
+        self.0.edge_drawing(edge)
+    }
+
+    fn rendering_edges(&self, params: &TessellationParams) -> KernelResult<Vec<EdgePolyline>> {
+        self.0.rendering_edges(params)
+    }
+
+    fn view_curves(&self, spec: &ViewSpec) -> KernelResult<ViewCurves> {
+        let mut view = mesh_hlr::surface_view_curves(self.0.kernel, self.0.body, spec)?;
+        view.curves.iter_mut().for_each(|curve| curve.approximate = true);
+        // Line work of the kernel's own mesh, so a drawing keeps and exports it: a surface
+        // that is not exact has no finer truth than its mesh, as what the meshes decide
+        // between parts. Only the screen's preview stays a preview.
+        view.catallax = true;
+        view.unproved = spec.preview;
+        Ok(view)
+    }
+
+    /// A section cuts material, and a surface has none: one the plane crosses is left out.
+    fn section_view(&self, spec: &SectionSpec) -> KernelResult<SectionView> {
+        let frame = spec
+            .view
+            .frame()
+            .ok_or_else(|| KernelError::InvalidInput("view direction is zero or parallel to up".into()))?;
+        let curves = ViewCurves { catallax: true, ..ViewCurves::new(Vec::new(), &frame) };
+        Ok(SectionView { curves, regions: Vec::new() })
+    }
+
+    fn occlusion_mesh(&self, params: &TessellationParams, preview: bool) -> KernelResult<Mesh> {
+        self.0.occlusion_mesh(params, preview)
+    }
+}
+
+/// The several bodies of one part as one geometry, in the part's own frame and under the
+/// kernel's own ids, so the part's names find their faces and edges. Each body hides the
+/// lines of the others, as the parts of an assembly do.
+pub struct PartBodies<'k> {
+    kernel: &'k dyn Kernel,
+    /// Each with the name a refusal calls it.
+    bodies: Vec<(BodyId, String)>,
+    /// The bodies placed where they are, made when a view is first asked for.
+    placed: OnceLock<KernelResult<PlacedBodies<'k>>>,
+}
+
+impl<'k> PartBodies<'k> {
+    /// `bodies` of `kernel`, each with the name a refusal calls it.
+    pub fn new(kernel: &'k dyn Kernel, bodies: Vec<(BodyId, String)>) -> PartBodies<'k> {
+        PartBodies { kernel, bodies, placed: OnceLock::new() }
+    }
+
+    fn placed(&self) -> KernelResult<&PlacedBodies<'k>> {
+        let placed = self.placed.get_or_init(|| {
+            let parts = self.bodies.iter().map(|(body, name)| {
+                let read = KernelBody::new(self.kernel, *body);
+                let geometry: Arc<dyn DrawingGeometry + 'k> = match self.kernel.body_kind(*body) {
+                    Ok(BodyKind::Sheet) => Arc::new(Surface(read)),
+                    _ => Arc::new(read),
+                };
+                PlacedPart::new(geometry, Rigid::IDENTITY, "", name.clone())
+            });
+            PlacedBodies::of(parts.collect(), true)
+        });
+        placed.as_ref().map_err(Clone::clone)
+    }
+
+    fn concat<T>(&self, of: impl Fn(BodyId) -> KernelResult<Vec<T>>) -> KernelResult<Vec<T>> {
+        let mut all = Vec::new();
+        for (body, _) in &self.bodies {
+            all.extend(of(*body)?);
+        }
+        Ok(all)
+    }
+}
+
+/// A view's curves, sourced by the bodies' own ids in place of the placed ones.
+fn own_sources(placed: &PlacedBodies<'_>, curves: &mut [ViewCurve]) {
+    for curve in curves {
+        let face = |f| placed.face_of(f).map(|(_, own)| own);
+        curve.source = match curve.source {
+            CurveSource::Edge(e) => placed.edge_of(e).map_or(CurveSource::Unknown, |(_, own)| CurveSource::Edge(own)),
+            CurveSource::Silhouette(f) => face(f).map_or(CurveSource::Unknown, CurveSource::Silhouette),
+            CurveSource::Seam(f) => face(f).map_or(CurveSource::Unknown, CurveSource::Seam),
+            CurveSource::Section(f) => face(f).map_or(CurveSource::Unknown, CurveSource::Section),
+            CurveSource::Unknown => CurveSource::Unknown,
+        };
+    }
+}
+
+impl DrawingGeometry for PartBodies<'_> {
+    fn topology(&self) -> KernelResult<Topology> {
+        let bodies: Vec<BodyId> = self.bodies.iter().map(|(body, _)| *body).collect();
+        merged_topology(self.kernel, &bodies)
+    }
+
+    fn history(&self) -> KernelResult<Vec<HistoryRecord>> {
+        self.concat(|body| self.kernel.history(body))
+    }
+
+    fn face_carriers(&self) -> KernelResult<Vec<FaceCarrier>> {
+        self.concat(|body| self.kernel.face_carriers(body))
+    }
+
+    fn edge_drawing(&self, edge: EdgeId) -> KernelResult<ViewCurve> {
+        for (body, _) in &self.bodies {
+            if self.kernel.topology(*body)?.edge(edge).is_some() {
+                return self.kernel.edge_drawing(*body, edge);
+            }
+        }
+        Err(KernelError::InvalidInput("no body of the part has this edge".into()))
+    }
+
+    fn rendering_edges(&self, params: &TessellationParams) -> KernelResult<Vec<EdgePolyline>> {
+        self.concat(|body| self.kernel.rendering_edges(body, params))
+    }
+
+    fn view_curves(&self, spec: &ViewSpec) -> KernelResult<ViewCurves> {
+        let placed = self.placed()?;
+        let mut view = placed.view(spec)?;
+        own_sources(placed, &mut view.curves);
+        Ok(view)
+    }
+
+    fn section_view(&self, spec: &SectionSpec) -> KernelResult<SectionView> {
+        let placed = self.placed()?;
+        let mut section = placed.section(spec)?;
+        own_sources(placed, &mut section.curves.curves);
+        for region in &mut section.regions {
+            own_sources(placed, &mut region.outer);
+            region.holes.iter_mut().for_each(|hole| own_sources(placed, hole));
+        }
+        Ok(section)
+    }
+
+    fn occlusion_mesh(&self, params: &TessellationParams, preview: bool) -> KernelResult<Mesh> {
+        let mut all = Mesh::default();
+        for (body, _) in &self.bodies {
+            let mesh = KernelBody::new(self.kernel, *body).occlusion_mesh(params, preview)?;
+            let base = all.positions.len() as u32;
+            all.positions.extend(mesh.positions);
+            all.normals.extend(mesh.normals);
+            all.indices.extend(mesh.indices.into_iter().map(|i| i + base));
+            all.triangle_faces.extend(mesh.triangle_faces);
+            all.unproved |= mesh.unproved;
+            all.unavailable_controls.extend(mesh.unavailable_controls);
+        }
+        Ok(all)
     }
 }
 

@@ -89,10 +89,11 @@ fn a_part_says_what_to_do_and_offers_only_what_works() {
         case.run(&mut app, |case, app| {
             app.set_render_every_step(true);
             // A refusal from the command line: too long for the bar at 1280.
-            ribbon::type_command(app, "make_drawing");
+            const WORD: &str = "a_drawing_of_both_bodies_on_one_sheet_with_every_view_there_is_of_them";
+            ribbon::type_command(app, WORD);
             case.frame(app, "refusal-on-the-bar");
             const REFUSAL: &str =
-                "Only one body can be drawn at a time and this part has several, so combine them first.";
+                "No command is called \"a_drawing_of_both_bodies_on_one_sheet_with_every_view_there_is_of_them\"";
             ribbon::click_status(app);
             app.run_steps(6);
             assert!(says(app, REFUSAL), "a click opens the whole message");

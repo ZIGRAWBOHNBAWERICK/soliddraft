@@ -20,8 +20,8 @@ use std::path::Path;
 
 use serde::Serialize;
 use soliddraft_kernel_api::{
-    BodyId, FaceId, Kernel, KernelError, SampledMesh, StepComponent, StepContent, StepDefinition, StepOptions,
-    StepReport, StepStructure,
+    BodyId, FaceId, Kernel, KernelError, Mesh, PrintMesh, SampledMesh, StepComponent, StepContent, StepDefinition,
+    StepExport, StepOptions, StepReport, StepStructure,
 };
 use soliddraft_tessellation::ExportTolerance;
 
@@ -145,11 +145,11 @@ impl Report {
     pub fn summary(&self) -> String {
         match self {
             Report::Step(StepReport { tolerant: true, faces, edges, .. }) => {
-                format!("{faces} faces, {edges} edges; the file's distance from the part is not known")
+                format!("{faces} faces, {edges} edges; the file's distance from the part was not measured")
             }
             Report::Step(StepReport { approximate: Some(approximate), faces, edges, .. }) => format!(
                 "{faces} faces, {edges} edges; approximate part built within {} mm; lengths written to within {} mm; \
-                 the file's distance from the part is not established",
+                 the file's distance from the part was not measured",
                 approximate.tolerance_mm,
                 bound_mm(approximate.max_length_rounding_mm)
             ),
@@ -164,7 +164,7 @@ impl Report {
                 s
             }
             Report::Iges(r) if r.approximate => format!(
-                "{} faces, {} edges; approximate part; the file's distance from the part is not established",
+                "{} faces, {} edges; approximate part; the file's distance from the part was not measured",
                 r.faces, r.edges
             ),
             Report::Iges(r) => format!(
@@ -298,7 +298,7 @@ pub enum ExportError {
         faces: Vec<FaceId>,
     },
     /// 3MF needs a closed mesh and the kernel's mesh is not.
-    #[error("3MF needs a closed mesh; this one has open or doubled edges")]
+    #[error("3MF needs a closed mesh and this one has open or doubled edges, so export STL.")]
     NotClosed,
     /// Writing the package failed.
     #[error("cannot write the package: {0}")]
@@ -415,6 +415,28 @@ pub fn step_bodies(
     Ok((StepStructure { root: bodies.len(), definitions, problems: Vec::new(), ..Default::default() }, report))
 }
 
+/// Puts the file of the bodies that went out together into `structure`, beside the bodies that
+/// were written each by itself, and answers what the two hold.
+pub fn beside(structure: &mut StepStructure, report: StepReport, together: StepExport, name: &str) -> StepReport {
+    let at = structure.definitions.len();
+    if let Some(StepContent::Assembly(components)) =
+        structure.definitions.get_mut(structure.root).map(|root| &mut root.content)
+    {
+        components.push(StepComponent {
+            name: name.to_owned(),
+            definition: at,
+            translation_mm: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        });
+    }
+    structure.definitions.push(StepDefinition {
+        name: name.to_owned(),
+        part_number: name.to_owned(),
+        content: StepContent::Part { step: together.text.into_bytes(), colour: None },
+    });
+    sum(report, together.report)
+}
+
 /// What two bodies' files hold together.
 fn sum(mut all: StepReport, one: StepReport) -> StepReport {
     if one.max_deviation_mm > all.max_deviation_mm || one.approximate.is_some() {
@@ -499,52 +521,101 @@ pub fn export(
         Format::StandIn => {
             Err(ExportError::Invalid("a mass stand-in comes from a part's active lattice or gyroid".into()))
         }
-        Format::Stl | Format::ThreeMf | Format::Obj => {
-            tolerance.check().map_err(ExportError::Invalid)?;
-            drawn_whole(kernel, body)?;
-            let qualified = kernel.print_mesh(body, &tolerance.params())?;
-            // An imported part that is not exact states what its own mesh was found to be, never
-            // the chord that was asked for.
-            let asked = tolerance.chord_height;
-            let (mesh, chord_height) = match &qualified {
-                Some(output) => (output.mesh.clone(), Some(asked)),
-                None => match kernel.sampled_mesh(body, &tolerance.params())? {
-                    Some(sampled) => {
-                        closes(&sampled)?;
-                        (sampled.mesh, sampled.stray_mm)
-                    }
-                    None => {
-                        let mesh = kernel.tessellate(body, &tolerance.params())?;
-                        let stated = (!mesh.unproved).then_some(asked);
-                        (mesh, stated)
-                    }
-                },
-            };
-            let missed_mm = chord_height.filter(|found| mesh.unproved && *found > asked).map(|_| asked);
-            let welded = mesh::weld(&mesh);
-            let closed = welded.is_closed();
-            let bytes = match format {
-                Format::Obj => obj::write(&mesh, name, chord_height),
-                Format::Stl => {
-                    qualified.as_ref().map_or_else(|| stl::write(&welded, name), |output| output.stl.clone())
-                }
-                Format::ThreeMf if closed => three_mf::write(&welded, name)?,
-                Format::ThreeMf => return Err(ExportError::NotClosed),
-                Format::Step | Format::Iges | Format::StandIn => unreachable!(),
-            };
-            let report = MeshReport {
-                triangles: welded.triangles.len(),
-                vertices: if format == Format::Obj { mesh.positions.len() } else { welded.positions.len() },
-                chord_height,
-                sampled: mesh.unproved,
-                missed_mm,
-                closed,
-                unavailable_controls: mesh.unavailable_controls,
-                print_check: qualified.map(|output| output.report),
-            };
-            Ok(Export { bytes, report: Report::Mesh(report), proof: None, pmi: None })
+        Format::Stl | Format::ThreeMf | Format::Obj => export_meshes(kernel, &[body], name, format, tolerance),
+    }
+}
+
+/// One body's mesh as it goes into a file, how far it lies from the body, and what the print
+/// check wrote of it.
+fn body_mesh(
+    kernel: &dyn Kernel,
+    body: BodyId,
+    tolerance: &ExportTolerance,
+) -> Result<(Mesh, Option<f64>, Option<PrintMesh>), ExportError> {
+    drawn_whole(kernel, body)?;
+    let qualified = kernel.print_mesh(body, &tolerance.params())?;
+    // An imported part that is not exact states what its own mesh was found to be, never
+    // the chord that was asked for.
+    let asked = tolerance.chord_height;
+    let (mesh, chord_height) = match &qualified {
+        Some(output) => (output.mesh.clone(), Some(asked)),
+        None => match kernel.sampled_mesh(body, &tolerance.params())? {
+            Some(sampled) => {
+                closes(&sampled)?;
+                (sampled.mesh, sampled.stray_mm)
+            }
+            None => {
+                let mesh = kernel.tessellate(body, &tolerance.params())?;
+                let stated = (!mesh.unproved).then_some(asked);
+                (mesh, stated)
+            }
+        },
+    };
+    Ok((mesh, chord_height, qualified))
+}
+
+/// Writes every one of `bodies` into one mesh file, `format` being STL, 3MF or OBJ. Bodies
+/// that touch keep their own vertices, so each stays closed by itself.
+pub fn export_meshes(
+    kernel: &dyn Kernel,
+    bodies: &[BodyId],
+    name: &str,
+    format: Format,
+    tolerance: &ExportTolerance,
+) -> Result<Export, ExportError> {
+    if !matches!(format, Format::Stl | Format::ThreeMf | Format::Obj) {
+        return Err(ExportError::Invalid(format!("{} is not a mesh format", format.name())));
+    }
+    tolerance.check().map_err(ExportError::Invalid)?;
+    let asked = tolerance.chord_height;
+    let (mut mesh, mut welded) = (Mesh::default(), Welded::default());
+    // The farthest of the bodies, and unknown when one of them is.
+    let (mut chord_height, mut known) = (None::<f64>, true);
+    let mut qualified = None;
+    for &body in bodies {
+        let (own, chord, checked) = body_mesh(kernel, body, tolerance)?;
+        match chord {
+            Some(chord) => chord_height = Some(chord_height.map_or(chord, |far| far.max(chord))),
+            None => known = false,
+        }
+        // The print check's own file and report are of one body.
+        qualified = checked.filter(|_| bodies.len() == 1);
+        let one = mesh::weld(&own);
+        let base = welded.positions.len() as u32;
+        welded.positions.extend(one.positions);
+        welded.triangles.extend(one.triangles.into_iter().map(|triangle| triangle.map(|i| i + base)));
+        let base = mesh.positions.len() as u32;
+        mesh.positions.extend(own.positions);
+        mesh.normals.extend(own.normals);
+        mesh.indices.extend(own.indices.into_iter().map(|i| i + base));
+        mesh.triangle_faces.extend(own.triangle_faces);
+        mesh.unproved |= own.unproved;
+        for control in own.unavailable_controls {
+            if !mesh.unavailable_controls.contains(&control) {
+                mesh.unavailable_controls.push(control);
+            }
         }
     }
+    let chord_height = chord_height.filter(|_| known);
+    let missed_mm = chord_height.filter(|found| mesh.unproved && *found > asked).map(|_| asked);
+    let closed = welded.is_closed();
+    let bytes = match format {
+        Format::Obj => obj::write(&mesh, name, chord_height),
+        Format::Stl => qualified.as_ref().map_or_else(|| stl::write(&welded, name), |output| output.stl.clone()),
+        Format::ThreeMf if closed => three_mf::write(&welded, name)?,
+        _ => return Err(ExportError::NotClosed),
+    };
+    let report = MeshReport {
+        triangles: welded.triangles.len(),
+        vertices: if format == Format::Obj { mesh.positions.len() } else { welded.positions.len() },
+        chord_height,
+        sampled: mesh.unproved,
+        missed_mm,
+        closed,
+        unavailable_controls: mesh.unavailable_controls,
+        print_check: qualified.map(|output| output.report),
+    };
+    Ok(Export { bytes, report: Report::Mesh(report), proof: None, pmi: None })
 }
 
 /// A proven bound for people: rounded up to the micrometre's thousandth, so the shown

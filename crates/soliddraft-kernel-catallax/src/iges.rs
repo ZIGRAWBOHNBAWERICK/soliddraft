@@ -137,7 +137,8 @@ fn as_it_stands(kernel: &CatallaxKernel, bodies: &[BodyId], requested: &Rational
             ));
         }
     }
-    let file = one_file(kernel, bodies)?;
+    // The bodies may pass through STEP on the way, and a refusal there is one of IGES.
+    let file = one_file(kernel, bodies).map_err(as_iges)?;
     let mut bytes = Vec::new();
     let report = on_request_allowance(RequestPolicy::Export, "export_iges", |dec| {
         write_iges(&file, &Default::default(), dec, &mut bytes).map_err(|e| writer_refusal(&e))
@@ -169,6 +170,15 @@ fn as_it_stands(kernel: &CatallaxKernel, bodies: &[BodyId], requested: &Rational
             approximate: true,
         },
     })
+}
+
+/// A refusal from writing or reading the file between, as one of the IGES file asked for.
+fn as_iges(error: KernelError) -> KernelError {
+    let stopped = soliddraft_kernel_api::Interrupt::current().is_some_and(|interrupt| interrupt.stopped());
+    if stopped {
+        return error;
+    }
+    KernelError::cannot("This part could not be written as IGES", "export it as STEP")
 }
 
 /// One opened file that holds exactly these bodies. Where they are all of one file already,

@@ -2823,6 +2823,14 @@ pub trait Kernel: Send + Sync {
         Err(KernelError::not_offered("IGES export"))
     }
 
+    /// The bodies among `bodies` that nobody has edited since their file was opened, written
+    /// together as that file has them, and which those are. One that cannot be written by
+    /// itself stays as the file had it. `None` where no body is such.
+    fn export_step_as_opened(&self, bodies: &[BodyId]) -> KernelResult<Option<(Vec<BodyId>, StepExport)>> {
+        let _ = bodies;
+        Ok(None)
+    }
+
     /// Writes a solid as a STEP AP242 file, with a proven bound on the distance between
     /// the written and the exact geometry. A bound over `options.tolerance` is reported,
     /// not hidden: the report says so and carries the backend's warning.

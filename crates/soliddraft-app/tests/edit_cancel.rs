@@ -1,6 +1,6 @@
 //! Cancel stops an edit still building. The part returns to its last accepted state, and
 //! the build is stopped part way rather than run to its end. The kernel's own stop, on a
-//! cut that runs for minutes, is checked in `soliddraft-kernel-catallax`.
+//! shell that runs long, is checked in `soliddraft-kernel-catallax`.
 
 mod gated;
 #[path = "support/ui.rs"]

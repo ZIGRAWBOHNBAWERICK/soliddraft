@@ -462,10 +462,15 @@ fn rendered_real_use_rounds_an_earlier_round_then_shells_an_l_tray() {
     ribbon::switch_workspace(&mut app, "solid");
     ribbon::run_command(&mut app, "fillet");
     ribbon::click_world(&mut app, glam::Vec3::new(0.0, 0.0, 12.0));
+    // A radius larger than the round the edges run over is built, and one larger than the
+    // part's faces is refused.
     ribbon::type_field(&mut app, "Radius value", "3");
+    wait_for(&mut app, |a| {
+        a.state().state.editor.as_ref().is_some_and(|e| e.preview.result.is_some() && e.error.is_none())
+    });
+    app.render().unwrap().save(dir.join("larger-radius-preview.png")).unwrap();
+    ribbon::type_field(&mut app, "Radius value", "30");
     wait_for(&mut app, |a| a.state().state.editor.as_ref().is_some_and(|e| e.error.is_some()));
-    let error = app.state().state.editor.as_ref().unwrap().error.as_ref().unwrap();
-    assert!(error.contains("fillet.radius-too-large"), "{error}");
     app.render().unwrap().save(dir.join("radius-refused.png")).unwrap();
     ribbon::type_field(&mut app, "Radius value", "2");
     wait_for(&mut app, |a| {

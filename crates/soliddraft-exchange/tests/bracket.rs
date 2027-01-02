@@ -220,7 +220,7 @@ fn formats_follow_extensions() {
 }
 
 #[test]
-fn iges_refuses_unsupported_definitions_and_unmet_accuracy_without_changing_the_body() {
+fn iges_refuses_unmet_accuracy_without_changing_the_body() {
     use soliddraft_kernel_api::{IgesOptions, StepOptions};
     let k = CatallaxKernel::new();
     let recipe = soliddraft_recipe::parse(include_str!("../../../recipes/turned-collar.json")).unwrap();
@@ -236,8 +236,8 @@ fn iges_refuses_unsupported_definitions_and_unmet_accuracy_without_changing_the_
     assert_eq!(original, k.export_step(body, &StepOptions::default()).unwrap());
     let recipe = soliddraft_recipe::parse(include_str!("../../../recipes/fillet.json")).unwrap();
     let rounded = soliddraft_recipe::build(&k, &recipe).unwrap().1;
-    let refusal = k.export_iges(&[rounded], &IgesOptions::default()).unwrap_err().to_string();
-    assert!(refusal.contains("iges."), "{refusal}");
+    let report = k.export_iges(&[rounded], &IgesOptions::default()).unwrap().report;
+    assert!(report.within_tolerance, "{report:?}");
     k.release(body).unwrap();
     assert!(k.export_iges(&[body], &IgesOptions::default()).is_err());
 }

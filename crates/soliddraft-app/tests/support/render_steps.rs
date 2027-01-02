@@ -65,11 +65,18 @@ pub fn rendered<'a, R>(app: &mut App<'a>, scope: impl FnOnce(&mut App<'a>) -> R)
 /// first shown by the GPU mesher, with no CPU triangles, and its checked mesh replaces it a
 /// moment later. A test that reads the mesh, or picks and then acts on the pick, would
 /// race that swap. A preview whose checked mesh was refused stays, and nothing is pending.
+///
+/// Only the part view takes the checked mesh in. Under an assembly or a drawing the part's
+/// preview stays until the part is in front again, so there is nothing to wait for.
 pub fn settle_display(app: &mut App<'_>) {
     let start = Instant::now();
     let waiting = |app: &App<'_>| {
-        let doc = &app.state().state.doc;
-        doc.display_quality().pending() && doc.meshes.values().any(|mesh| mesh.is_gpu_preview())
+        let state = &app.state().state;
+        let doc = &state.doc;
+        !state.assembly.is_active()
+            && !state.drawing.is_active()
+            && doc.display_quality().pending()
+            && doc.meshes.values().any(|mesh| mesh.is_gpu_preview())
     };
     while waiting(app) {
         assert!(start.elapsed() < HANG_GUARD, "the checked mesh never replaced the GPU preview");

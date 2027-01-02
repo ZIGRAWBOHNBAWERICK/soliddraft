@@ -32,6 +32,25 @@ fn a_step_surface_model_opens_as_a_marked_surface_body() {
     assert!(refusal.contains("surface body encloses no volume"), "{refusal}");
 }
 
+/// A surface whose one face runs out along a line and back has no triangles to show. The line
+/// draws it, so it imports.
+#[test]
+fn a_surface_whose_only_face_is_drawn_by_an_edge_is_imported() {
+    let text = std::str::from_utf8(SURFACE).unwrap();
+    let thin = text.replace(
+        "#28=EDGE_LOOP('',(#24,#25,#26,#27));",
+        "#28=EDGE_LOOP('',(#24,#36));\n#36=ORIENTED_EDGE('',*,*,#20,.F.);",
+    );
+    assert_ne!(thin, text);
+    let mut doc = Document::new("Thin", soliddraft_app::startup::kernel());
+    let preview = Preview::from_bytes(&doc, "thin.step", thin.into_bytes()).unwrap();
+    commit(&mut doc, &preview).unwrap();
+    let body = doc.model().body().unwrap();
+    let topology = doc.model().kernel().topology(body).unwrap();
+    assert_eq!(topology.kind, BodyKind::Sheet);
+    assert!(!topology.edges.is_empty());
+}
+
 /// A file whose solid is known only within a tolerance is read by the reader that opens every
 /// file. A surface beside that solid opens too, is drawn, saved and written back, and is told of
 /// as a surface.

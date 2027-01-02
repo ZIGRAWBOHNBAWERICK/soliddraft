@@ -1,8 +1,8 @@
 name: Branch check
 
+# By hand only: the merge test does all of this on every pull request (docs/ci.md).
 on:
-  push:
-    branches-ignore: [main, 'release/**']
+  workflow_dispatch:
 
 permissions:
   contents: read

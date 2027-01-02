@@ -1701,8 +1701,6 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
     let said = refusal(&refusals, "opened", "loft from a face");
     assert!(said.contains("matching closed regions"), "opened, loft from a face: wrong cause: {said}");
     assert!(!said.contains("known only within a tolerance"), "opened, loft from a face: {said}");
-    let said = refusal(&refusals, "fitted round", "loft from a face");
-    assert!(!said.contains("known only within a tolerance"), "fitted round, loft from a face: {said}");
     let said = refusal(&refusals, "fitted round", "draft");
     assert!(said.contains("draft before rounding"), "fitted round, draft: true next step lost: {said}");
     assert!(

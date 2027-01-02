@@ -63,6 +63,9 @@ pub struct SharedPart {
     pub file: PathBuf,
     /// The other assemblies that use it.
     pub used_by: Vec<PathBuf>,
+    /// An outside assembly reaches it through a sub-assembly of this one, so the holes go in
+    /// a copy unless written anyway.
+    pub held: bool,
 }
 
 /// What writing a series into its parts would do.
@@ -178,6 +181,8 @@ struct Opened {
     file: PathBuf,
     bytes: Vec<u8>,
     used_by: Vec<PathBuf>,
+    /// An outside assembly reaches the file through a sub-assembly of this one.
+    held: bool,
 }
 
 /// What became of one part file.
@@ -341,8 +346,8 @@ impl AssemblyDocument {
                 part.paths.push(path.clone());
                 continue;
             }
-            let (file, used_by) = self.file_and_users_at(&home.reference, &holder, (&tree, &held))?;
-            plan.insert(home.document, SharedPart { paths: vec![path.clone()], file, used_by });
+            let (file, used_by, through) = self.file_and_users_at(&home.reference, &holder, (&tree, &held))?;
+            plan.insert(home.document, SharedPart { paths: vec![path.clone()], file, used_by, held: through });
         }
         Ok(WritePlan { parts: plan.into_values().collect() })
     }
@@ -363,7 +368,7 @@ impl AssemblyDocument {
         reference: &DocRef,
         holder: &Path,
         (tree, held): (&Tree, &[Vec<PathBuf>]),
-    ) -> Result<(PathBuf, Vec<PathBuf>), EditError> {
+    ) -> Result<(PathBuf, Vec<PathBuf>, bool), EditError> {
         let Some(own) = self.path().map(PathBuf::from) else {
             return refuse("save the assembly before writing holes into its parts");
         };
@@ -375,7 +380,7 @@ impl AssemblyDocument {
         let mut folders: BTreeSet<PathBuf> =
             [&own, &file, holder].into_iter().filter_map(|p| p.parent().map(PathBuf::from)).collect();
         folders.extend(self.options.search.iter().cloned());
-        let Some(id) = reference.id else { return Ok((file, Vec::new())) };
+        let Some(id) = reference.id else { return Ok((file, Vec::new(), false)) };
         let alone = tree.files.iter().zip(held).filter(|(_, users)| users.is_empty());
         let own_files: BTreeSet<DocumentId> = alone.map(|(file, _)| file.id).chain([self.id()]).collect();
         let mut used_by: BTreeSet<PathBuf> = FolderIndex::scan(folders)
@@ -386,8 +391,9 @@ impl AssemblyDocument {
             .collect();
         // Those that hold a sub-assembly of this one use the part through it.
         let through: Vec<PathBuf> = used_by.iter().filter_map(|p| tree.at(p)).flat_map(|i| held[i].clone()).collect();
+        let held = !through.is_empty();
         used_by.extend(through);
-        Ok((file, used_by.into_iter().collect()))
+        Ok((file, used_by.into_iter().collect(), held))
     }
 
     fn open_to_write_at(
@@ -396,7 +402,7 @@ impl AssemblyDocument {
         holder: &Path,
         elsewhere: (&Tree, &[Vec<PathBuf>]),
     ) -> Result<Opened, EditError> {
-        let (file, used_by) = self.file_and_users_at(reference, holder, elsewhere)?;
+        let (file, used_by, held) = self.file_and_users_at(reference, holder, elsewhere)?;
         // The part tab's own save would take the holes out again.
         if self.options.open.iter().any(|d| Some(d.id) == reference.id) {
             let name = file.file_name().unwrap_or_default().to_string_lossy();
@@ -407,7 +413,7 @@ impl AssemblyDocument {
             return refuse(format!("{} changed on disk; update the assembly first", reference.path));
         }
         let bytes = std::fs::read(&file).map_err(failed)?;
-        Ok(Opened { reference: reference.clone(), file, bytes, used_by })
+        Ok(Opened { reference: reference.clone(), file, bytes, used_by, held })
     }
 
     /// Makes the part files hold the holes the written series of `truth` ask for in every
@@ -686,10 +692,13 @@ impl AssemblyDocument {
             .filter(|s| s.document == document && !s.needs.is_empty())
             .map(|s| PlaceKey { owner: s.owner.clone(), component: s.component })
             .collect();
-        let copies = shared == SharedParts::SaveCopy && !opened.used_by.is_empty() && !drilled.is_empty();
+        // A part another assembly reaches through a sub-assembly is copied with it: a new
+        // configuration would leave that assembly to rebuild the sub-assembly.
+        let apart = shared == SharedParts::SaveCopy || (shared != SharedParts::WriteAnyway && opened.held);
+        let copies = apart && !opened.used_by.is_empty() && !drilled.is_empty();
         let part = source.exact(&opened.bytes, None).map_err(EditError::Invalid)?;
         let mut file = Layout::read(part, &previous, &opened.file);
-        if shared == SharedParts::NewConfiguration && !opened.used_by.is_empty() {
+        if shared == SharedParts::NewConfiguration && !opened.used_by.is_empty() && !copies {
             file.freeze(document, &opened.used_by);
         }
         let stands: Vec<&Stand> = wants

@@ -446,6 +446,7 @@ fn a_hole_series_leaves_a_sub_assembly_another_assembly_holds() {
         assert_eq!(std::fs::read(&sub).unwrap() == before[2], !anyway, "{answer:?}: {made}");
         assert_eq!(dir.join("s (holes).dwasm").exists(), !anyway, "{answer:?}: {made}");
         assert_eq!(std::fs::read(&other).unwrap(), before[4], "{answer:?}: {made}");
+        assert_eq!(std::fs::read(&two).unwrap() == before[1], !anyway, "{answer:?}: {made}");
 
         tool(&mut state, "undo", json!({}));
         assert!((volume(&mut state) - 16000.0).abs() < 1.0, "{answer:?}: {}", volume(&mut state));
@@ -457,7 +458,8 @@ fn a_hole_series_leaves_a_sub_assembly_another_assembly_holds() {
 
         tool(&mut state, "open", json!({ "path": other }));
         let summary = tool(&mut state, "model_summary", json!({}));
-        let stale = summary["assembly"]["components"].as_array().unwrap().iter().any(|c| c["status"] != "current");
+        let stale = summary["assembly"]["occurrences"].as_object().unwrap().values().any(|o| o["status"] != "current");
+        assert_eq!(stale, anyway, "{answer:?}: {summary}");
         if stale {
             tool(&mut state, "assembly_update", json!({}));
         }

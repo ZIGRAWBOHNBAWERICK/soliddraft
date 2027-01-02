@@ -1289,9 +1289,9 @@ sub-assemblies are written too, at any depth: every sub-assembly file that place
 file, or that places one of those, is saved with the assembly as one undo step. The
 assembly's own sub-assembly files do not count as other users of a part, but one that an
 assembly outside it also holds, directly or through a file above it, does: every part under
-it is used elsewhere. Unless the user writes anyway, what that sub-assembly file shows is not
-changed; a copy of it, such as `s (holes).dwasm`, is written beside it and the assembly
-places the copy. A part open in the part tab must be closed there first. The browser has no part files to write,
+it is used elsewhere. Unless the user writes anyway, neither that sub-assembly nor the part
+under it is changed: copies of both, such as `s (holes).dwasm`, are written beside them and
+the assembly places the copies. A part open in the part tab must be closed there first. The browser has no part files to write,
 and says to use the desktop app.
 
 Tools: `assembly_hole_series`, `assembly_cut`, `assembly_suppress_cut`,

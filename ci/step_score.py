@@ -551,6 +551,16 @@ def occ(request, say):
                     say('meshed', len(alike) - 1, mesh)
                 if answered:
                     say('settled', len(alike) - 1, True)
+        # Where a written body differs, it is meshed as its source is, to compare like with like.
+        for index in request['parts'] if request['written'] else ():
+            path = out / f'part-{index}' / 'part.step'
+            alike = []
+            for one in solids(path) if path.exists() else ():
+                own = one.Located(TopLoc_Location())
+                if not any(own.IsPartner(other) for other in alike):
+                    alike.append(own)
+                    for mesh in meshed(own):
+                        say('written', index, len(alike) - 1, mesh)
         for index, spot in spots.items():
             path = out / f'part-{index}' / 'part.step'
             if path.exists():
@@ -578,9 +588,11 @@ def occ(request, say):
 
 def heard(lines):
     """What `occ` said, up to where it stopped."""
-    answer = {'parts': collections.defaultdict(dict), 'meshed': {}, 'spread': {}, 'settled': {}}
+    answer = {'parts': collections.defaultdict(dict), 'meshed': {}, 'spread': {}, 'settled': {}, 'written': {}}
     for name, *rest in lines:
-        if name in ('meshed', 'spread', 'settled'):
+        if name == 'written':
+            answer[name][rest[0], rest[1]] = rest[2]
+        elif name in ('meshed', 'spread', 'settled'):
             # The last mesh is the finest.
             answer[name][rest[0]] = rest[1]
         elif len(rest) == 2:
@@ -714,10 +726,11 @@ def look(source, soliddraft, python, seconds, megabytes, truth=None, key=None):
                 # A written file keeps the bodies' order, and bodies can be alike.
                 spots[part] = s['place'] | {'into': s['into'], 'solid': solids[part].index(s['body'])}
 
-        def second(fine):
+        def second(fine, written=False):
             request, answer = scratch / 'request', scratch / 'answer'
             answer.write_text('')
-            request.write_text(json.dumps({'source': str(truth), 'out': str(out), 'parts': spots, 'fine': fine}))
+            request.write_text(json.dumps({'source': str(truth), 'out': str(out), 'parts': spots, 'fine': fine,
+                                           'written': written}))
             halt = limited([str(python), __file__, 'occ', str(request), str(answer)], max(seconds, PATIENCE), megabytes,
                            scratch / 'occ.log')
             # A line without its end was being written when it stopped.
@@ -735,7 +748,8 @@ def look(source, soliddraft, python, seconds, megabytes, truth=None, key=None):
         except Exception:
             fine = False
         if fine:
-            more = second(True)
+            more = second(True, why.get('shape') in (WRITTEN_MOVED, WRITTEN_VOLUME)
+                          or why.get('unjudged') in (NO_VOLUME, NO_PLACE))
             for index, spread in more['spread'].items():
                 facts['occ']['source']['solids'][index]['spread'] = spread
             for index, mesh in more['meshed'].items():
@@ -745,6 +759,8 @@ def look(source, soliddraft, python, seconds, megabytes, truth=None, key=None):
             facts['occ']['fine_stopped'] = more['stopped']
             for index, part in more['parts'].items():
                 facts['occ']['parts'][index]['inside'] = part['inside']
+            for (index, body), mesh in more['written'].items():
+                facts['occ']['parts'][index]['part']['solids'][body]['meshed'] = mesh
         return facts
 
 
@@ -1250,11 +1266,20 @@ def judge(facts, key=None):
                     # A mesh that holds what SolidDraft shows has settled what the source holds.
                     decided = mesh is not None and near((app_for.get(id(a)) or {}).get('volume'), mesh)
                     same = volume_agrees(a.get('volume'), solid, a.get('volume_error') or 0.0, decided)
+                    # Like with like: the mesh of what was written beside the mesh of the source.
+                    fine = a.get('meshed')
+                    if same is not True and fine and near(fine['volume'], mesh):
+                        same = True
                     if same is None:
                         unsure = True
                     elif same is False and believed(solid):
                         lose('shape', WRITTEN_VOLUME)
                     off = astray(a, solid)
+                    if off != 'outline' and fine and mesh is not None and near(fine['volume'], mesh):
+                        source_mesh = solid['meshed']
+                        if (math.dist(fine['centre'], source_mesh['centre']) <= CLOSE * math.dist(*solid['box'])
+                                and lean(fine, source_mesh) <= SPREAD):
+                            off = False
                     if off == 'outline' or off and believed(solid):
                         lose('shape', WRITTEN_MOVED)
                     elif off is None:

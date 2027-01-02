@@ -563,6 +563,20 @@ class Judgement(unittest.TestCase):
                   score.pairs([at(5.0, 1000.0, BODY), at(55.0, 1001.0, BODY)], solids)]
         self.assertEqual(sorted(paired), [(5.0, 5.0), (55.0, 55.0)])
 
+    def test_a_written_body_is_meshed_to_be_compared_like_with_like(self):
+        def judged(written_volume):
+            facts = good()
+            source(facts).update(volume=1020.0, spread=30.0,
+                                 meshed={'volume': 1000.0, 'area': 600.0, 'centre': PLACE['centre'],
+                                         'inertia': PLACE['inertia']}, settled=True)
+            written(facts, lambda s: s.update(volume=1040.0))
+            written(facts, lambda s: s.update(meshed={'volume': written_volume, 'area': 600.0,
+                                                      'centre': PLACE['centre'], 'inertia': PLACE['inertia']}))
+            return score.judge(facts)[1].get('shape')
+        # The integral of the written file is off, and its mesh is that of the source.
+        self.assertIsNone(judged(1000.5))
+        self.assertEqual(judged(1010.0), score.WRITTEN_VOLUME)
+
     def test_the_mesh_is_the_witness_of_where_a_body_lies(self):
         off = {'centre': [5.2, 5.0, 5.0]}
         solid = SOLID | off | {'placed': PLACE | off}
@@ -658,7 +672,7 @@ class Judgement(unittest.TestCase):
         said = score.heard([['reading', 'a.step'], ['source', {'solids': []}], ['whole', None], ['part', '0', {'solids': [1]}],
                             ['meshed', 0, 1], ['meshed', 0, 2]])
         self.assertEqual(said, {'source': {'solids': []}, 'whole': None, 'parts': {'0': {'part': {'solids': [1]}}},
-                                'meshed': {0: 2}, 'spread': {}, 'settled': {}})
+                                'meshed': {0: 2}, 'spread': {}, 'settled': {}, 'written': {}})
 
     def test_an_assembly_has_its_parts_where_the_file_has_them(self):
         facts = good()

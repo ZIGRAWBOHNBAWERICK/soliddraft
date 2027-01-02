@@ -822,9 +822,11 @@ impl DrawingGeometry for Surface<'_> {
     fn view_curves(&self, spec: &ViewSpec) -> KernelResult<ViewCurves> {
         let mut view = mesh_hlr::surface_view_curves(self.0.kernel, self.0.body, spec)?;
         view.curves.iter_mut().for_each(|curve| curve.approximate = true);
-        // Line work of the kernel's own mesh, so a drawing keeps and exports it, as it does
-        // what the meshes decide between parts.
+        // Line work of the kernel's own mesh, so a drawing keeps and exports it: a surface
+        // that is not exact has no finer truth than its mesh, as what the meshes decide
+        // between parts. Only the screen's preview stays a preview.
         view.catallax = true;
+        view.unproved = spec.preview;
         Ok(view)
     }
 

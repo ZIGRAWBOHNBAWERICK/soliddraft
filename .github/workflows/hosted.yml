@@ -66,7 +66,9 @@ jobs:
       - uses: actions/checkout@v4
       - id: runner
         env:
-          USE_BOAT: ${{ vars.USE_BOAT == 'true' || inputs.benchmark_boat }}
+          # Boat's hours are limited and a nightly or release push run has time: only a run
+          # started by hand uses it.
+          USE_BOAT: ${{ github.event_name == 'workflow_dispatch' && (vars.USE_BOAT == 'true' || inputs.benchmark_boat) }}
           USE_LOCAL_RUNNERS: ${{ vars.USE_LOCAL_RUNNERS }}
           RUNNER_BLADE_OK_AT: ${{ vars.RUNNER_BLADE_OK_AT }}
           RUNNER_BOAT_OK_AT: ${{ vars.RUNNER_BOAT_OK_AT }}

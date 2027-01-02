@@ -30,7 +30,7 @@ ci/run lint
 python3 ci/merge-tests.py run
 ```
 
-After `ci/run lint`, the lint job runs Clippy without `--all-targets` and builds `soliddraft-app` with its default features. Tests bring in dependencies that can hide an error in what the app is built from.
+After `ci/run lint`, the lint job runs Clippy without `--all-targets` and type-checks `soliddraft-app` with its default features. Tests bring in dependencies that can hide an error in what the app is built from.
 
 ## Step score
 

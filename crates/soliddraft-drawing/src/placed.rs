@@ -242,6 +242,12 @@ impl<'k> PlacedBodies<'k> {
     /// The parts as one drawing geometry, reading each part's topology and history once.
     /// A part whose body is not a solid is refused by name, as is an assembly with no part.
     pub fn new(parts: Vec<PlacedPart<'k>>) -> KernelResult<PlacedBodies<'k>> {
+        PlacedBodies::of(parts, false)
+    }
+
+    /// [`Self::new`], taking surface bodies too where `surfaces`: a part's own drawing shows
+    /// whatever the part has.
+    fn of(parts: Vec<PlacedPart<'k>>, surfaces: bool) -> KernelResult<PlacedBodies<'k>> {
         if parts.is_empty() {
             return Err(KernelError::InvalidInput("the assembly places no part to draw".into()));
         }
@@ -270,7 +276,7 @@ impl<'k> PlacedBodies<'k> {
         let mut next_vertex = 0u64;
         for (i, part) in parts.iter().enumerate() {
             let topology = part.geometry.topology().map_err(|e| named(&part.label, e))?;
-            if topology.kind != BodyKind::Solid {
+            if topology.kind != BodyKind::Solid && !surfaces {
                 return Err(KernelError::Unsupported(format!("{} is not a solid, so it cannot be drawn", part.label)));
             }
             let history = part.geometry.history().map_err(|e| named(&part.label, e))?;
@@ -812,7 +818,7 @@ impl<'k> PartBodies<'k> {
                 .bodies
                 .iter()
                 .map(|(body, name)| PlacedPart::from_kernel(self.kernel, *body, Rigid::IDENTITY, "", name.clone()));
-            PlacedBodies::new(parts.collect())
+            PlacedBodies::of(parts.collect(), true)
         });
         placed.as_ref().map_err(Clone::clone)
     }

@@ -1,28 +1,20 @@
 //! Identity keys that carry over persistent ids from a parent body's entities.
 //!
-//! A key holds the exact definitions of a vertex, an edge or a face. Two keys are equal
-//! exactly when their `{:?}` text, printed for both at once, is equal, without printing
-//! it in the common cases. Exact coordinates are expression DAGs whose printed form
-//! expands every shared node, so a drafted vertex alone prints hundreds of kilobytes.
-//! The text also shows each algebraic root's refinement cache, so a parent's keys
-//! printed when it was built would not match its unchanged entities printed after a
-//! later refinement; holding the values keeps those entities' ids.
+//! A key holds the exact definitions of a vertex, an edge or a face, and two keys are equal
+//! where the definitions are the same: [`Real::same_definition`] and its curve and surface
+//! forms walk the two expression graphs, and take a differently built expression of one
+//! rational value for the same. Holding the values keeps an unchanged entity's id whatever
+//! roots were refined since.
 //!
-//! [`Real::same_definition`] and its curve and surface forms hold for every pair with
-//! equal text, so a false result is final. A pair whose every exact value is the same
-//! node prints the same text. Only a remaining pair, built separately with agreeing
-//! definitions, is printed and compared, because `same_definition` also accepts
-//! differently built expressions of one rational value, whose text differs.
+//! Nothing here prints an exact value. Its printed form writes a shared node out again at
+//! every use, so the text of a deep number grows with no end in sight.
 
 use std::collections::BTreeMap;
 use std::fmt::Debug;
 
 use crate::AppBody;
 use catallax_numbers::Real;
-use catallax_shapes::{
-    Circle, Cone, Curve, Cylinder, Ellipse, EllipticCylinder, Line, Plane, Point3, Sphere, Surface, Torus, TorusSheet,
-    Vector3,
-};
+use catallax_shapes::{Curve, Point3, Surface};
 use catallax_topology::{Model, Sense};
 
 type CatFace = catallax_topology::FaceId;
@@ -115,14 +107,7 @@ impl VertexKey {
     }
 
     fn same_place(&self, other: &Self) -> bool {
-        let (a, b) = (point(&self.0), point(&other.0));
-        exact(
-            &self.0,
-            &other.0,
-            a.iter().zip(&b).all(|(a, b)| a.same_definition(b)),
-            Some(a.to_vec()),
-            Some(b.to_vec()),
-        )
+        point(&self.0).iter().zip(&point(&other.0)).all(|(a, b)| a.same_definition(b))
     }
 }
 
@@ -190,7 +175,7 @@ impl Told for NamedEdgeKey {
 }
 
 impl Told for VertexKey {
-    /// The bounds each coordinate was made with. They are part of its text, so equal keys share them.
+    /// The bounds each coordinate was made with, which two of one making share.
     type By = [[u64; 2]; 3];
 
     fn by(&self) -> Self::By {
@@ -202,32 +187,16 @@ impl Told for VertexKey {
     }
 }
 
-/// Supports compare as their text does.
 pub(super) fn same_surface(a: &Surface, b: &Surface) -> bool {
-    exact(a, b, a.same_definition(b), surface(a), surface(b))
+    a.same_definition(b)
 }
 
 fn same_curve(a: &Curve, b: &Curve) -> bool {
-    if let (Curve::Intersection(a), Curve::Intersection(b)) = (a, b) {
-        // Store handles and a witness, compared as printed.
-        return a == b;
+    match (a, b) {
+        // Store handles and a witness.
+        (Curve::Intersection(a), Curve::Intersection(b)) => a == b,
+        _ => a.same_definition(b),
     }
-    exact(a, b, a.same_definition(b), curve(a), curve(b))
-}
-
-/// The text comparison, decided without printing where `agree` (a necessary condition)
-/// fails or every exact value of `a` and `b` is the same node.
-fn exact<T: Debug>(a: &T, b: &T, agree: bool, a_reals: Option<Vec<&Real>>, b_reals: Option<Vec<&Real>>) -> bool {
-    if !agree {
-        return false;
-    }
-    if let (Some(a), Some(b)) = (&a_reals, &b_reals)
-        && a.len() == b.len()
-        && a.iter().zip(b).all(|(a, b)| a.same_node(b))
-    {
-        return true;
-    }
-    format!("{a:?}") == format!("{b:?}")
 }
 
 /// Equal as multisets, under an equivalence.
@@ -245,67 +214,16 @@ fn same_multiset<T>(a: &[T], b: &[T], same: impl Fn(&T, &T) -> bool) -> bool {
     })
 }
 
-// Every exact value each definition prints. The struct patterns name every field, so a
-// field Catallax adds stops this build rather than escaping the comparison.
-
 fn point(p: &Point3) -> [&Real; 3] {
     let Point3 { x, y, z } = p;
     [x, y, z]
-}
-
-fn vector(v: &Vector3) -> [&Real; 3] {
-    let Vector3 { x, y, z } = v;
-    [x, y, z]
-}
-
-fn reals<'a>(points: &[&'a Point3], vectors: &[&'a Vector3], scalars: &[&'a Real]) -> Vec<&'a Real> {
-    points
-        .iter()
-        .flat_map(|p| point(p))
-        .chain(vectors.iter().flat_map(|v| vector(v)))
-        .chain(scalars.iter().copied())
-        .collect()
-}
-
-/// None for a definition this list does not cover, which is then printed.
-fn curve(c: &Curve) -> Option<Vec<&Real>> {
-    Some(match c {
-        Curve::Line(Line { origin, dir }) => reals(&[origin], &[dir], &[]),
-        Curve::Circle(Circle { center, normal, radius_sq, ref_dir }) => {
-            reals(&[center], &[normal, ref_dir], &[radius_sq])
-        }
-        Curve::Ellipse(Ellipse { center, normal, major_dir, major_sq, minor_sq }) => {
-            reals(&[center], &[normal, major_dir], &[major_sq, minor_sq])
-        }
-        _ => return None,
-    })
-}
-
-fn surface(s: &Surface) -> Option<Vec<&Real>> {
-    Some(match s {
-        Surface::Plane(Plane { origin, normal, ref_dir }) => reals(&[origin], &[normal, ref_dir], &[]),
-        Surface::Cylinder(Cylinder { origin, axis, radius_sq, ref_dir }) => {
-            reals(&[origin], &[axis, ref_dir], &[radius_sq])
-        }
-        Surface::Cone(Cone { apex, axis, slope, ref_dir }) => reals(&[apex], &[axis, ref_dir], &[slope]),
-        Surface::Sphere(Sphere { center, radius, axis, ref_dir }) => reals(&[center], &[axis, ref_dir], &[radius]),
-        Surface::Torus(Torus { center, axis, major, minor, ref_dir }) => {
-            reals(&[center], &[axis, ref_dir], &[major, minor])
-        }
-        Surface::TorusSheet(TorusSheet { center, axis, major, minor, ref_dir }) => {
-            reals(&[center], &[axis, ref_dir], &[major, minor])
-        }
-        Surface::EllipticCylinder(EllipticCylinder { origin, axis, major_dir, major_sq, minor_sq }) => {
-            reals(&[origin], &[axis, major_dir], &[major_sq, minor_sq])
-        }
-        _ => return None,
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::CatallaxKernel;
+    use catallax_shapes::{Plane, Vector3};
     use soliddraft_kernel_api::{
         BooleanOp, CurveKind, Draft, Extrude, Kernel, OpTag, Plane as SketchPlane, Point2, Profile, Vec3,
     };
@@ -315,48 +233,28 @@ mod tests {
     }
 
     #[test]
-    fn exact_values_compare_as_their_text_does() {
-        let two = Real::from_i64(2);
-        let sum = &Real::one() + &Real::one();
-        let root = Real::from_i64(2).sqrt();
-        // Shared nodes, a separately built leaf, the same value built differently, a
-        // shared and a separately built irrational, and a different value.
-        let xs = [
-            two.clone(),
-            two.clone(),
-            Real::from_i64(2),
-            sum.clone(),
-            root.clone(),
-            root,
-            two.sqrt(),
-            Real::from_i64(3),
-        ];
-        assert!(two.same_definition(&sum), "the definitions agree on 1 + 1 and 2");
-        assert!(!text_equal(&two, &sum), "but their text does not");
-        let points: Vec<_> = xs.iter().map(|x| Point3::new(x.clone(), Real::zero(), x.clone())).collect();
-        for a in &points {
-            for b in &points {
-                let (x, y) = (VertexKey(a.clone()), VertexKey(b.clone()));
-                assert_eq!(x.same(&y), text_equal(a, b), "{a:?}\n{b:?}");
-                assert!(!x.same(&y) || x.by() == y.by(), "an equal key would not be found: {a:?}\n{b:?}");
-            }
+    fn keys_compare_values_and_never_print_them() {
+        // The text of this number doubles with every step, so it could never be printed.
+        let mut deep = Real::from_i64(2).sqrt();
+        for _ in 0..64 {
+            deep = &deep + &deep;
         }
-        let planes: Vec<_> = points
-            .iter()
-            .map(|origin| {
-                let normal = Vector3::new(Real::zero(), Real::zero(), origin.x.clone());
-                let ref_dir = Vector3::new(Real::one(), Real::zero(), Real::zero());
-                Surface::Plane(Plane { origin: origin.clone(), normal, ref_dir })
-            })
-            .collect();
-        for a in &planes {
-            for b in &planes {
-                assert_eq!(same_surface(a, b), text_equal(a, b), "{a:?}\n{b:?}");
-            }
-        }
+        // Two made alike from the same parts, as a rebuilt face's numbers are.
+        let (a, b) = (&deep + &Real::one(), &deep + &Real::one());
+        assert!(!a.same_node(&b));
+        let at = |x: &Real| Point3::new(x.clone(), Real::zero(), Real::zero());
+        let (a_key, b_key) = (VertexKey(at(&a)), VertexKey(at(&b)));
+        assert!(a_key.same(&b_key) && a_key.by() == b_key.by());
+        assert!(!a_key.same(&VertexKey(at(&deep))));
+        let plane = |origin: Point3| {
+            let axis = |x: i64, z: i64| Vector3::new(Real::from_i64(x), Real::zero(), Real::from_i64(z));
+            Surface::Plane(Plane { origin, normal: axis(0, 1), ref_dir: axis(1, 0) })
+        };
+        assert!(same_surface(&plane(at(&a)), &plane(at(&b))));
+        assert!(!same_surface(&plane(at(&a)), &plane(at(&deep))));
     }
 
-    // The string keys these replace, verbatim.
+    // The printed form of each key: equal text is one making, and so one key.
     fn vertex_text(model: &Model, vertex: CatVertex) -> String {
         format!("{:?}", model.geom().position(model.vertex(vertex).point))
     }
@@ -386,17 +284,26 @@ mod tests {
         format!("{support}:{:?}:{boundary:?}:{:?}", f.sense, app.names.faces[&face])
     }
 
-    /// Every pair of `(text, key)` entries agrees, and the set has both outcomes.
+    /// Keys of equal text are equal, and the set has both outcomes. A value made two ways,
+    /// such as 20 and 20 less 0, prints apart and is one key all the same.
     fn agree<K>(entries: &[(String, K)], same: impl Fn(&K, &K) -> bool) -> (usize, usize) {
         let (mut equal, mut different) = (0, 0);
         for (i, (a_text, a)) in entries.iter().enumerate() {
             for (b_text, b) in &entries[i + 1..] {
-                let text = a_text == b_text;
-                assert_eq!(same(a, b), text, "key {i} disagrees with its text");
-                if text { equal += 1 } else { different += 1 }
+                let found = same(a, b);
+                assert!(found || a_text != b_text, "key {i} is not the key its text is");
+                if found { equal += 1 } else { different += 1 }
             }
         }
         (equal, different)
+    }
+
+    /// No two of these, the entities of one body, have one key.
+    fn apart<I, K>(keys: &std::collections::BTreeMap<I, K>, same: impl Fn(&K, &K) -> bool) {
+        let keys: Vec<&K> = keys.values().collect();
+        for (i, a) in keys.iter().enumerate() {
+            assert!(!keys[i + 1..].iter().any(|b| same(a, b)), "two entities of one body have one key");
+        }
     }
 
     fn block(k: &CatallaxKernel, tag: &str, w: f64, h: f64, z0: f64, d: f64) -> soliddraft_kernel_api::BodyId {
@@ -413,7 +320,7 @@ mod tests {
     }
 
     #[test]
-    fn identity_keys_match_the_string_keys_on_drafted_cut_and_filleted_bodies() {
+    fn identity_keys_hold_on_drafted_cut_and_filleted_bodies() {
         let k = CatallaxKernel::new();
         // The draft scenario: two drafted sides, then a boss on the shrunken top, built
         // at 3 degrees and rebuilt at 5 as an edit does.
@@ -451,6 +358,9 @@ mod tests {
         for solid in &solids {
             let model = &solid.app.checkpoint.built().model;
             let keys = Keys::new(&solid.app);
+            apart(&keys.faces, FaceKey::same);
+            apart(&keys.edges, NamedEdgeKey::same);
+            apart(&keys.vertices, VertexKey::same);
             for (face, key) in keys.faces {
                 faces.push((face_text(&solid.app, face), key));
             }

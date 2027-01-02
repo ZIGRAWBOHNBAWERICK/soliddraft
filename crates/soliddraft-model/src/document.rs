@@ -416,6 +416,20 @@ impl Document {
         }
     }
 
+    /// [`Self::export_refusal`] for a mesh format, which names the format where the work for it
+    /// ran out: all the bodies are meshed on one allowance.
+    fn mesh_refusal(&self, format: soliddraft_exchange::Format, error: &soliddraft_exchange::ExportError) -> String {
+        let why = self.export_refusal(error);
+        if !why.contains("numbers.operation-budget") {
+            return why;
+        }
+        let name = format.name();
+        soliddraft_kernel_api::cannot(
+            format!("{name} export reached its calculation limit"),
+            "set a coarser export accuracy or export STEP",
+        )
+    }
+
     /// Why an export failed, with the faces it is about called by their names in the tree.
     pub(crate) fn export_refusal(&self, error: &soliddraft_exchange::ExportError) -> String {
         error.naming(|face| self.face_label(face).map(|label| label.text))
@@ -452,7 +466,7 @@ impl Document {
             }
             self.every_feature_built()?;
             return soliddraft_exchange::export_meshes(self.kernel.as_ref(), &bodies, &self.name, format, &tolerance)
-                .map_err(|e| self.export_refusal(&e));
+                .map_err(|e| self.mesh_refusal(format, &e));
         }
         if several && !field {
             let (structure, report) = match self.step_bodies(&self.name, &self.name, None) {
@@ -487,7 +501,7 @@ impl Document {
                 Err(e) if format == soliddraft_exchange::Format::Step => {
                     return self.step_as_opened(self.export_refusal(&e));
                 }
-                Err(e) => return Err(self.export_refusal(&e)),
+                Err(e) => return Err(self.mesh_refusal(format, &e)),
             }
         };
         if out.proof.is_some() {

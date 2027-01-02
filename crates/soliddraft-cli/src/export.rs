@@ -132,22 +132,22 @@ fn export(a: &Args) -> Result<(), String> {
     if work.exhausted {
         // An exact format that ran out says which, and what to write in its place.
         let exact = match making.get() {
-            Some(Format::Iges) => Some("IGES could not be written within the calculation limit, so export STEP"),
+            Some(Format::Iges) => Some("IGES export reached its calculation limit, so export the part as STEP"),
             Some(Format::Step) => {
-                Some("STEP could not be written within the calculation limit, so export STL or try a simpler part")
+                Some("STEP export reached its calculation limit, so export STL or try a simpler part")
             }
             _ => None,
         };
         if let Some(why) = exact {
             return Err(format!("{}: {why}. No files were written", a.input.display()));
         }
-        return Err(coarser_hint(
-            a,
-            format!(
-                "{}: numbers.operation-budget: the request's {}-unit work allowance ran out",
-                a.input.display(),
-                a.max_work
-            ),
+        // A mesh can be asked for coarser.
+        let name = making.get().map_or("The", Format::name);
+        return Err(format!(
+            "{}: {name} export reached its calculation limit. No files were written. Try \
+             --accuracy-mm <mm> with a coarser value; larger values allow more deviation and leave saved \
+             settings unchanged.",
+            a.input.display()
         ));
     }
     publish(a, &exports.map_err(|error| coarser_hint(a, error))?, work)

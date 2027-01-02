@@ -294,7 +294,7 @@ pub enum ExportError {
         faces: Vec<FaceId>,
     },
     /// 3MF needs a closed mesh and the kernel's mesh is not.
-    #[error("3MF needs a closed mesh; this one has open or doubled edges")]
+    #[error("3MF needs a closed mesh and this one has open or doubled edges, so export STL.")]
     NotClosed,
     /// Writing the package failed.
     #[error("cannot write the package: {0}")]

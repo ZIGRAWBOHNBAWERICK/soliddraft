@@ -500,8 +500,12 @@ fn known(message: &str) -> Option<String> {
          different edges."
     } else if says(&["edit.work-stopgap"]) {
         "This change took too long to build and was stopped. Try a simpler change."
-    } else if says(&["numbers.operation-budget"]) && !says(&["export_step failed", "export_iges failed"]) {
-        // An export that ran out says which file it could not write, and what to try.
+    } else if says(&["numbers.operation-budget"]) && says(&["export_iges failed"]) {
+        // An export that ran out names the format asked for and one to try.
+        "IGES export reached its calculation limit, so export the part as STEP."
+    } else if says(&["numbers.operation-budget"]) && says(&["export_step failed"]) {
+        "STEP export reached its calculation limit, so export STL or try a simpler shape."
+    } else if says(&["numbers.operation-budget"]) {
         "This operation reached its calculation limit. Try a simpler shape or suppress a feature."
     } else if says(&["measure.unsupported-pair", "measure.angle-domain"]) {
         return Some(cannot(NOT_TOGETHER, "pick other faces, edges or points"));
@@ -824,11 +828,11 @@ mod tests {
         // An export that ran out names the format asked for and one that can be tried.
         assert_eq!(
             for_user("export_iges failed (status 0): numbers.operation-budget: operation work allowance exhausted"),
-            "This part could not be written as IGES, so export it as STEP."
+            "IGES export reached its calculation limit, so export the part as STEP."
         );
         assert_eq!(
             for_user("export_step failed (status 0): numbers.operation-budget: operation work allowance exhausted"),
-            "This shape could not be written as STEP, so export STL or try a simpler shape."
+            "STEP export reached its calculation limit, so export STL or try a simpler shape."
         );
         assert_eq!(
             for_user("Cut-Extrude2: edit.work-stopgap: the edit did not finish within 1,000,000,000 work units"),

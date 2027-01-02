@@ -42,9 +42,9 @@ impl<'a> PartContext<'a> {
         if !doc.proof_state().current_proved_model() {
             return None;
         }
-        let bodies = match doc.model().live_bodies().len() {
-            0 | 1 => vec![doc.model().body()?],
-            _ => doc.model().solid_bodies(),
+        let bodies: Vec<BodyId> = match doc.model().live_bodies() {
+            live if live.len() > 1 => live.into_iter().map(|(_, body)| body).collect(),
+            _ => vec![doc.model().body()?],
         };
         let body = *bodies.first()?;
         let kernel = doc.kernel().clone();
@@ -75,8 +75,7 @@ impl<'a> PartContext<'a> {
         let geometry: Box<dyn DrawingGeometry + '_> = if self.bodies.len() == 1 {
             Box::new(KernelBody::new(self.kernel.as_ref(), self.body))
         } else {
-            let names = self.doc.model().live_bodies().into_iter().filter(|(_, body)| self.bodies.contains(body));
-            let named = names.enumerate().map(|(index, (key, body))| {
+            let named = self.doc.model().live_bodies().into_iter().enumerate().map(|(index, (key, body))| {
                 let own = self.doc.model().visibility().body_name(key).map(str::to_owned);
                 (body, own.unwrap_or_else(|| format!("Body {}", index + 1)))
             });

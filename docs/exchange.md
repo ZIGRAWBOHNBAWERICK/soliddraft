@@ -81,6 +81,8 @@ CLI recipe export builds the result without collecting unused replay mass or dis
 summaries. It retains step build counters for STEP proof sidecars. Recipe validation
 and expected-error input checks still run. Opening the
 input, rebuilding it and preparing every output share the same 100,000,000-unit allowance.
+The STL, 3MF and OBJ files of a part with several bodies are the exception: the allowance
+counts for each body, so the mesh files of 60 bodies have 60 times one.
 
 ## Refusals
 

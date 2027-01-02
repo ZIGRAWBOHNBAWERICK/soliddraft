@@ -106,6 +106,22 @@ pub(crate) fn export_allowance<T>(operation: &str, action: impl FnOnce() -> Kern
     Ok((answer, work.request.used))
 }
 
+/// Runs the export of one body of a file that holds several, each under the application's
+/// limit: only what this body used is held against it, whatever the ones before it did.
+pub(crate) fn body_export_allowance<T>(
+    operation: &str,
+    action: impl FnOnce() -> KernelResult<T>,
+) -> KernelResult<(T, u64)> {
+    let (answer, work) = allowance(RequestPolicy::Export, operation, action)?;
+    if work.request.used > RequestPolicy::Export.limit() {
+        return Err(query_error(
+            operation,
+            Refusal::new("numbers.operation-budget", "one body used more than the application's work limit"),
+        ));
+    }
+    Ok((answer, work.request.used))
+}
+
 /// The output settings of one field, at the default caps.
 fn settings(name: &str, accuracy_mm: f64, min_detail_mm: f64) -> KernelResult<Settings> {
     let defaults = printing::Options::default();

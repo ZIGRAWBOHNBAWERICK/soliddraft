@@ -9,7 +9,9 @@ use serde_json::json;
 use soliddraft_document::DocKind;
 use soliddraft_exchange::{Export, Format, Report};
 use soliddraft_kernel_api::Kernel;
-use soliddraft_kernel_catallax::{APP_REQUEST_WORK, APP_WORK_TARGET, CatallaxKernel, RequestWork};
+use soliddraft_kernel_catallax::{
+    APP_REQUEST_WORK, APP_WORK_TARGET, CatallaxKernel, RequestWork, with_request_allowance,
+};
 use soliddraft_model::Document;
 use soliddraft_tessellation::ExportTolerance;
 
@@ -47,7 +49,8 @@ whose proven moments lie inside the field's, never the field's boundary.
   --max-work  lower the request's deterministic work allowance from the
               application's 100000000 units. The whole request, opening and
               rebuilding the part included, runs on that one allowance and
-              writes nothing when it runs out. --json reports the work used
+              writes nothing when it runs out. The mesh files of a part with
+              several bodies have one such allowance for each body. --json reports the work used
               and whether it passed the 20000000-unit target
   --json      print one JSON export report per file
 ";
@@ -128,7 +131,27 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
 fn export(a: &Args) -> Result<(), String> {
     // The file being made, for a refusal that has to name it.
     let making = std::cell::Cell::new(None);
-    let (exports, work) = soliddraft_kernel_catallax::with_request_allowance(a.max_work, || build(a, &making));
+    let (built, mut work) = with_request_allowance(a.max_work, || build(a, &making));
+    let exports = match built {
+        Ok(Built { made, several: Some(doc) }) if !work.exhausted => {
+            // A mesh file of several bodies holds each to the allowance, not the file: it has
+            // one allowance for every body in it.
+            let limit = a.max_work.saturating_mul(doc.live_bodies().len() as u64);
+            let (rest, more) = with_request_allowance(limit, || {
+                let left = a.outputs.iter().zip(made).map(|((_, format), made)| match made {
+                    Some(export) => Ok(export),
+                    None => {
+                        making.set(Some(*format));
+                        doc.export_at(*format, a.accuracy_mm)
+                    }
+                });
+                left.collect::<Result<Vec<_>, _>>().map_err(|e| format!("{}: {e}", a.input.display()))
+            });
+            work = RequestWork { used: work.used + more.used, limit, exhausted: more.exhausted };
+            rest
+        }
+        built => built.map(|built| built.made.into_iter().flatten().collect()),
+    };
     if work.exhausted {
         // An exact format that ran out says which, and what to write in its place.
         let exact = match making.get() {
@@ -172,21 +195,37 @@ fn coarser_hint(a: &Args, error: String) -> String {
     }
 }
 
-/// Opens or builds the input and makes every requested file, writing nothing.
-fn build(a: &Args, making: &std::cell::Cell<Option<Format>>) -> Result<Vec<Export>, String> {
+/// The files made under the request's own allowance, in the order asked for.
+struct Built {
+    made: Vec<Option<Export>>,
+    /// The part, when it has several bodies and mesh files of them are still to be made.
+    several: Option<Document>,
+}
+
+/// Opens or builds the input and makes every requested file but a mesh of several bodies,
+/// writing nothing.
+fn build(a: &Args, making: &std::cell::Cell<Option<Format>>) -> Result<Built, String> {
     let kernel: Arc<dyn Kernel> = Arc::new(CatallaxKernel::new());
     let at = |e: String| format!("{}: {e}", a.input.display());
     let exports = match DocKind::of_path(&a.input) {
         Some(DocKind::Part) => {
             let doc = Document::open(&a.input, kernel.clone()).map_err(|e| at(e.to_string()))?;
-            a.outputs
+            let several = doc.live_bodies().len() > 1;
+            let later = |f: Format| several && matches!(f, Format::Stl | Format::ThreeMf | Format::Obj);
+            let made = a
+                .outputs
                 .iter()
                 .map(|(_, f)| {
+                    if later(*f) {
+                        return Ok(None);
+                    }
                     making.set(Some(*f));
-                    doc.export_at(*f, a.accuracy_mm)
+                    doc.export_at(*f, a.accuracy_mm).map(Some)
                 })
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(at)?
+                .map_err(at)?;
+            let several = a.outputs.iter().any(|(_, f)| later(*f)).then_some(doc);
+            return Ok(Built { made, several });
         }
         Some(kind) => return Err(at(format!("export takes a part or a recipe, not a {kind}"))),
         None => {
@@ -214,7 +253,7 @@ fn build(a: &Args, making: &std::cell::Cell<Option<Format>>) -> Result<Vec<Expor
                 .map_err(|e| at(e.to_string()))?
         }
     };
-    Ok(exports)
+    Ok(Built { made: exports.into_iter().map(Some).collect(), several: None })
 }
 
 /// Why a STEP or IGES file is not one within `asked` millimetres of its part, if it is not.

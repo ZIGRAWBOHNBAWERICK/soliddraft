@@ -324,3 +324,39 @@ fn step_from_recipe_writes_proof_reports_with_operation_work() {
     assert!(std::fs::read_to_string(soliddraft_exchange::proof::sidecar_path(&path, "txt")).unwrap().contains("Exact"));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A mesh file of several bodies has one work allowance for each body, not one for the file.
+#[test]
+fn a_mesh_of_several_bodies_has_an_allowance_for_each() {
+    use soliddraft_app::document::{Command, Document, ExtrudeParams, ProfileKind};
+    let dir = std::env::temp_dir().join(format!("soliddraft-cli-bodies-{}", soliddraft_document::DocumentId::new()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut doc = Document::new("Two pins", soliddraft_app::startup::kernel());
+    let pin = |doc: &mut Document, diameter: f64| {
+        let params = ExtrudeParams { profile: ProfileKind::Circle { diameter }, depth: 30.0, ..Default::default() };
+        doc.apply(Command::AddExtrude { params, via_assistant: false }).unwrap();
+    };
+    pin(&mut doc, 20.0);
+    doc.new_body();
+    pin(&mut doc, 24.0);
+    let part = dir.join("pins.dwprt");
+    soliddraft_app::file::save(&mut doc, &part).unwrap();
+    let stl = dir.join("pins.stl");
+    let export = |limit: Option<u64>| {
+        let mut command = Process::new(env!("CARGO_BIN_EXE_soliddraft"));
+        command.arg("export").arg(&part).arg("--out").arg(&stl).arg("--json");
+        if let Some(limit) = limit {
+            command.args(["--max-work", &limit.to_string()]);
+        }
+        let out = command.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()["request_work"].clone()
+    };
+    let used = export(None)["used"].as_u64().unwrap();
+    // Less than the file took, and enough for either body with the opening.
+    let share = used * 3 / 4;
+    let work = export(Some(share));
+    assert_eq!(work["limit"], 2 * share);
+    assert_eq!(work["used"], used);
+    std::fs::remove_dir_all(dir).unwrap();
+}

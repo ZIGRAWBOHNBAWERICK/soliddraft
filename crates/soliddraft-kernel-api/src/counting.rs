@@ -802,6 +802,10 @@ impl Kernel for Counting {
         self.inner.export_iges(bodies, options)
     }
 
+    fn export_step_as_opened(&self, bodies: &[BodyId]) -> KernelResult<Option<(Vec<BodyId>, crate::StepExport)>> {
+        self.inner.export_step_as_opened(bodies)
+    }
+
     fn export_step(&self, body: BodyId, options: &crate::StepOptions) -> KernelResult<crate::StepExport> {
         self.inner.export_step(body, options)
     }

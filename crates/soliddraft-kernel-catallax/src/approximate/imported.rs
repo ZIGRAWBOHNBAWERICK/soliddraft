@@ -417,18 +417,28 @@ pub(super) fn export_step(opened: &Opened, options: &StepOptions) -> KernelResul
         })
     })
     .map_err(|error| crate::query_error("export_step", error))?;
-    let text = String::from_utf8(bytes)
-        .map_err(|_| KernelError::InvalidInput("The imported solid could not be written as STEP.".into()))?;
+    let text = utf8(bytes)?;
     let text = if rename { named_text(text, &options.product_name) } else { text };
+    let solids = if opened.is_sheet() { 0 } else { opened.bodies.len() };
+    Ok(of_a_file(text, solids))
+}
+
+fn utf8(bytes: Vec<u8>) -> KernelResult<String> {
+    String::from_utf8(bytes)
+        .map_err(|_| KernelError::InvalidInput("The imported solid could not be written as STEP.".into()))
+}
+
+/// The answer for the STEP `text` of an opened file, which holds `solids` solids.
+fn of_a_file(text: String, solids: usize) -> StepExport {
     let counts = step_counts(&text);
-    Ok(StepExport {
+    StepExport {
         text,
         report: StepReport {
             max_deviation: NOT_ESTABLISHED.into(),
             max_deviation_mm: 0.0,
             fit_mm: 0.0,
             within_tolerance: false,
-            solids: if opened.is_sheet() { 0 } else { opened.bodies.len() },
+            solids,
             faces: counts[0],
             edges: counts[1],
             vertices: counts[2],
@@ -442,7 +452,55 @@ pub(super) fn export_step(opened: &Opened, options: &StepOptions) -> KernelResul
             tolerant: true,
         },
         views: Vec::new(),
-    })
+    }
+}
+
+/// The bodies at `places` of an opened file, written as the whole file is: each as its own
+/// writer gives it, and one that no writer takes as the file had it. The file's other bodies
+/// are taken out of every representation that lists them.
+pub(crate) fn export_step_of_file(file: &OpenedStep, places: &[usize]) -> KernelResult<StepExport> {
+    let document =
+        super::on_request_allowance(crate::RequestPolicy::Export, "export_step", |dec| file.export_step_document(dec))
+            .map_err(|error| crate::query_error("export_step", error))?;
+    let kept: BTreeSet<u64> =
+        document.bodies().iter().filter(|b| places.contains(&b.source_index)).map(|b| b.source_entity).collect();
+    let dropped: BTreeSet<u64> =
+        document.bodies().iter().map(|b| b.source_entity).filter(|id| !kept.contains(id)).collect();
+    let text = utf8(document.into_bytes())?;
+    let text = if dropped.is_empty() { text } else { unlisted(text, &dropped) };
+    Ok(of_a_file(text, places.len()))
+}
+
+/// `text` with the items at `dropped` taken out of every shape representation.
+fn unlisted(text: String, dropped: &BTreeSet<u64>) -> String {
+    let Some((header, data)) = text.split_once("DATA;") else { return text };
+    let mut rewritten = String::with_capacity(data.len());
+    for statement in step_statements(data) {
+        match without_items(statement, dropped) {
+            Some(shorter) => rewritten.push_str(&shorter),
+            None => rewritten.push_str(statement),
+        }
+    }
+    format!("{header}DATA;{rewritten}")
+}
+
+/// A shape representation's statement without the items at `dropped`, where it lists one.
+fn without_items(statement: &str, dropped: &BTreeSet<u64>) -> Option<String> {
+    let (before, rest) = statement.split_once("SHAPE_REPRESENTATION(")?;
+    if !before.contains('=') {
+        return None;
+    }
+    let (inside, after) = rest.split_at(closing_call(rest)?);
+    let mut args = split_args(inside);
+    let items: Vec<&str> = args.get(1)?.trim().strip_prefix('(')?.strip_suffix(')')?.split(',').collect();
+    let held = |item: &&str| item.trim().strip_prefix('#').and_then(|id| id.parse().ok());
+    let left: Vec<&str> =
+        items.iter().copied().filter(|item| held(item).is_none_or(|id| !dropped.contains(&id))).collect();
+    if left.len() == items.len() || left.is_empty() {
+        return None;
+    }
+    args[1] = format!("({})", left.join(","));
+    Some(format!("{before}SHAPE_REPRESENTATION({}{after}", args.join(",")))
 }
 
 /// Puts `name` in the STEP body's product and representation names, leaving the header alone.

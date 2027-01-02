@@ -126,8 +126,21 @@ pub(crate) fn run(args: &[String]) -> ExitCode {
 }
 
 fn export(a: &Args) -> Result<(), String> {
-    let (exports, work) = soliddraft_kernel_catallax::with_request_allowance(a.max_work, || build(a));
+    // The file being made, for a refusal that has to name it.
+    let making = std::cell::Cell::new(None);
+    let (exports, work) = soliddraft_kernel_catallax::with_request_allowance(a.max_work, || build(a, &making));
     if work.exhausted {
+        // An exact format that ran out says which, and what to write in its place.
+        let exact = match making.get() {
+            Some(Format::Iges) => Some("IGES could not be written within the calculation limit, so export STEP"),
+            Some(Format::Step) => {
+                Some("STEP could not be written within the calculation limit, so export STL or try a simpler part")
+            }
+            _ => None,
+        };
+        if let Some(why) = exact {
+            return Err(format!("{}: {why}. No files were written", a.input.display()));
+        }
         return Err(coarser_hint(
             a,
             format!(
@@ -160,7 +173,7 @@ fn coarser_hint(a: &Args, error: String) -> String {
 }
 
 /// Opens or builds the input and makes every requested file, writing nothing.
-fn build(a: &Args) -> Result<Vec<Export>, String> {
+fn build(a: &Args, making: &std::cell::Cell<Option<Format>>) -> Result<Vec<Export>, String> {
     let kernel: Arc<dyn Kernel> = Arc::new(CatallaxKernel::new());
     let at = |e: String| format!("{}: {e}", a.input.display());
     let exports = match DocKind::of_path(&a.input) {
@@ -168,7 +181,10 @@ fn build(a: &Args) -> Result<Vec<Export>, String> {
             let doc = Document::open(&a.input, kernel.clone()).map_err(|e| at(e.to_string()))?;
             a.outputs
                 .iter()
-                .map(|(_, f)| doc.export_at(*f, a.accuracy_mm))
+                .map(|(_, f)| {
+                    making.set(Some(*f));
+                    doc.export_at(*f, a.accuracy_mm)
+                })
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(at)?
         }
@@ -185,6 +201,7 @@ fn build(a: &Args) -> Result<Vec<Export>, String> {
             a.outputs
                 .iter()
                 .map(|(_, f)| {
+                    making.set(Some(*f));
                     let mut out = soliddraft_exchange::export(kernel.as_ref(), body, &recipe.name, *f, &tolerance)?;
                     if let Some(proof) = &mut out.proof {
                         for feature in &mut proof.features {
@@ -391,7 +408,8 @@ mod tests {
         }
         for (name, out, said) in [("third.step", approximate, "built within 0.01 mm"), ("fourth.step", tolerant, "")] {
             let path = dir.join(name);
-            let asked = Args { outputs: vec![(path.clone(), Format::Step)], ..a };
+            let outputs = vec![(path.clone(), Format::Step)];
+            let asked = Args { outputs, input: "unused.json".into(), ..a };
             let error = publish(&asked, std::slice::from_ref(&out), work).unwrap_err();
             assert!(error.contains("0.0001 mm was asked for") && error.contains("was not measured"), "{error}");
             assert!(error.contains(said), "{error}");

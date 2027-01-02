@@ -21,7 +21,7 @@ use std::path::Path;
 use serde::Serialize;
 use soliddraft_kernel_api::{
     BodyId, FaceId, Kernel, KernelError, Mesh, PrintMesh, SampledMesh, StepComponent, StepContent, StepDefinition,
-    StepOptions, StepReport, StepStructure,
+    StepExport, StepOptions, StepReport, StepStructure,
 };
 use soliddraft_tessellation::ExportTolerance;
 
@@ -405,6 +405,28 @@ pub fn step_bodies(
     let content = StepContent::Assembly(components);
     definitions.push(StepDefinition { name: name.to_owned(), part_number: part_number.to_owned(), content });
     Ok((StepStructure { root: bodies.len(), definitions, problems: Vec::new() }, report))
+}
+
+/// Puts the file of the bodies that went out together into `structure`, beside the bodies that
+/// were written each by itself, and answers what the two hold.
+pub fn beside(structure: &mut StepStructure, report: StepReport, together: StepExport, name: &str) -> StepReport {
+    let at = structure.definitions.len();
+    if let Some(StepContent::Assembly(components)) =
+        structure.definitions.get_mut(structure.root).map(|root| &mut root.content)
+    {
+        components.push(StepComponent {
+            name: name.to_owned(),
+            definition: at,
+            translation_mm: [0.0; 3],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+        });
+    }
+    structure.definitions.push(StepDefinition {
+        name: name.to_owned(),
+        part_number: name.to_owned(),
+        content: StepContent::Part { step: together.text.into_bytes(), colour: None },
+    });
+    sum(report, together.report)
 }
 
 /// What two bodies' files hold together.

@@ -455,7 +455,10 @@ impl Document {
                 .map_err(|e| self.export_refusal(&e));
         }
         if several && !field {
-            let (structure, report) = self.step_bodies(&self.name, &self.name, None)?;
+            let (structure, report) = match self.step_bodies(&self.name, &self.name, None) {
+                Ok(written) => written,
+                Err(why) => return self.step_as_opened(why),
+            };
             let bytes = self.kernel.write_step_structure(&structure).map_err(|e| e.to_string())?;
             let report = soliddraft_exchange::Report::Step(report);
             return Ok(soliddraft_exchange::Export { bytes, report, proof: Some(self.proof_report()), pmi: None });
@@ -479,13 +482,47 @@ impl Document {
         let mut out = if format == soliddraft_exchange::Format::Step && stated {
             self.export_step_with_pmi(body)?
         } else {
-            soliddraft_exchange::export(self.kernel.as_ref(), body, &self.name, format, &tolerance)
-                .map_err(|e| self.export_refusal(&e))?
+            match soliddraft_exchange::export(self.kernel.as_ref(), body, &self.name, format, &tolerance) {
+                Ok(out) => out,
+                Err(e) if format == soliddraft_exchange::Format::Step => {
+                    return self.step_as_opened(self.export_refusal(&e));
+                }
+                Err(e) => return Err(self.export_refusal(&e)),
+            }
         };
         if out.proof.is_some() {
             out.proof = Some(self.proof_report());
         }
         Ok(out)
+    }
+
+    /// The part as STEP where a body could not be written by itself: the bodies nobody has
+    /// edited go out together as the file they came from has them, which keeps such a body,
+    /// and the others each by itself beside them. `why` is answered where that does not help.
+    fn step_as_opened(&self, why: String) -> Result<soliddraft_exchange::Export, String> {
+        let live: Vec<_> = self.live_bodies().into_iter().collect();
+        let ids: Vec<_> = live.iter().map(|(_, body)| *body).collect();
+        let Ok(Some((taken, together))) = self.kernel.export_step_as_opened(&ids) else { return Err(why) };
+        let others: Vec<_> = live
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, body))| !taken.contains(body))
+            .map(|(index, (key, body))| {
+                let own = self.view.body_name(*key).map(str::to_owned);
+                (*body, own.unwrap_or_else(|| format!("{} {}", self.name, index + 1)))
+            })
+            .collect();
+        let (bytes, report) = if others.is_empty() {
+            (together.text.into_bytes(), together.report)
+        } else {
+            let kernel = self.kernel.as_ref();
+            let (mut structure, report) =
+                soliddraft_exchange::step_bodies(kernel, &others, &self.name, &self.name, None).map_err(|_| why)?;
+            let report = soliddraft_exchange::beside(&mut structure, report, together, "Imported bodies");
+            (self.kernel.write_step_structure(&structure).map_err(|e| e.to_string())?, report)
+        };
+        let report = soliddraft_exchange::Report::Step(report);
+        Ok(soliddraft_exchange::Export { bytes, report, proof: Some(self.proof_report()), pmi: None })
     }
 
     /// The part's several bodies as STEP products under the part's name, each body at its

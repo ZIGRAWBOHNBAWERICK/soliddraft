@@ -759,22 +759,37 @@ fn p20_strips_running_into_curved_walls() {
 #[test]
 fn p20_refusals_name_what_to_change() {
     // every-fillet-after-fillet-curvature-front-then-side-r3(-partial-chain): a second
-    // G2 round whose edge runs on into the first round refuses, as the agreed answer does.
-    let mut part = Part::new("Fillet after fillet");
-    part.box_at([0.0; 3], [40.0, 30.0, 20.0]);
-    let front = part.edges(|e| near(e.midpoint.z, 20.0) && near(e.midpoint.y, 0.0));
-    part.command("Front round", round(front, 3.0, G2));
-    let side = part.edges(|e| near(e.midpoint.z, 20.0) && near(e.midpoint.x, 40.0));
-    part.not_rounded("Side after front, partial chain", round(side.clone(), 3.0, G2));
-    // The display pads a spline body's boxes by its chord.
-    let chain = part.edges(|e| {
-        (e.bbox.min.x - 40.0).abs() < 0.02
-            && (e.bbox.max.x - 40.0).abs() < 0.02
-            && e.bbox.max.z > 1.0
-            && (e.bbox.min.y < 3.0 || (e.midpoint.z - 20.0).abs() < 0.02)
-    });
-    assert!(chain.len() > side.len(), "the chain runs round the first round");
-    part.not_rounded("Side after front, whole chain", round(chain, 3.0, G2));
+    // G2 round whose edge runs on into the first round takes the chain, whether one edge of
+    // it is picked or all of them.
+    let after_front = || {
+        let mut part = Part::new("Fillet after fillet");
+        part.box_at([0.0; 3], [40.0, 30.0, 20.0]);
+        let front = part.edges(|e| near(e.midpoint.z, 20.0) && near(e.midpoint.y, 0.0));
+        part.command("Front round", round(front, 3.0, G2));
+        part
+    };
+    let volume = |part: &Part| {
+        let doc = part.doc();
+        let body = doc.display_body().unwrap();
+        doc.kernel().mass_properties(body).unwrap().volume.without_mark()
+    };
+    let mut taken = Vec::new();
+    for whole in [false, true] {
+        let mut part = after_front();
+        let edges = part.edges(|e| {
+            // The display pads a spline body's boxes by its chord.
+            let on_chain = (e.bbox.min.x - 40.0).abs() < 0.02
+                && (e.bbox.max.x - 40.0).abs() < 0.02
+                && e.bbox.max.z > 1.0
+                && (e.bbox.min.y < 3.0 || (e.midpoint.z - 20.0).abs() < 0.02);
+            if whole { on_chain } else { near(e.midpoint.z, 20.0) && near(e.midpoint.x, 40.0) }
+        });
+        let before = volume(&part);
+        part.command("Side after front", round(edges, 3.0, G2));
+        assert!(part.doc().kernel().validate(part.doc().display_body().unwrap()).unwrap().manifold_solid);
+        taken.push(before - volume(&part));
+    }
+    assert!(taken[0] > 50.0 && (taken[0] - taken[1]).abs() < 0.05, "{taken:?}");
 
     // 9-fillet-corner-setback-1-5/2-not-past-r2 and the box at r3 with setback 3: the
     // setback must clear the radius.

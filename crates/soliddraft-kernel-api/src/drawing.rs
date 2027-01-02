@@ -792,10 +792,9 @@ fn nurbs_point(p: usize, knots: &[f64], points: &[Vec3], weights: &[f64], u: f64
         return Vec3::ZERO;
     }
     // The knot span k with knots[k] <= u < knots[k + 1], clamped to the valid range.
-    let mut k = p;
-    while k + 1 < n && knots[k + 1] <= u {
-        k += 1;
-    }
+    // A sampled outline has thousands of spans and is read at every one of them, so the
+    // span is searched for, not counted to.
+    let k = p + knots.get(p + 1..n).map_or(0, |inner| inner.partition_point(|&knot| knot <= u));
     let w = |i: usize| if weights.is_empty() { 1.0 } else { weights[i] };
     let mut d: Vec<[f64; 4]> = (0..=p)
         .map(|j| {

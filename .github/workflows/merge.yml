@@ -2,6 +2,9 @@ name: Merge test
 
 # The short test of every merge: docs/testing.md says what it guards. An answer in 20 minutes is
 # its goal, so a job here does nothing the full test in hosted.yml can do at night.
+#
+# The three long jobs run on boat.dev while USE_BOAT is true, and only for runs the owner started
+# on code of this repository. A pull request from anywhere else stays on GitHub.
 on:
   pull_request:
   push:
@@ -24,7 +27,7 @@ concurrency:
 jobs:
   lint:
     name: Lint
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.USE_BOAT == 'true' && github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && (github.event_name != 'pull_request' || github.event.pull_request.user.login == 'BohnBawerick' && github.event.pull_request.head.repo.full_name == github.repository) && 'boat-large' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -39,10 +42,14 @@ jobs:
           shared-key: native-dev
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ci/run lint
+      # What the app is built from, without the test-only dependencies that every other step of
+      # this workflow brings in.
+      - run: cargo clippy --locked --workspace --all-features -- -D warnings
+      - run: cargo check --locked -p soliddraft-app
 
   tests:
     name: Quick tests, and what must never break (${{ matrix.share }}/2)
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.USE_BOAT == 'true' && github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && (github.event_name != 'pull_request' || github.event.pull_request.user.login == 'BohnBawerick' && github.event.pull_request.head.repo.full_name == github.repository) && 'boat-large' || 'ubuntu-latest' }}
     timeout-minutes: 40
     strategy:
       fail-fast: false
@@ -82,7 +89,7 @@ jobs:
 
   browser:
     name: The app in a browser
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.USE_BOAT == 'true' && github.repository == 'ZIGRAWBOHNBAWERICK/soliddraft' && github.actor == 'BohnBawerick' && github.triggering_actor == 'BohnBawerick' && (github.event_name != 'pull_request' || github.event.pull_request.user.login == 'BohnBawerick' && github.event.pull_request.head.repo.full_name == github.repository) && 'boat-large' || 'ubuntu-latest' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4

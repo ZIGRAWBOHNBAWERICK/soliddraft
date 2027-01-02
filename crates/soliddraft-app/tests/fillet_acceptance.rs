@@ -1247,11 +1247,10 @@ fn owner_pocket_rim_without_the_thin_wall_edge_takes_r5() {
     report("owner-pocket-rim-five-r5", &rows, |_| true);
 }
 
-/// At R8 the two arcs of that five-edge rim no longer end on the thin wall: the ball's
-/// contact with the pocket wall would leave it. The refusal comes in plain words, with a
-/// radius that was built first, so it takes as long as that one fillet.
+/// At R8 the two arcs of that five-edge rim no longer end on the thin wall: the ball's contact
+/// with the pocket wall leaves it. The round is built within a tolerance.
 #[test]
-fn owner_pocket_rim_without_the_thin_wall_edge_refuses_r8_with_a_radius_that_builds() {
+fn owner_pocket_rim_without_the_thin_wall_edge_takes_r8() {
     let (mut part, rim) = owner_part();
     let topology = part.topology();
     let thin_wall_edge = topology
@@ -1261,26 +1260,8 @@ fn owner_pocket_rim_without_the_thin_wall_edge_refuses_r8_with_a_radius_that_bui
         .map(|e| part.edge_name(e.id))
         .expect("the rim edge along the thin wall");
     let edges: Vec<String> = rim.into_iter().filter(|e| *e != thin_wall_edge).collect();
-    let mut row = part.fillet("owner-pocket-rim-five", edges, 8.0);
-    let message = row.message.clone();
-    let limit = message
-        .split("a radius of ")
-        .nth(1)
-        .and_then(|rest| rest.split(" mm").next())
-        .and_then(|n| n.parse::<f64>().ok());
-    let plain = !["fillet.", "features.", "intersect.", "numbers.", "shapes.", "Catallax"]
-        .iter()
-        .any(|code| message.contains(code));
-    if row.result == "refused" && plain && limit.is_some_and(|l| (7.9..=8.0).contains(&l)) && row.seconds < 15.0 {
-        row.result = "pass";
-    } else if row.result == "refused" {
-        row.result = "unclear";
-        row.stage = format!("{}; message or time", row.stage);
-    } else {
-        row.result = "built";
-        row.stage = "a rim fillet past its end contact built".into();
-    }
-    report("owner-pocket-rim-five-r8", &[row], |_| true);
+    let rows = vec![part.fillet("owner-pocket-rim-five", edges, 8.0)];
+    report("owner-pocket-rim-five-r8", &rows, |_| true);
 }
 
 /// A 60 x 40 x 20 box with all twelve edges rounded. Its 20 mm height takes at most R10.

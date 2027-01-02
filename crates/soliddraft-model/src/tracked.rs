@@ -240,13 +240,29 @@ impl Document {
         &self.values.tracked
     }
 
+    /// The body a measurement is taken on and what `resolve` finds there: the part's one body,
+    /// or of several the one that holds what is named.
+    fn measured_on<T>(&self, resolve: impl Fn(BodyId) -> Result<T, String>) -> Result<(BodyId, T), String> {
+        if let Some(body) = self.body() {
+            return Ok((body, resolve(body)?));
+        }
+        let mut refusal = None;
+        for (_, body) in self.live_bodies() {
+            match resolve(body) {
+                Ok(found) => return Ok((body, found)),
+                Err(why) => refusal = refusal.or(Some(why)),
+            }
+        }
+        Err(refusal.unwrap_or_else(|| "the part has no body".into()))
+    }
+
     /// A single proof on the current part, without changing either hash.
     pub fn measure_source(&self, source: &Source) -> Result<Measurement, String> {
         if self.is_dirty() {
             return Err("the part is still building".into());
         }
-        let body = self.body().ok_or("the part has no body")?;
-        match source.resolve(self, body)? {
+        let (body, entity) = self.measured_on(|body| source.resolve(self, body))?;
+        match entity {
             Entity::Edge(edge) => self.kernel.edge_length(body, edge),
             Entity::Face(face) => self.kernel.face_area(body, face),
             Entity::Pair(quantity, a, b) => self.kernel.measure_pair(body, a, b, quantity),
@@ -260,8 +276,9 @@ impl Document {
         if self.is_dirty() {
             return Err("the part is still building".into());
         }
-        let body = self.body().ok_or("the part has no body")?;
-        let edge = self.resolve_edge(reference, body).map_err(|e| format!("{}: {}", reference.label, e.message))?;
+        let (body, edge) = self.measured_on(|body| {
+            self.resolve_edge(reference, body).map_err(|e| format!("{}: {}", reference.label, e.message))
+        })?;
         self.kernel.edge_midpoint(body, edge).map_err(|e| format!("{} could not be measured: {e}", reference.label))
     }
 

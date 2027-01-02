@@ -362,7 +362,7 @@ fn a_loose_lofted_part_is_hollowed_whole_or_not_at_all() {
 }
 
 /// A cylinder with a spline side, one rim of which its file writes as a sliver of the circle, so
-/// two of its faces have no boundary. An IGES file like that is refused. The same solid as STEP
+/// one of its faces has no boundary. An IGES file like that is refused. The same solid as STEP
 /// opens, says which faces it misses, and gives no mesh, which would have holes.
 #[test]
 fn a_solid_that_misses_faces_is_no_iges_import_and_gives_no_mesh() {
@@ -376,7 +376,7 @@ fn a_solid_that_misses_faces_is_no_iges_import_and_gives_no_mesh() {
 
     part.import("step", include_bytes!("data/sliver-rim.step"));
     let summary = part.ok("model_summary", json!({}));
-    let missing = "Face 1 and Face 2 could not be drawn and are missing from the picture.";
+    let missing = "Face 1 could not be drawn and is missing from the picture.";
     assert_eq!(summary["features"][0]["not_drawn"], missing, "{summary}");
     let (kernel, body) = (part.state.doc.kernel(), part.state.doc.display_body().unwrap());
     let sampled = kernel.sampled_mesh(body, &Default::default()).unwrap().unwrap();
@@ -384,10 +384,7 @@ fn a_solid_that_misses_faces_is_no_iges_import_and_gives_no_mesh() {
     for (format, file) in [("stl", "out.stl"), ("obj", "out.obj"), ("3mf", "out.3mf"), ("3d_pdf", "out.pdf")] {
         let path = part.dir.join(file);
         let refusal = part.call(&format!("export_{format}"), json!({ "path": path })).unwrap_err();
-        assert!(
-            refusal.contains("Face 1 and ") && refusal.contains("Face 2 could not be drawn, so a mesh"),
-            "{format}: {refusal}"
-        );
+        assert!(refusal.contains("Face 1 could not be drawn, so a mesh"), "{format}: {refusal}");
         assert!(!path.exists(), "{format}");
     }
 }

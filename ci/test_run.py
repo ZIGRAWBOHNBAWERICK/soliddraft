@@ -78,6 +78,8 @@ class LintHook(unittest.TestCase):
                 path = binaries / tool
                 path.write_text('#!/bin/sh\n'
                                 f'echo "{tool} $*" >> "$COMMAND_LOG"\n'
+                                # The tests must not see the files a job's later steps read.
+                                'case "$*" in *unittest*) [ -z "${GITHUB_ENV-}${GITHUB_PATH-}" ] || exit 9 ;; esac\n'
                                 '[ "$*" != "$FAIL_COMMAND" ] || exit 7\n')
                 path.chmod(0o755)
             commands = ['cargo fmt --all --check',
@@ -91,7 +93,8 @@ class LintHook(unittest.TestCase):
                 with self.subTest(failure=failure):
                     log.unlink(missing_ok=True)
                     env = dict(os.environ, PATH=f'{binaries}:{os.environ["PATH"]}',
-                               COMMAND_LOG=str(log), FAIL_COMMAND=failure)
+                               COMMAND_LOG=str(log), FAIL_COMMAND=failure,
+                               GITHUB_ENV=str(root / 'job-env'), GITHUB_PATH=str(root / 'job-path'))
                     result = subprocess.run([root / 'ci/hooks/pre-push'], cwd=root / 'ci', env=env)
                     self.assertEqual(result.returncode, 7 if failure else 0)
                     self.assertEqual(log.read_text().splitlines(), expected)

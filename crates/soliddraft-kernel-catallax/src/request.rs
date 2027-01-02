@@ -229,6 +229,22 @@ mod tests {
         assert_eq!(RequestPolicy::Display.limit(), catallax_app::DEFAULT_BUILD_WORK);
     }
 
+    /// The Phase 5 later cut k10 through the P5 housing (Catallax
+    /// `crates/catallax-features/tests/fixtures/p5-later-cuts/k10-axis-section.json` at
+    /// the pinned revision), which Catallax cannot make. It spent about 21 billion units
+    /// finding that out; it says so before it builds now, so an edit with no work limit ends.
+    #[test]
+    fn a_doomed_later_cut_is_refused_before_it_is_built() {
+        let recipe =
+            catallax_recipe::Recipe::parse(include_str!("../tests/fixtures/m8-k10-axis-section.json")).unwrap();
+        let started = Instant::now();
+        let (built, work) = Interrupt::new().run(|| {
+            RequestPolicy::Edit.run(|| catallax_features::evaluate(&recipe, &mut catallax_numbers::Decider::default()))
+        });
+        assert!(built.is_err(), "the cut cannot be made");
+        assert!(!work.request.exhausted && started.elapsed() < Duration::from_secs(30), "{:?}", work.request);
+    }
+
     /// An edit the user can cancel has no work limit, so a stop must end it part way through the
     /// engine. This one hollows an opened plate of 400 holes, about half a minute of work on a test
     /// build.

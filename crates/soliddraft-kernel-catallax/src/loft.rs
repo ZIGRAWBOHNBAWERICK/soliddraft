@@ -9,15 +9,27 @@ use soliddraft_kernel_api::drawing::Curve3;
 use soliddraft_kernel_api::*;
 
 /// A flat face of a body known only within a tolerance, as a sketch profile on the
-/// face's plane. Straight edges stay lines; arcs, circles and sampled splines follow.
+/// face's plane. Straight edges stay lines and arcs stay arcs. Any other curve stays a
+/// curve, as Bezier pieces within `FOLLOWED_MM` of it.
+///
+/// A file gives the curves of a boundary in the direction each was written in, so they
+/// are put end to end here, turned round where needed, and closed where the file left
+/// their ends apart by no more than its tolerance.
 pub(super) fn held_face_profile(face: &FaceInfo, loops: Vec<Vec<Curve3>>) -> KernelResult<Profile> {
     let refuse = || {
         KernelError::InvalidInput(
             "Loft can use only a flat face here. Pick a flat face or use a closed sketch for this profile".into(),
         )
     };
-    let normal = face.normal.ok_or_else(refuse)?;
-    let normal = normal.normalized().ok_or_else(refuse)?;
+    let unreadable = || {
+        KernelError::InvalidInput(
+            "Loft could not read the outline of this face. Use a closed sketch for this profile".into(),
+        )
+    };
+    if face.surface != SurfaceKind::Plane {
+        return Err(refuse());
+    }
+    let normal = face.normal.and_then(Vec3::normalized).ok_or_else(refuse)?;
     let origin = face.centroid;
     let axis = [Vec3::X, Vec3::Y, Vec3::Z]
         .into_iter()
@@ -26,134 +38,237 @@ pub(super) fn held_face_profile(face: &FaceInfo, loops: Vec<Vec<Curve3>>) -> Ker
     let x_dir = (axis - normal * axis.dot(normal)).normalized().ok_or_else(refuse)?;
     let plane = Plane { origin, normal, x_dir };
     let y_dir = plane.y_dir();
-    let to2 = |p: Vec3| {
+    let flat = |p: Vec3| {
         let d = p - origin;
         Point2::new(d.dot(x_dir), d.dot(y_dir))
     };
-    let apart = |a: Point2, b: Point2| ((a.u - b.u).powi(2) + (a.v - b.v).powi(2)).sqrt();
-    let mut profile_loops: Vec<soliddraft_kernel_api::Loop> = Vec::new();
+    // The widest gap between two curves of one boundary that is taken for closed.
+    let reach = match &face.accuracy {
+        FaceAccuracy::Approximate { tolerance_mm } => (2.0 * tolerance_mm).max(WIDEST_JOIN_MM),
+        FaceAccuracy::Fitted { max_deviation_mm } => (2.0 * max_deviation_mm).max(WIDEST_JOIN_MM),
+        FaceAccuracy::Exact | FaceAccuracy::Unknown => WIDEST_JOIN_MM,
+    };
+    let mut profile_loops = Vec::new();
     for chain in loops {
+        // A sketch runs its outline counter-clockwise about its normal, and its holes
+        // the other way; a loft pairs the two profiles point for point along them.
+        let mut chain = end_to_end(chain);
+        if (turning(&chain, &flat) < 0.0) == profile_loops.is_empty() {
+            chain.reverse();
+            chain = chain.iter().map(Curve3::reversed).collect();
+        }
         let mut segments = Vec::new();
         for curve in chain {
-            match curve {
-                Curve3::Line { a, b } => {
-                    let (from, to) = (to2(a), to2(b));
-                    if apart(from, to) > 1e-9 {
-                        segments.push(Segment::Line { from, to });
-                    }
-                }
-                Curve3::Arc { center, normal: arc_normal, x_axis, radius, start_deg, end_deg } => {
-                    let angle = |deg: f64| deg.to_radians();
-                    let at = |deg: f64| {
-                        center
-                            + x_axis * (radius * angle(deg).cos())
-                            + arc_normal.cross(x_axis) * (radius * angle(deg).sin())
-                    };
-                    let (from, to) = (to2(at(start_deg)), to2(at(end_deg)));
-                    if apart(from, to) > 1e-9 {
-                        segments.push(Segment::Arc {
-                            center: to2(center),
-                            from,
-                            to,
-                            clockwise: arc_normal.dot(normal) < 0.0,
-                        });
-                    }
-                }
-                Curve3::Circle { center, radius, .. } => {
-                    segments.push(Segment::Circle { center: to2(center), radius });
-                }
-                Curve3::Polyline { points } => {
-                    for pair in points.windows(2) {
-                        let (from, to) = (to2(pair[0]), to2(pair[1]));
-                        if apart(from, to) > 1e-9 {
-                            segments.push(Segment::Line { from, to });
-                        }
-                    }
-                }
-                Curve3::Nurbs { degree, knots, points, weights } => {
-                    let samples = sample_nurbs(degree, &knots, &points, &weights);
-                    for pair in samples.windows(2) {
-                        let (from, to) = (to2(pair[0]), to2(pair[1]));
-                        if apart(from, to) > 1e-9 {
-                            segments.push(Segment::Line { from, to });
-                        }
-                    }
-                }
-            }
+            flat_segments(&curve, normal, &flat, &mut segments);
         }
-        if !segments.is_empty() {
-            profile_loops.push(soliddraft_kernel_api::Loop(segments));
+        if segments.is_empty() {
+            continue;
         }
+        close(&mut segments, reach).ok_or_else(unreadable)?;
+        profile_loops.push(soliddraft_kernel_api::Loop(segments));
     }
     let mut loops = profile_loops.into_iter();
-    let outer = loops.next().ok_or_else(refuse)?;
+    let outer = loops.next().ok_or_else(unreadable)?;
     let profile = Profile { plane, outer, holes: loops.collect() };
-    profile.check().map_err(|error| KernelError::InvalidInput(format!("Loft could not use this face: {error}")))?;
+    profile.check().map_err(|error| {
+        log::warn!("Loft from a face: {error}");
+        unreadable()
+    })?;
     Ok(profile)
 }
 
-/// Samples a rational or polynomial B-spline curve in model space.
-fn sample_nurbs(degree: u32, knots: &[f64], points: &[Vec3], weights: &[f64]) -> Vec<Vec3> {
-    if points.len() <= 1 {
-        return points.to_vec();
+/// How far a Bezier piece of a face outline may be from the curve it follows.
+const FOLLOWED_MM: f64 = 1e-6;
+
+/// The widest gap between the ends of two curves of a boundary that is closed whatever
+/// the body's tolerance says.
+const WIDEST_JOIN_MM: f64 = 0.05;
+
+/// The curves of one boundary, each starting where the one before it ends.
+fn end_to_end(mut curves: Vec<Curve3>) -> Vec<Curve3> {
+    if curves.len() < 2 {
+        return curves;
     }
-    let Some(&start) = knots.get(degree as usize) else { return points.to_vec() };
-    let Some(&end) = knots.get(points.len()) else { return points.to_vec() };
-    if !end.is_finite() || !start.is_finite() || end <= start {
-        return points.to_vec();
+    let mut first = curves.remove(0);
+    let nearest = |p: Vec3, curves: &[Curve3]| {
+        curves.iter().map(|c| p.distance(c.start()).min(p.distance(c.end()))).fold(f64::INFINITY, f64::min)
+    };
+    if nearest(first.start(), &curves) < nearest(first.end(), &curves) {
+        first = first.reversed();
     }
-    let mut spots = vec![start];
-    let mut internal: Vec<f64> =
-        knots.iter().copied().filter(|&knot| knot > start && knot < end && knot.is_finite()).collect();
-    internal.sort_by(f64::total_cmp);
-    internal.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
-    let steps = if degree <= 1 { 1 } else { 8 };
-    for &knot in &internal {
-        spots.push(knot);
+    let mut chain = vec![first];
+    while !curves.is_empty() {
+        let end = chain[chain.len() - 1].end();
+        let (at, turned) = curves
+            .iter()
+            .enumerate()
+            .flat_map(|(i, c)| [(i, false, end.distance(c.start())), (i, true, end.distance(c.end()))])
+            .min_by(|a, b| a.2.total_cmp(&b.2))
+            .map(|(i, turned, _)| (i, turned))
+            .expect("a curve is left");
+        let next = curves.remove(at);
+        chain.push(if turned { next.reversed() } else { next });
     }
-    spots.push(end);
-    let mut sampled = Vec::new();
-    for pair in spots.windows(2) {
-        let (a, b) = (pair[0], pair[1]);
-        for step in 0..steps {
-            let u = a + (b - a) * f64::from(step) / f64::from(steps);
-            sampled.push(nurbs_at(degree, knots, points, weights, u));
-        }
-    }
-    sampled.push(nurbs_at(degree, knots, points, weights, end));
-    sampled
+    chain
 }
 
-fn nurbs_at(degree: u32, knots: &[f64], points: &[Vec3], weights: &[f64], u: f64) -> Vec3 {
-    let last = points.len().saturating_sub(1);
-    if last == 0 {
-        return points[0];
-    }
-    let mut span = degree as usize;
-    while span < last && u >= knots.get(span + 1).copied().unwrap_or(f64::INFINITY) {
-        span += 1;
-    }
-    let weight = |i: usize| weights.get(i).copied().unwrap_or(1.0);
-    let homogeneous = |i: usize| {
-        let w = weight(i);
-        [points[i].x * w, points[i].y * w, points[i].z * w, w]
-    };
-    let first = span.saturating_sub(degree as usize);
-    let mut work: Vec<[f64; 4]> = (first..=span).map(homogeneous).collect();
-    for level in 1..=degree as usize {
-        for j in (level..work.len()).rev() {
-            let i = first + j - level;
-            let low = knots.get(i).copied().unwrap_or(0.0);
-            let high = knots.get(i + degree as usize - level + 1).copied().unwrap_or(0.0);
-            let alpha = if (high - low).abs() > 1e-15 { (u - low) / (high - low) } else { 0.0 };
-            let prev = work[j - 1];
-            let own = work[j];
-            work[j] = std::array::from_fn(|k| prev[k] * (1.0 - alpha) + own[k] * alpha);
+/// Twice the area a boundary goes round on the face's plane, positive where it runs
+/// counter-clockwise.
+fn turning(chain: &[Curve3], flat: &dyn Fn(Vec3) -> Point2) -> f64 {
+    let points: Vec<Point2> =
+        chain.iter().flat_map(|curve| (0..16).map(|step| flat(curve.point_at(f64::from(step) / 16.0)))).collect();
+    let next = points.iter().cycle().skip(1);
+    points.iter().zip(next).map(|(a, b)| a.u * b.v - b.u * a.v).sum()
+}
+
+/// One curve of a boundary as segments on the face's plane.
+fn flat_segments(curve: &Curve3, normal: Vec3, flat: &dyn Fn(Vec3) -> Point2, segments: &mut Vec<Segment>) {
+    let apart = |a: Point2, b: Point2| (a.u - b.u).hypot(a.v - b.v) > PROFILE_JOIN_TOLERANCE;
+    let line = |from: Vec3, to: Vec3, segments: &mut Vec<Segment>| {
+        let (from, to) = (flat(from), flat(to));
+        if apart(from, to) {
+            segments.push(Segment::Line { from, to });
         }
-        work.remove(0);
+    };
+    match curve {
+        Curve3::Line { a, b } => line(*a, *b, segments),
+        Curve3::Polyline { points } => {
+            for pair in points.windows(2) {
+                line(pair[0], pair[1], segments);
+            }
+        }
+        Curve3::Circle { center, radius, .. } => {
+            segments.push(Segment::Circle { center: flat(*center), radius: *radius });
+        }
+        Curve3::Arc { center, normal: about, radius, start_deg, end_deg, .. } => {
+            if (end_deg - start_deg).abs() >= 360.0 - 1e-9 {
+                segments.push(Segment::Circle { center: flat(*center), radius: *radius });
+                return;
+            }
+            let (from, to) = (flat(curve.start()), flat(curve.end()));
+            if apart(from, to) {
+                let clockwise = (about.dot(normal) < 0.0) != (end_deg < start_deg);
+                segments.push(Segment::Arc { center: flat(*center), from, to, clockwise });
+            }
+        }
+        Curve3::Nurbs { degree, knots, points, weights } => {
+            // A spline that is a straight line or an arc is one.
+            let simple = curve.simplified(FOLLOWED_MM);
+            if !matches!(simple, Curve3::Nurbs { .. }) && !curve.is_closed(PROFILE_JOIN_TOLERANCE) {
+                flat_segments(&simple, normal, flat, segments);
+                return;
+            }
+            // Between two knots a spline is one smooth piece.
+            let (degree, last) = (*degree as usize, points.len());
+            let domain = knots.get(degree).zip(knots.get(last)).map_or((0.0, 1.0), |(a, b)| (*a, *b));
+            let width = domain.1 - domain.0;
+            let mut breaks: Vec<f64> = vec![0.0];
+            breaks.extend(knots.iter().filter(|k| **k > domain.0 && **k < domain.1).map(|k| (k - domain.0) / width));
+            breaks.push(1.0);
+            breaks.dedup_by(|a, b| (*a - *b).abs() <= 1e-9);
+            // A curve of one straight piece between its knots needs no controls.
+            let straight = degree == 1 && weights.windows(2).all(|w| w[0] == w[1]);
+            for pair in breaks.windows(2) {
+                if straight {
+                    line(curve.point_at(pair[0]), curve.point_at(pair[1]), segments);
+                } else {
+                    bezier_pieces(curve, [pair[0], pair[1]], 0, flat, segments);
+                }
+            }
+        }
     }
-    let [x, y, z, w] = work.last().copied().unwrap_or([0.0; 4]);
-    if w.abs() <= 1e-15 { Vec3::new(x, y, z) } else { Vec3::new(x / w, y / w, z / w) }
+}
+
+/// The stretch of `curve` between two parameters as cubic Bezier pieces within
+/// `FOLLOWED_MM` of it. A cubic polynomial stretch comes back as it is.
+fn bezier_pieces(
+    curve: &Curve3,
+    [a, b]: [f64; 2],
+    depth: u32,
+    flat: &dyn Fn(Vec3) -> Point2,
+    segments: &mut Vec<Segment>,
+) {
+    let width = b - a;
+    let h = width * 1e-5;
+    let [from, to] = [a, b].map(|t| curve.point_at(t));
+    // The curve's rate at each end, read from inside the stretch.
+    let leaves = (curve.point_at(a + h) * 4.0 - from * 3.0 - curve.point_at(a + 2.0 * h)) * (0.5 / h);
+    let arrives = (to * 3.0 - curve.point_at(b - h) * 4.0 + curve.point_at(b - 2.0 * h)) * (0.5 / h);
+    let controls = [from + leaves * (width / 3.0), to - arrives * (width / 3.0)];
+    let bezier = |s: f64| {
+        let r = 1.0 - s;
+        from * (r * r * r) + controls[0] * (3.0 * r * r * s) + controls[1] * (3.0 * r * s * s) + to * (s * s * s)
+    };
+    // A closed stretch is parted whatever it follows: a segment has two ends.
+    let follows = from.distance(to) > PROFILE_JOIN_TOLERANCE
+        && [0.2, 0.4, 0.6, 0.8].into_iter().all(|s| bezier(s).distance(curve.point_at(a + s * width)) <= FOLLOWED_MM);
+    if follows || depth >= 10 {
+        let [from, first, second, to] = [from, controls[0], controls[1], to].map(flat);
+        segments.push(Segment::Bezier { from, controls: BezierControls::Cubic([first, second]), to });
+    } else {
+        let middle = 0.5 * (a + b);
+        bezier_pieces(curve, [a, middle], depth + 1, flat, segments);
+        bezier_pieces(curve, [middle, b], depth + 1, flat, segments);
+    }
+}
+
+/// Makes each segment start where the one before it ends, or gives `None` where two
+/// ends are farther apart than `reach`. An arc keeps both of its new ends on one circle.
+fn close(segments: &mut [Segment], reach: f64) -> Option<()> {
+    let count = segments.len();
+    if matches!(segments, [Segment::Circle { .. }]) {
+        return Some(());
+    }
+    for i in 0..count {
+        let next = (i + 1) % count;
+        let (end, start) = (segments[i].end(), segments[next].start());
+        let gap = (end.u - start.u).hypot(end.v - start.v);
+        if gap == 0.0 {
+            continue;
+        }
+        if gap > reach {
+            return None;
+        }
+        // An arc's own end is on its circle; a line or a Bezier piece follows it.
+        let joint = match (&segments[i], &segments[next]) {
+            (Segment::Arc { .. }, Segment::Line { .. } | Segment::Bezier { .. }) => end,
+            (Segment::Line { .. } | Segment::Bezier { .. }, Segment::Arc { .. }) => start,
+            _ => Point2::new(0.5 * (end.u + start.u), 0.5 * (end.v + start.v)),
+        };
+        move_end(&mut segments[i], joint, false);
+        move_end(&mut segments[next], joint, true);
+    }
+    Some(())
+}
+
+/// Moves one end of a segment, with the control beside it.
+fn move_end(segment: &mut Segment, to_place: Point2, at_start: bool) {
+    let shifted = |p: &mut Point2, by: Point2| *p = Point2::new(p.u + by.u, p.v + by.v);
+    match segment {
+        Segment::Line { from, to } => *(if at_start { from } else { to }) = to_place,
+        Segment::Bezier { from, controls, to } => {
+            let end = if at_start { from } else { to };
+            let by = Point2::new(to_place.u - end.u, to_place.v - end.v);
+            *end = to_place;
+            match controls {
+                BezierControls::Quadratic([only]) => shifted(only, by),
+                BezierControls::Cubic(both) => shifted(&mut both[usize::from(!at_start)], by),
+            }
+        }
+        Segment::Arc { center, from, to, .. } => {
+            *(if at_start { &mut *from } else { &mut *to }) = to_place;
+            // The centre nearest the old one that is as far from both ends.
+            let middle = Point2::new(0.5 * (from.u + to.u), 0.5 * (from.v + to.v));
+            let (du, dv) = (to.u - from.u, to.v - from.v);
+            let length = du.hypot(dv);
+            if length > 0.0 {
+                let across = Point2::new(-dv / length, du / length);
+                let along = (center.u - middle.u) * across.u + (center.v - middle.v) * across.v;
+                *center = Point2::new(middle.u + across.u * along, middle.v + across.v * along);
+            }
+        }
+        Segment::Circle { .. } | Segment::Ellipse { .. } | Segment::EllipticArc { .. } => {}
+    }
 }
 
 use crate::Solid;
@@ -186,9 +301,11 @@ pub(super) fn refusal(code: &str) -> KernelError {
 
 /// Chooses correspondence starts from the converted sketches, never from display edges.
 ///
-/// Catallax's section matching proposal keeps the first section's starts and starts each
-/// later loop where its points best match the first section's, so a profile drawn or read
-/// from a face starting at another corner lofts straight instead of twisting.
+/// Catallax's section matching proposal keeps the starts of the first section it is given
+/// and starts every other loop where its points best match those, so a profile drawn or read
+/// from a face starting at another corner lofts straight instead of twisting. It is given the
+/// section of the fewest pieces first: a circle has one start, and a face of several corners
+/// can be turned to meet it, where the other way round the sides twist until they cross.
 ///
 /// Guides decide instead where they meet the profiles at corners: see [`follow_guides`].
 pub(super) fn operation(
@@ -203,9 +320,21 @@ pub(super) fn operation(
         .map(|s| catallax_recipe::StepId::new(s.clone()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| refusal("loft.incompatible-sections"))?;
-    let proposal = catallax_features::loft_proposal::propose(recipe, &ids, &mut catallax_numbers::Decider::default())
-        .map_err(|_| refusal("loft.incompatible-sections"))?;
+    let pieces = |id: &catallax_recipe::StepId| {
+        profile_corners(recipe, id).map_or(usize::MAX, |loops| loops.iter().map(|lp| lp.ids.len()).sum())
+    };
+    let fewest = (0..ids.len()).min_by_key(|&at| pieces(&ids[at])).unwrap_or(0);
+    let mut matched = ids.clone();
+    if fewest > 0 {
+        matched.swap(0, fewest);
+    }
+    let proposal =
+        catallax_features::loft_proposal::propose(recipe, &matched, &mut catallax_numbers::Decider::default())
+            .map_err(|_| refusal("loft.incompatible-sections"))?;
     let mut sections = proposal.sections;
+    if fewest > 0 {
+        sections.swap(0, fewest);
+    }
     follow_guides(&mut sections, recipe, guides);
     let mut op = json!({"op":"loft","sections":sections,"shape":shape});
     if !rails.is_empty() {

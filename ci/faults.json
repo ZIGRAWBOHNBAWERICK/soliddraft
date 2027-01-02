@@ -194,8 +194,8 @@
       "changes": [
         {
           "file": "crates/soliddraft-kernel-catallax/src/drawing_queries.rs",
-          "find": "            visible: visibility != Visibility::Hidden,\n            uncertain: visibility == Visibility::Uncertain,\n            smooth,\n            approximate: curve.fit.is_some() || visibility == Visibility::Uncertain || approximate_body,\n        });\n    }\n    let mut approximate = view_marks(&drawn.marks);",
-          "put": "            visible: visibility != Visibility::Hidden || FAULT,\n            uncertain: visibility == Visibility::Uncertain,\n            smooth,\n            approximate: curve.fit.is_some() || visibility == Visibility::Uncertain || approximate_body,\n        });\n    }\n    let mut approximate = view_marks(&drawn.marks);"
+          "find": "        visible: visibility != Visibility::Hidden,\n        uncertain: undecided,",
+          "put": "        visible: visibility != Visibility::Hidden || FAULT,\n        uncertain: undecided,"
         }
       ]
     },

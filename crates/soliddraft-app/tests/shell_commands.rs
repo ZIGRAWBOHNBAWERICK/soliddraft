@@ -119,7 +119,7 @@ fn nothing_left(state: &AppState) {
 fn all_faces_after_a_cut_and_a_fillet_stays_empty_through_edits_undo_save_and_reopen() {
     let mut state = blank();
     accepted(&mut state, "sketch", json!({"plane":"top","shapes":[{"shape":"circle","center":[0,0,0],"diameter":6}]}));
-    accepted(&mut state, "cut", json!({"sketch":"Sketch1","depth":1,"through_all":true,"flip":false}));
+    accepted(&mut state, "cut", json!({"sketch":"Sketch1","depth":1,"through_all":true,"flip":true}));
     accepted(&mut state, "fillet", json!({"edges":["Boss-Extrude1 · Edge 1"],"radius":1}));
     let solid = volume(&state);
     let out =

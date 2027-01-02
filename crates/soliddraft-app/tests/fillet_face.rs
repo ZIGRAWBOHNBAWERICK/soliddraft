@@ -786,13 +786,10 @@ fn a_slot_wall_pick_leaves_out_its_tangent_edges() {
     assert_eq!(editor.feedback.pick, None);
 }
 
-/// The hole's rim at R2 is refused by both fillet constructions: the exact one cannot trim
-/// the round against the faces around it (an `intersect.` refusal, which stays the
-/// kernel's code), and the general one's trimmed round would run into another face, which
-/// the model's own check says. The panel gives the general construction's reason, the one
-/// that holds, in plain words and without either code.
+/// The exact construction cannot trim a round of the hole's rim at R2 against the faces around
+/// it. The panel previews the one built within a tolerance, and OK keeps it.
 #[test]
-fn a_fillet_both_constructions_refuse_says_so_in_the_panel() {
+fn a_round_the_exact_construction_cannot_trim_previews_and_is_kept() {
     let _gpu = gpu();
     let mut app = harness(holed_box_document());
     click_world(&mut app, glam::Vec3::new(-5.0, -14.0, 20.0));
@@ -804,19 +801,14 @@ fn a_fillet_both_constructions_refuse_says_so_in_the_panel() {
     button(&mut app, "Fillet");
     type_field(&mut app, "Radius value", "2");
     app.run_steps(30);
-    let diagnostic = {
-        let editor = app.state().state.editor.as_ref().expect("Fillet opens on the rim pick");
-        editor.error.clone().expect("the panel shows the refusal")
-    };
-    assert!(diagnostic.contains("intersect."), "the exact construction cannot trim: {diagnostic}");
-    assert!(
-        diagnostic.contains("numerical continuation refused") && diagnostic.contains("share no topology and meet"),
-        "nor can the general one: {diagnostic}"
-    );
-    let shown = "This fillet cannot be made on the selected edges, so reduce the radius or select different edges.";
-    assert!(app.query_all_by_label(shown).next().is_some(), "the panel gives the general reason: {diagnostic}");
-    assert!(app.query_all_by_label_contains("could not be done with this shape").next().is_none());
-    app.render().unwrap().save(proof_folder().join("fillet-trim-refusal.png")).unwrap();
+    let editor = app.state().state.editor.as_ref().expect("Fillet opens on the rim pick");
+    assert!(editor.error.is_none() && editor.preview.result.is_some(), "2 mm previews: {:?}", editor.error);
+    ok(&mut app);
+    let doc = &app.state().state.doc;
+    let volume = doc.kernel().mass_properties(doc.display_body().unwrap()).unwrap().volume.without_mark();
+    // OpenCASCADE reads this volume from the STEP file of the same part.
+    assert!((volume - 46_400.108).abs() < 0.05, "{volume}");
+    app.render().unwrap().save(proof_folder().join("fillet-trim-round.png")).unwrap();
 }
 
 /// A 60 x 40 x 10 plate with a 10 mm hole 15 mm from its nearest side: the hole's rim and

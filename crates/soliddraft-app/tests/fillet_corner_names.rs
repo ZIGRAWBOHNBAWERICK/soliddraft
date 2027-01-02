@@ -199,5 +199,7 @@ fn a_stored_corner_reference_stays_on_its_own_sphere() {
     );
     assert!(refused.is_error, "{}", refused.content);
     check(&reopened, 0.5, "refused radius 0");
-    std::fs::remove_dir_all(&dir).unwrap();
+    // What the open part writes beside its file may still be on its way.
+    drop(reopened);
+    let _ = std::fs::remove_dir_all(&dir);
 }

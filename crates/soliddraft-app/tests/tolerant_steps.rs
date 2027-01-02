@@ -134,6 +134,12 @@ impl Part {
     /// The step made the volume it should, on a part that is still one known within a tolerance.
     fn is(&self, step: &str, expected: f64) {
         self.tolerant();
+        self.weighs(step, expected);
+    }
+
+    /// The same of a part that a step built within a tolerance the engine states as a length.
+    fn weighs(&self, step: &str, expected: f64) {
+        assert_ne!(self.doc.kernel().body_accuracy(self.body()).unwrap(), BodyAccuracy::Exact, "{step}");
         let volume = self.volume();
         assert!((volume - expected).abs() < 2e-3, "{step}: {volume} is not {expected}");
         let topology = self.doc.kernel().topology(self.body()).unwrap();
@@ -300,6 +306,52 @@ fn a_part_cut_in_two_goes_on_as_one_body() {
     assert_eq!(part.reopened().names(), part.names());
 }
 
+/// What a picture needs of a view's visible lines: they reach as far each way as the part does,
+/// and none of them just stops. Each end meets another line, or the line goes on out of sight,
+/// as a contour does that turns behind its own face.
+fn the_outline_is_whole(part: &Part, view: drawing::StandardView, seen: &drawing::ViewCurves, label: &str) {
+    let frame = drawing::ViewSpec::standard(view).frame().unwrap();
+    let sampled = |visible: bool| -> Vec<(drawing::CurveSource, Vec<Vec3>)> {
+        let seen = seen.curves.iter().filter(|curve| curve.visible == visible);
+        seen.map(|curve| (curve.source, curve.curve.sample(1e-3))).collect()
+    };
+    let (shown, hidden) = (sampled(true), sampled(false));
+    let lines: Vec<&Vec<Vec3>> = shown.iter().map(|(_, line)| line).collect();
+    let across = |points: &mut dyn Iterator<Item = Vec3>| {
+        points.map(|p| frame.project(p)).fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| {
+            [b[0].min(p.u), b[1].min(p.v), b[2].max(p.u), b[3].max(p.v)]
+        })
+    };
+    let mesh = part.doc.kernel().tessellate(part.body(), &Default::default()).unwrap();
+    let body = across(&mut mesh.positions.iter().map(|p| Vec3::new(p[0].into(), p[1].into(), p[2].into())));
+    let drawn = across(&mut lines.iter().flat_map(|line| line.iter()).copied());
+    for (side, (body, drawn)) in body.iter().zip(drawn).enumerate() {
+        assert!((body - drawn).abs() < 0.05, "{label} {view:?}: side {side} is drawn to {drawn}, the part to {body}");
+    }
+    let on_sheet = |p: Vec3| {
+        let p = frame.project(p);
+        (p.u, p.v)
+    };
+    let from = |p: (f64, f64), a: (f64, f64), b: (f64, f64)| {
+        let (du, dv) = (b.0 - a.0, b.1 - a.1);
+        let long = du * du + dv * dv;
+        let along = if long > 0.0 { (((p.0 - a.0) * du + (p.1 - a.1) * dv) / long).clamp(0.0, 1.0) } else { 0.0 };
+        (p.0 - a.0 - du * along).hypot(p.1 - a.1 - dv * along)
+    };
+    for (i, line) in lines.iter().enumerate() {
+        let (first, last) = (line[0], line[line.len() - 1]);
+        if first.distance(last) < 1e-6 {
+            continue;
+        }
+        for end in [first, last].map(on_sheet) {
+            let passes = |other: &[Vec3]| other.windows(2).any(|w| from(end, on_sheet(w[0]), on_sheet(w[1])) < 0.05);
+            let met = lines.iter().enumerate().any(|(other, line)| other != i && passes(line));
+            let goes_on = hidden.iter().any(|(source, line)| *source == shown[i].0 && passes(line));
+            assert!(met || goes_on, "{label} {view:?}: line {i} stops at {end:?}");
+        }
+    }
+}
+
 /// A drawing of an opened spline or a form box keeps the engine's clean visible outlines and
 /// what they cost: the sampled whole-curve view, not a screen preview.
 #[test]
@@ -308,7 +360,7 @@ fn a_spline_and_a_form_box_draw_solid_outlines_in_each_view_fast() {
     let mut form = Part { doc, book: ProposalBook::default() };
     form.ok("form", json!({ "box": { "size": [10, 10, 10] } }));
     for (label, part) in [("public spline", Part::opened("public-spline-b", PUBLIC_B)), ("form box", form)] {
-        let expected = if label == "public spline" { [5usize, 4, 6, 6] } else { [4, 6, 4, 12] };
+        let expected = if label == "public spline" { [5usize, 4, 9, 7] } else { [4, 6, 4, 12] };
         let started = std::time::Instant::now();
         let mut counts = Vec::new();
         for view in [
@@ -336,6 +388,7 @@ fn a_spline_and_a_form_box_draw_solid_outlines_in_each_view_fast() {
                 "{label} {view:?}: the view is sampled from the body's mesh: {:?}",
                 seen.approximate
             );
+            the_outline_is_whole(&part, view, &seen, label);
         }
         assert_eq!(counts, expected, "{label}: visible whole curves");
         let elapsed = started.elapsed();
@@ -456,6 +509,10 @@ fn an_opened_flat_face_is_a_loft_section_at_either_end() {
         part.ok("loft", json!({ "profiles": profiles, "shape": "ruled" }));
         part.is("loft from a face", WHOLE + one_section);
         assert!(part.doc.kernel().validate(part.body()).unwrap().manifold_solid);
+        // The face the loft started from is gone from the part; naming it again keeps it.
+        let loft = part.doc.features.last().unwrap().name.clone();
+        part.ok("edit_loft", json!({ "feature": loft, "profiles": profiles, "shape": "smooth" }));
+        part.is("the same loft edited", WHOLE + one_section);
     }
 }
 
@@ -625,8 +682,8 @@ fn a_part_that_would_touch_itself_is_refused_wherever_it_came_from() {
 /// A round or a bevel larger than the face beside its edge is refused alike, and an exact import
 /// stays exact: the way within a tolerance is for what has no exact construction, not for what
 /// does not fit.
-/// A bevel as wide as that face leaves nothing of it. A part made here refuses it. One within a
-/// tolerance takes it, and is the wedge that is left.
+/// A bevel as wide as that face leaves nothing of it. It is taken wherever the part came from,
+/// and is the wedge that is left.
 #[test]
 fn a_size_that_does_not_fit_is_refused_wherever_the_part_came_from() {
     for (from, mut part) in Part::from_everywhere() {
@@ -641,13 +698,14 @@ fn a_size_that_does_not_fit_is_refused_wherever_the_part_came_from() {
             ("chamfer", "distance", 16.0, "chamfer"),
         ] {
             let answer = part.call(tool, json!({ "edges": [edge], key: size }));
-            if from == "bored" && size == 6.0 {
+            if tool == "chamfer" && size == 6.0 {
                 // Of the 360 mm³ under the bevel the bore had this much: 2 (y - 2) √(9 - y²) from
                 // y = 2 to y = 3.
                 let bored = 10.0 * 5f64.sqrt() / 3.0 - 9.0 * PI + 4.0 * 5f64.sqrt() + 18.0 * (2.0f64 / 3.0).asin();
-                answer.unwrap();
+                let had = if from == "bored" { bored } else { 0.0 };
+                answer.unwrap_or_else(|why| panic!("{from}: {tool} {size}: {why}"));
                 let volume = part.volume();
-                assert!((volume - (before.0 - 360.0 + bored)).abs() < 2e-3, "{from}: {tool} {size} leaves {volume}");
+                assert!((volume - (before.0 - 360.0 + had)).abs() < 2e-3, "{from}: {tool} {size} leaves {volume}");
                 part.undo_to(depth);
                 continue;
             }
@@ -700,10 +758,10 @@ fn an_exact_import_goes_on_within_a_tolerance_from_either_kind_of_file() {
         assert_eq!(part.doc.kernel().body_accuracy(part.body()).unwrap(), BodyAccuracy::Exact);
         let edge = part.edge(Vec3::new(20.0, -11.5, 20.0));
         part.ok("chamfer", json!({ "edges": [edge], "distance": 1.5 }));
-        part.is(tool, whole - removed);
+        part.weighs(tool, whole - removed);
         let top = part.face(Vec3::Z);
         part.ok("hole", json!({ "face": top, "points": [[-10, -10, 20]], "diameter": 4 }));
-        part.is(tool, whole - removed - 80.0 * PI);
+        part.weighs(tool, whole - removed - 80.0 * PI);
         assert_eq!(part.reopened().names(), part.names(), "{tool}");
     }
 }
@@ -811,10 +869,9 @@ fn a_contact_that_was_there_hides_no_new_one() {
     }
 }
 
-/// A round or a bevel that runs past the end of a face is refused, also where some of the face
-/// beside its edge is left, and one that stays on it is made. A part known within a tolerance may
-/// take one that some of the face is left for, but never makes it wrong: it goes along its own edge
-/// and no further.
+/// A round or a bevel that runs past the end of a face is made wherever some of the face beside
+/// its edge is left, from every source, and is never wrong: it goes along its own edge and no
+/// further. One larger than the face is refused.
 #[test]
 fn a_size_that_runs_past_part_of_a_face_is_refused_wherever_the_part_came_from() {
     for (from, mut part) in bored_from_everywhere() {
@@ -830,7 +887,8 @@ fn a_size_that_runs_past_part_of_a_face_is_refused_wherever_the_part_came_from()
                 let taken = |size: f64| edges.len() as f64 * 9.0 * size * size * share;
                 for size in [2.5, 5.0, 7.0] {
                     let answer = part.call(tool, json!({ "edges": edges, key: size }));
-                    if answer.is_ok() && from == "bored" && size < 6.0 {
+                    if size < 6.0 {
+                        answer.unwrap_or_else(|why| panic!("{from}: {tool} {size}: {why}"));
                         let expected = before - taken(size);
                         let volume = part.volume();
                         assert!((volume - expected).abs() < 2e-3, "{tool} {size} leaves {volume} for {expected}");
@@ -1580,7 +1638,7 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
     let said = refusal(&refusals, "fitted round", "loft from a face");
     assert!(!said.contains("known only within a tolerance"), "fitted round, loft from a face: {said}");
     let said = refusal(&refusals, "fitted round", "draft");
-    assert!(said.contains("add it before that one in the history"), "fitted round, draft: true next step lost: {said}");
+    assert!(said.contains("draft before rounding"), "fitted round, draft: true next step lost: {said}");
     assert!(
         !said.contains("pick a flat face") && !said.contains("smaller angle"),
         "fitted round, draft: false cause: {said}"
@@ -1618,5 +1676,128 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
         {
             assert_eq!(results.get(&(label, name)), Some(&true), "{label}: {name}");
         }
+    }
+}
+
+/// One new tool on one opened part, on its largest flat face or its longest straight edges.
+/// `None` where the part offers nothing to use it on.
+fn new_tool(part: &mut Part, tool: &str) -> Option<Result<(), String>> {
+    use soliddraft_kernel_api::{CurveKind, FilletStyle};
+    let topology = part.doc.kernel().topology(part.body()).unwrap();
+    let size = topology.bbox.diagonal();
+    if let Some(style) = match tool {
+        "smooth round" => Some(FilletStyle::CurvatureContinuous),
+        "variable round" => Some(FilletStyle::Variable { end_radius: size * 0.012, reverse: false }),
+        "corner round" => Some(FilletStyle::CurvatureContinuousCorner),
+        _ => None,
+    } {
+        let mut straight: Vec<_> = topology.edges.iter().filter(|edge| edge.curve == CurveKind::Line).collect();
+        straight.sort_by(|a, b| b.length.total_cmp(&a.length));
+        let ids: Vec<_> = if tool == "corner round" {
+            let at = topology.vertices.iter().find_map(|vertex| {
+                let three: Vec<_> = straight.iter().filter(|edge| edge.vertices.contains(&vertex.id)).collect();
+                (three.len() == 3).then(|| three.iter().map(|edge| edge.id).collect::<Vec<_>>())
+            });
+            at?
+        } else {
+            vec![straight.first()?.id]
+        };
+        let edges = ids.iter().map(|&id| part.doc.edge_ref(id).expect("an edge ref")).collect();
+        let params = soliddraft_app::document::FilletParams { edges, radius: size * 0.008, style };
+        return Some(part.doc.apply_form(Command::AddFillet { params }).map(|_| ()));
+    }
+    let face = part
+        .faces()
+        .into_iter()
+        .filter(|face| face.surface == SurfaceKind::Plane && face.normal.is_some())
+        // A loft from a face takes its holes along, and the sketch here has none.
+        .filter(|face| {
+            tool != "loft from a face" || part.doc.kernel().face_loops(part.body(), face.id).unwrap().len() == 1
+        })
+        .max_by(|a, b| a.area.total_cmp(&b.area))?;
+    let label = part.doc.any_face_ref(face.id).unwrap().label;
+    let shown = part.call("feature", json!({ "name": "Import1" })).unwrap();
+    let frame =
+        shown["faces"].as_array().unwrap().iter().find(|f| f["name"] == label.as_str()).unwrap()["sketch_frame"]
+            .clone();
+    let axis = |name: &str| {
+        let v: Vec<f64> = frame[name].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+        Vec3::new(v[0], v[1], v[2])
+    };
+    let (origin, u, v) = (axis("origin"), axis("u"), axis("v"));
+    let middle = [(face.centroid - origin).dot(u), (face.centroid - origin).dot(v)];
+    let wide = face.area.sqrt() * 0.2;
+    if tool == "imprint path" {
+        let corner = |a: f64, b: f64| {
+            let p = face.centroid + u * (a * wide) + v * (b * wide * 0.5);
+            json!([p.x, p.y, p.z])
+        };
+        let corners = [corner(-0.5, -0.5), corner(0.5, -0.5), corner(0.5, 0.5), corner(-0.5, 0.5)];
+        let to: Vec<Value> = [1, 2, 3, 0].map(|i: usize| json!({ "kind": "line", "to": corners[i] })).to_vec();
+        return Some(part.call("imprint", json!({ "path": { "start": corners[0], "segments": to } })).map(|_| ()));
+    }
+    let offset = if tool == "wrap" { 0.5 } else { 3.0 };
+    let shape = json!({ "shape": "rectangle", "center": middle, "width": wide, "height": wide * 0.5 });
+    part.ok("sketch", json!({ "plane": label, "offset": offset, "shapes": [shape] }));
+    let sketch = last_sketch(part);
+    Some(
+        match tool {
+            "loft from a face" => part.call("loft", json!({ "profiles": [label, sketch], "shape": "ruled" })),
+            _ => part.call("wrap", json!({ "sketch": sketch, "face": label, "mode": "emboss", "height": wide * 0.1 })),
+        }
+        .map(|_| ()),
+    )
+}
+
+/// The tools opened parts gained, on six public parts (ABC dataset, chunk 0000): each either
+/// makes a sound solid or says why in plain words and leaves the part as it was.
+#[test]
+fn the_new_tools_work_on_six_opened_public_parts_or_say_why() {
+    let parts = [
+        ("00000024", include_str!("data/abc-00000024.step")),
+        ("00000058", include_str!("data/abc-00000058.step")),
+        ("00000139", include_str!("data/abc-00000139.step")),
+        ("00000196", include_str!("data/abc-00000196.step")),
+        ("00000280", include_str!("data/abc-00000280.step")),
+        ("00000387", include_str!("data/abc-00000387.step")),
+    ];
+    // How many of the six each tool builds on today. An engine cure may only raise them.
+    let at_least = [
+        ("loft from a face", 0),
+        ("wrap", 0),
+        ("imprint path", 0),
+        ("smooth round", 0),
+        ("variable round", 0),
+        ("corner round", 0),
+    ];
+    for (tool, least) in at_least {
+        let mut built = 0;
+        for (name, source) in parts {
+            let mut part = Part::read(name, "import_step", source);
+            let before = part.names();
+            let volume = part.volume();
+            let Some(done) = new_tool(&mut part, tool) else { continue };
+            let broken = part.doc.features.iter().any(|feature| feature.status != FeatureStatus::Ok);
+            match done {
+                Ok(()) if !broken => {
+                    assert!(part.doc.kernel().validate(part.body()).unwrap().manifold_solid, "{name}: {tool}");
+                    assert!(part.volume() > 0.0, "{name}: {tool}");
+                    println!("{tool} on {name}: built");
+                    built += 1;
+                }
+                done => {
+                    let why = soliddraft_app::geometry_message::for_user(&done.err().unwrap_or_default());
+                    println!("{tool} on {name}: {why}");
+                    for word in ["kernel", "segment", "loop ", "tolerant.", "topology.", "{"] {
+                        assert!(!why.contains(word), "{name}: {tool} speaks of the engine: {why}");
+                    }
+                    if !broken {
+                        assert_eq!(part.names(), before, "{name}: {tool} changed the part and refused");
+                        assert!((part.volume() - volume).abs() < 1e-6, "{name}: {tool}");
+                    }
+                }
+            }
+        }
+        assert!(built >= least, "{tool} builds on {built} of the six, not {least}");
     }
 }

@@ -822,6 +822,9 @@ impl DrawingGeometry for Surface<'_> {
     fn view_curves(&self, spec: &ViewSpec) -> KernelResult<ViewCurves> {
         let mut view = mesh_hlr::surface_view_curves(self.0.kernel, self.0.body, spec)?;
         view.curves.iter_mut().for_each(|curve| curve.approximate = true);
+        // Line work of the kernel's own mesh, so a drawing keeps and exports it, as it does
+        // what the meshes decide between parts.
+        view.catallax = true;
         Ok(view)
     }
 
@@ -831,7 +834,8 @@ impl DrawingGeometry for Surface<'_> {
             .view
             .frame()
             .ok_or_else(|| KernelError::InvalidInput("view direction is zero or parallel to up".into()))?;
-        Ok(SectionView { curves: ViewCurves::new(Vec::new(), &frame), regions: Vec::new() })
+        let curves = ViewCurves { catallax: true, ..ViewCurves::new(Vec::new(), &frame) };
+        Ok(SectionView { curves, regions: Vec::new() })
     }
 
     fn occlusion_mesh(&self, params: &TessellationParams, preview: bool) -> KernelResult<Mesh> {

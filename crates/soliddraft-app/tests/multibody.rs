@@ -391,7 +391,9 @@ fn a_drawing_of_a_part_shows_its_surface_bodies_too() {
     let session = soliddraft_app::drawing::create_drawing(&state, &soliddraft_app::drawing::NewDrawing::new()).unwrap();
     let context = soliddraft_app::drawing::part::PartContext::new(&state.doc).unwrap();
     assert_eq!((context.bodies.len(), context.topology.faces.len()), (2, 7));
-    assert!(session.doc.drawing.sheets[0].views.iter().all(|view| !view.geometry.curves.is_empty()));
+    // Every view is drawn, and keeps line work that an export takes.
+    let views = &session.doc.drawing.sheets[0].views;
+    assert!(views.iter().all(|view| !view.geometry.curves.is_empty() && view.has_saved_catallax_linework()));
 }
 
 #[test]

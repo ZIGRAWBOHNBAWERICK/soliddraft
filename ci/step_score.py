@@ -81,7 +81,10 @@ VOLUME_EPS, AREA_EPS = 1e-6, 1e-6
 # the surfaces the file states hold. Only the reading of the source: everything SolidDraft shows and
 # writes is held to these values as to any other. docs/step-score.md has the proof of each.
 # HEAD_BACK: it takes half of the inner dome for the rest of the ball, and reads 880,933 mm3.
+# 00008579: it takes the other half of a ball of 2.54 mm radius, a dimple where the file has a
+# knob. Only the box is off by more than the limits, so its other values stay.
 KNOWN_MISREAD = {
+    ('census', '00008579'): {'box': [[-43.994, -50.8, -50.8], [43.994, 88.9, 2.54]]},
     ('assemblies', 'HEAD_BACK'): {
         'volume': 23631.227, 'area': 47634.38, 'centre': [218.2569, 0.0, 0.0],
         'box': [[180.0, -60.0, -60.0], [250.0, 60.0, 60.0]],
@@ -564,8 +567,9 @@ def occ(request, say):
                     say('meshed', len(alike) - 1, mesh)
                 if answered:
                     say('settled', len(alike) - 1, True)
-        # Where a written body differs, it is meshed as its source is, to compare like with like.
-        for index in request['parts'] if request['written'] else ():
+        # What was written is meshed as its source is, to compare like with like. Always: what the
+        # first reading holds against the source can give way to a mesh, and leave the written file.
+        for index in request['parts']:
             path = out / f'part-{index}' / 'part.step'
             alike = []
             for one in solids(path) if path.exists() else ():
@@ -739,11 +743,10 @@ def look(source, soliddraft, python, seconds, megabytes, truth=None, key=None):
                 # A written file keeps the bodies' order, and bodies can be alike.
                 spots[part] = s['place'] | {'into': s['into'], 'solid': solids[part].index(s['body'])}
 
-        def second(fine, written=False):
+        def second(fine):
             request, answer = scratch / 'request', scratch / 'answer'
             answer.write_text('')
-            request.write_text(json.dumps({'source': str(truth), 'out': str(out), 'parts': spots, 'fine': fine,
-                                           'written': written}))
+            request.write_text(json.dumps({'source': str(truth), 'out': str(out), 'parts': spots, 'fine': fine}))
             halt = limited([str(python), __file__, 'occ', str(request), str(answer)], max(seconds, PATIENCE), megabytes,
                            scratch / 'occ.log')
             # A line without its end was being written when it stopped.
@@ -761,8 +764,7 @@ def look(source, soliddraft, python, seconds, megabytes, truth=None, key=None):
         except Exception:
             fine = False
         if fine:
-            more = second(True, why.get('shape') in (WRITTEN_MOVED, WRITTEN_VOLUME)
-                          or why.get('unjudged') in (NO_VOLUME, NO_PLACE))
+            more = second(True)
             read = (facts['occ'].get('source') or {}).get('solids') or []
             for what in ('spread', 'meshed', 'settled'):
                 for index, value in more[what].items():
@@ -1125,8 +1127,10 @@ def judge(facts, key=None):
         # What was measured of the misread body gives way to what its surfaces hold.
         pin = KNOWN_MISREAD[key]
         measured = ('plain', 'meshed', 'settled', 'spread', 'volume_error', 'area_error')
-        source_solids = [{k: v for k, v in one.items() if k not in measured} | pin
-                         | {'placed': pin, 'centres': [pin['centre']], 'own': True} for one in source_solids]
+        kept = lambda reading: {k: v for k, v in reading.items() if k not in measured} | pin
+        source_solids = [kept(one) | {'placed': kept(one['placed']), 'own': True,
+                                      'centres': [pin['centre']] if 'centre' in pin else one['centres']}
+                         for one in source_solids]
     known = [one for one in source_solids if 'shell' not in one]
     # The closed shells OpenCASCADE finds in no solid. SolidDraft takes such a shell for a solid, on purpose.
     shells = [one for one in source_solids if 'shell' in one]

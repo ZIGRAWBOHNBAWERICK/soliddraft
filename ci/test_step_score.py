@@ -288,6 +288,45 @@ class HeadBack(unittest.TestCase):
                 self.assertIs(points['shape'], False, why)
 
 
+class Dimple(unittest.TestCase):
+    """A knob that OpenCASCADE reads as a dimple: only the box of its reading gives way."""
+    KEY = ('census', '00008579')
+
+    def facts(self):
+        box = score.KNOWN_MISREAD[self.KEY]['box']
+        facts = good()
+        for name in ('measured', 'reopened', 'hole', 'hole-reopened'):
+            stage(facts, name)['bodies'][0]['box'] = box
+        stage(facts, 'drawn')['bodies'][0]['box'] = box
+        for name in ('reopened', 'hole', 'hole-reopened'):
+            stage(facts, name)['drawn'][0]['box'] = box
+        # The source as OpenCASCADE reads it ends lower than its surfaces do.
+        low = [box[0], [box[1][0], box[1][1], 0.0]]
+        facts['occ']['source']['solids'] = [SOLID | {'box': low, 'placed': PLACE | {'box': low}}]
+        parts = facts['occ']['parts']['0']
+        for name in ('part', 'hole'):
+            reading = parts[name]['solids'][0]
+            reading.update(box=box, placed=PLACE | {'box': box})
+        return facts
+
+    def test_the_box_of_its_surfaces_stands_for_the_source(self):
+        self.assertIs(score.judge(self.facts())[0]['shape'], False)
+        points, why = score.judge(self.facts(), self.KEY)
+        self.assertEqual((points['shape'], why), (True, {}))
+
+    def test_a_dimple_written_or_shown_is_still_lost(self):
+        box = score.KNOWN_MISREAD[self.KEY]['box']
+        low = [box[0], [*box[1][:2], 0.0]]
+        written = lambda f: f['occ']['parts']['0']['part']['solids'][0].update(box=low, placed=PLACE | {'box': low})
+        seen = lambda f: stage(f, 'measured')['bodies'][0].update(box=low)
+        for name, fault in (('written', written), ('shown', seen)):
+            with self.subTest(name):
+                facts = self.facts()
+                fault(facts)
+                points, why = score.judge(facts, self.KEY)
+                self.assertIs(points['shape'], False, why)
+
+
 class Pairing(unittest.TestCase):
     def test_a_broken_integral_does_not_pair_two_bodies_crosswise(self):
         def at(x, wide, volume, **more):

@@ -579,7 +579,9 @@ fn a_circle_and_a_flat_face_loft_in_either_order() {
         let before = part.volume();
         let mut grown = Vec::new();
         for profiles in [json!([top, circle]), json!([circle, top])] {
+            let started = std::time::Instant::now();
             part.ok("loft", json!({ "profiles": profiles, "shape": "ruled" }));
+            eprintln!("TIME {from} {profiles}: {:?}", started.elapsed());
             assert!(part.doc.kernel().validate(part.body()).unwrap().manifold_solid, "{from}");
             grown.push(part.volume() - before);
             part.doc.undo().unwrap();

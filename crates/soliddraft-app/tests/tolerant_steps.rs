@@ -1777,8 +1777,11 @@ fn new_tool(part: &mut Part, tool: &str) -> Option<Result<(), String>> {
     let middle = [(face.centroid - origin).dot(u), (face.centroid - origin).dot(v)];
     let wide = face.area.sqrt() * 0.2;
     if tool == "imprint path" {
+        // Well inside the face: a face's centroid may lie in a hole of it, the middle of one
+        // of its triangles may not.
+        let (centre, wide) = roomiest(part, face.id);
         let corner = |a: f64, b: f64| {
-            let p = face.centroid + u * (a * wide) + v * (b * wide * 0.5);
+            let p = centre + u * (a * wide) + v * (b * wide * 0.5);
             json!([p.x, p.y, p.z])
         };
         let corners = [corner(-0.5, -0.5), corner(0.5, -0.5), corner(0.5, 0.5), corner(-0.5, 0.5)];
@@ -1798,6 +1801,58 @@ fn new_tool(part: &mut Part, tool: &str) -> Option<Result<(), String>> {
     )
 }
 
+/// Two steps the check of these parts found refused: a closed path typed to four places on a
+/// slanted face of 00000058, and a radius that changes along a straight edge of 00000196 where
+/// one radius builds.
+#[test]
+fn a_typed_path_is_imprinted_and_a_radius_changes_where_one_radius_builds() {
+    use soliddraft_kernel_api::FilletStyle;
+    let mut part = Part::read("00000058", "import_step", include_str!("data/abc-00000058.step"));
+    let corners = [[-3.3915, 21.9, 4.9712], [-3.3915, 20.1, 4.9712], [-2.6085, 20.1, 5.4212], [-2.6085, 21.9, 5.4212]];
+    let to = [1, 2, 3, 0].map(|i: usize| json!({ "kind": "line", "to": corners[i] }));
+    let (faces, volume) = (part.faces().len(), part.volume());
+    part.ok("imprint", json!({ "path": { "start": corners[0], "segments": to } }));
+    assert_eq!(part.faces().len(), faces + 1);
+    assert!((part.volume() - volume).abs() < 2e-3);
+    assert!(part.doc.kernel().validate(part.body()).unwrap().manifold_solid);
+
+    let mut part = Part::read("00000196", "import_step", include_str!("data/abc-00000196.step"));
+    let named = |edge| part.doc.named_edge(edge).is_some_and(|named| named.label == "Edge 20");
+    let edge = part.doc.edges.iter().find(|edge| named(edge.id)).expect("Edge 20").id;
+    let edges = vec![part.doc.edge_ref(edge).expect("an edge ref")];
+    let (volume, depth) = (part.volume(), part.doc.undo_depth());
+    for style in [FilletStyle::Circular, FilletStyle::Variable { end_radius: 0.17, reverse: false }] {
+        let params = soliddraft_app::document::FilletParams { edges: edges.clone(), radius: 0.106, style };
+        part.doc.apply_form(Command::AddFillet { params }).unwrap_or_else(|why| panic!("{style:?}: {why}"));
+        assert!(part.doc.features.iter().all(|feature| feature.status == FeatureStatus::Ok), "{style:?}");
+        assert!(part.doc.kernel().validate(part.body()).unwrap().manifold_solid, "{style:?}");
+        assert_ne!(part.volume(), volume, "{style:?}");
+        part.undo_to(depth);
+    }
+}
+
+/// The middle of the circle inside the triangle of `face`'s mesh that holds the widest one, and
+/// a width a rectangle half as high keeps inside it.
+fn roomiest(part: &Part, face: soliddraft_kernel_api::FaceId) -> (Vec3, f64) {
+    let mesh = part.doc.kernel().tessellate(part.body(), &Default::default()).unwrap();
+    let corner = |at: u32| {
+        let p = mesh.positions[at as usize];
+        Vec3::new(p[0].into(), p[1].into(), p[2].into())
+    };
+    let circles = mesh.indices.as_chunks::<3>().0.iter().zip(&mesh.triangle_faces).filter(|(_, of)| **of == face);
+    let (centre, radius) = circles
+        .map(|(triangle, _)| {
+            let [a, b, c] = triangle.map(corner);
+            let [opposite_a, opposite_b, opposite_c] = [b.distance(c), c.distance(a), a.distance(b)];
+            let around = opposite_a + opposite_b + opposite_c;
+            let centre = (a * opposite_a + b * opposite_b + c * opposite_c) * (1.0 / around);
+            (centre, (b - a).cross(c - a).length() / around)
+        })
+        .max_by(|one, other| one.1.total_cmp(&other.1))
+        .expect("the face has triangles");
+    (centre, radius * 1.5)
+}
+
 /// The tools opened parts gained, on six public parts (ABC dataset, chunk 0000): each either
 /// makes a sound solid or says why in plain words and leaves the part as it was.
 #[test]
@@ -1812,11 +1867,11 @@ fn the_new_tools_work_on_six_opened_public_parts_or_say_why() {
     ];
     // How many of the six each tool builds on today. An engine cure may only raise them.
     let at_least = [
-        ("loft from a face", 0),
-        ("wrap", 0),
-        ("imprint path", 0),
-        ("smooth round", 0),
-        ("variable round", 0),
+        ("loft from a face", 3),
+        ("wrap", 6),
+        ("imprint path", 6),
+        ("smooth round", 3),
+        ("variable round", 2),
         ("corner round", 0),
     ];
     for (tool, least) in at_least {

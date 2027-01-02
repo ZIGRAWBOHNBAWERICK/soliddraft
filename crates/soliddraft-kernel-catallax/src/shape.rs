@@ -72,6 +72,9 @@ pub(super) fn refusal(code: &str) -> KernelError {
         "features.sheet-arc-in-plane" => {
             "An arc whose plane holds the direction sweeps no sheet. Choose another direction"
         }
+        "shapes.rational-atlas-unproven" => {
+            return KernelError::cannot("A curved face of this body cannot take this edit", "try another body");
+        }
         _ => return KernelError::cannot("This edit cannot be made on this body", "try smaller values or another body"),
     };
     KernelError::InvalidInput(reason.into())

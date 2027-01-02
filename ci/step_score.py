@@ -750,17 +750,19 @@ def look(source, soliddraft, python, seconds, megabytes, truth=None, key=None):
         if fine:
             more = second(True, why.get('shape') in (WRITTEN_MOVED, WRITTEN_VOLUME)
                           or why.get('unjudged') in (NO_VOLUME, NO_PLACE))
-            for index, spread in more['spread'].items():
-                facts['occ']['source']['solids'][index]['spread'] = spread
-            for index, mesh in more['meshed'].items():
-                facts['occ']['source']['solids'][index]['meshed'] = mesh
-            for index, settled in more['settled'].items():
-                facts['occ']['source']['solids'][index]['settled'] = settled
+            read = (facts['occ'].get('source') or {}).get('solids') or []
+            for what in ('spread', 'meshed', 'settled'):
+                for index, value in more[what].items():
+                    if index < len(read):
+                        read[index][what] = value
             facts['occ']['fine_stopped'] = more['stopped']
             for index, part in more['parts'].items():
-                facts['occ']['parts'][index]['inside'] = part['inside']
+                facts['occ']['parts'].setdefault(index, {})['inside'] = part['inside']
+            # A first reading that stopped half way may lack a part that the second one meshed.
             for (index, body), mesh in more['written'].items():
-                facts['occ']['parts'][index]['part']['solids'][body]['meshed'] = mesh
+                back = ((facts['occ']['parts'].get(index) or {}).get('part') or {}).get('solids') or []
+                if body < len(back):
+                    back[body]['meshed'] = mesh
         return facts
 
 

@@ -1501,12 +1501,7 @@ fn tolerance_refusal(
     let Some(_approximate) = approximate else { return error };
     let no_way = error == approximate::feature_after();
     let unsupported_limit = error == KernelError::cannot(LIMIT_FACE.0, LIMIT_FACE.1);
-    let tolerant_draft = matches!(
-        &error,
-        KernelError::Failed { op: OpKind::Draft, message, .. }
-            if message.starts_with("tolerant.") || message.starts_with("recipe.wrong-role")
-    );
-    let tolerance = no_way || (!from_file && (tolerant_draft || (op == OpKind::ExtrudeTo && unsupported_limit)));
+    let tolerance = no_way || (!from_file && op == OpKind::ExtrudeTo && unsupported_limit);
     if !tolerance {
         return error;
     }

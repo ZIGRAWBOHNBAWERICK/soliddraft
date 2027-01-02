@@ -301,9 +301,11 @@ pub(super) fn refusal(code: &str) -> KernelError {
 
 /// Chooses correspondence starts from the converted sketches, never from display edges.
 ///
-/// Catallax's section matching proposal keeps the first section's starts and starts each
-/// later loop where its points best match the first section's, so a profile drawn or read
-/// from a face starting at another corner lofts straight instead of twisting.
+/// Catallax's section matching proposal keeps the starts of the first section it is given
+/// and starts every other loop where its points best match those, so a profile drawn or read
+/// from a face starting at another corner lofts straight instead of twisting. It is given the
+/// section of the fewest pieces first: a circle has one start, and a face of several corners
+/// can be turned to meet it, where the other way round the sides twist until they cross.
 ///
 /// Guides decide instead where they meet the profiles at corners: see [`follow_guides`].
 pub(super) fn operation(
@@ -318,9 +320,21 @@ pub(super) fn operation(
         .map(|s| catallax_recipe::StepId::new(s.clone()))
         .collect::<Result<Vec<_>, _>>()
         .map_err(|_| refusal("loft.incompatible-sections"))?;
-    let proposal = catallax_features::loft_proposal::propose(recipe, &ids, &mut catallax_numbers::Decider::default())
-        .map_err(|_| refusal("loft.incompatible-sections"))?;
+    let pieces = |id: &catallax_recipe::StepId| {
+        profile_corners(recipe, id).map_or(usize::MAX, |loops| loops.iter().map(|lp| lp.ids.len()).sum())
+    };
+    let fewest = (0..ids.len()).min_by_key(|&at| pieces(&ids[at])).unwrap_or(0);
+    let mut matched = ids.clone();
+    if fewest > 0 {
+        matched.swap(0, fewest);
+    }
+    let proposal =
+        catallax_features::loft_proposal::propose(recipe, &matched, &mut catallax_numbers::Decider::default())
+            .map_err(|_| refusal("loft.incompatible-sections"))?;
     let mut sections = proposal.sections;
+    if fewest > 0 {
+        sections.swap(0, fewest);
+    }
     follow_guides(&mut sections, recipe, guides);
     let mut op = json!({"op":"loft","sections":sections,"shape":shape});
     if !rails.is_empty() {

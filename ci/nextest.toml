@@ -26,6 +26,12 @@ filter = 'test(/^generators::.*_(timing_belt|belt_pulley)$/)'
 threads-required = 2
 slow-timeout = { period = "60s", terminate-after = 30 }
 
+# It times one frame of the window, so it runs alone: beside a test on every core a frame waits
+# for one.
+[[profile.ci.overrides]]
+filter = 'test(=script_sync::a_call_waits_for_the_script_and_the_window_does_not)'
+threads-required = "num-test-threads"
+
 [profile.ci.junit]
 path = "junit.xml"
 

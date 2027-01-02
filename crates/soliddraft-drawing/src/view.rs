@@ -477,9 +477,9 @@ pub struct ViewDisplay {
 }
 
 impl ViewDisplay {
-    /// The default for orthographic views: hidden lines and tangent edges removed.
+    /// The default for orthographic views: hidden lines removed and tangent edges drawn thin.
     pub const ORTHOGRAPHIC: ViewDisplay =
-        ViewDisplay { hidden: HiddenLines::Removed, tangent: TangentEdges::Removed, seams: false, cut_only: false };
+        ViewDisplay { hidden: HiddenLines::Removed, tangent: TangentEdges::Phantom, seams: false, cut_only: false };
 
     /// The default for pictorial views: hidden lines removed, tangent edges phantom.
     pub const PICTORIAL: ViewDisplay =

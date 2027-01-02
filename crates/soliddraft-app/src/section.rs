@@ -213,8 +213,11 @@ impl State {
                         &params,
                     )
                 });
-                let result =
-                    if work.exhausted { Err("This section is too complex. Try another plane.".into()) } else { result };
+                // A cut of the display mesh stands although the exact cut before it used up the work.
+                let result = match result {
+                    Err(_) if work.exhausted => Err("This section is too complex. Try another plane.".into()),
+                    result => result,
+                };
                 let _ = sender.send(result);
                 ctx.request_repaint();
             });
@@ -451,11 +454,8 @@ fn cut_one(
             mesh.map_err(soliddraft_kernel_api::KernelError::InvalidInput)
         };
         let on_display = || Ok((mesh_cut(kernel, body, tool_plane.origin, normal, size, params)?, true));
-        // A body known only within a tolerance has no exact cut. The kernel would cut it as a
-        // step does, which takes seconds where the plane is moved by hand.
-        if kernel.body_accuracy(body)? != soliddraft_kernel_api::BodyAccuracy::Exact {
-            return on_display();
-        }
+        // Where the kernel cannot make the cut, the view is not lost: the display mesh is cut,
+        // and the window says that what it shows is approximate.
         exact().map(|mesh| (mesh, false)).or_else(|error| {
             log::info!("Section view: cutting the display mesh instead: {error}");
             on_display()
@@ -619,6 +619,21 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_the_kernel_cannot_make_is_shown_from_the_display_and_marked() {
+        let doc = block();
+        let body = doc.display_body().unwrap();
+        let plane = Plane::XY.with_origin(Vec3::new(0.0, 0.0, 10.0));
+        // No work is left for a Boolean, as where the engine has no cut to give.
+        let (cut, _) = soliddraft_kernel_catallax::with_request_allowance(1, || {
+            cut_one(doc.kernel().as_ref(), body, plane, false, &doc.tess_params)
+        });
+        let Cut { mesh, display_only } = cut.unwrap();
+        assert!(display_only, "the window says the cap is cut from the display");
+        assert!((volume(&mesh) - 24_000.0).abs() < 0.1, "a capped half has half the source volume");
+        assert!(mesh.face_features.contains(&crate::document::PREVIEW_MADE), "the cap has its own tint");
+    }
+
+    #[test]
     fn a_cap_keeps_the_opening_through_a_hollow_part() {
         let kernel = crate::startup::kernel();
         let mut profile = Profile::rectangle(Plane::XY, Point2::new(0.0, 0.0), 60.0, 40.0);
@@ -670,7 +685,7 @@ mod tests {
         ));
         let plane = Plane::XY.with_origin(Vec3::new(0.0, 0.0, 10.0));
         let Cut { mesh, display_only } = cut_one(&kernel, part.body, plane, false, &Default::default()).unwrap();
-        assert!(display_only, "the window says the cap is cut from the display");
+        assert!(!display_only, "the engine cuts this body itself, so the window says nothing");
         let cap: Vec<usize> = (0..mesh.triangle_count())
             .filter(|t| mesh.face_features[mesh.indices[3 * t] as usize] == crate::document::PREVIEW_MADE)
             .collect();

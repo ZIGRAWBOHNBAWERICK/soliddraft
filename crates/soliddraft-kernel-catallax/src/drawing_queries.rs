@@ -184,18 +184,16 @@ pub(super) fn view_curves(k: &CatallaxKernel, body: BodyId, spec: &ViewSpec) -> 
     }
     if !spec.preview {
         check_exact_tolerance(spec)?;
-        if k.approximate(body)?.is_some() {
-            return Ok(approximate_line_work(mesh_hlr::view_curves(k, body, &approximate_spec(k, body, spec)?)?));
-        }
+        let approximate_body = k.approximate(body)?.is_some();
         let frame =
             spec.frame().ok_or_else(|| KernelError::InvalidInput("view direction is zero or parallel to up".into()))?;
         return with_body_models(k, body, "view_curves", |models| match models {
-            [view] => exact_view(view.clone(), spec, false),
+            [view] => exact_view(view.clone(), spec, approximate_body),
             pieces => {
                 let mut curves = Vec::new();
                 let mut approximate = Vec::new();
                 for piece in pieces {
-                    let view = exact_view(piece.clone(), spec, false)?;
+                    let view = exact_view(piece.clone(), spec, approximate_body)?;
                     curves.extend(view.curves);
                     for code in view.approximate {
                         if !approximate.contains(&code) {
@@ -249,24 +247,6 @@ pub(super) fn view_curves(k: &CatallaxKernel, body: BodyId, spec: &ViewSpec) -> 
 /// an estimate, even where a line of it is exact.
 pub(super) const APPROXIMATE_BODY: &str = "app.approximate-body";
 
-/// A body built within a stated tolerance is the model, so the hidden-line view of its
-/// fine mesh is its drawing's line work and not a screen preview of it: saved and
-/// exported like any other, with every curve marked approximate.
-pub(super) fn approximate_line_work(mut curves: ViewCurves) -> ViewCurves {
-    curves.unproved = false;
-    curves.catallax = true;
-    curves.approximate = vec![APPROXIMATE_BODY.into()];
-    curves
-}
-
-/// The view of a body built within a stated tolerance at the chord of a screen view of
-/// it: the body is only as exact as its tolerance, and a finer mesh costs far more to
-/// draw without making the line work any closer to the body.
-pub(super) fn approximate_spec(k: &CatallaxKernel, body: BodyId, spec: &ViewSpec) -> KernelResult<ViewSpec> {
-    let tolerance = PREVIEW_VIEW_CHORD_RATIO * k.topology(body)?.bbox.diagonal().max(1.0);
-    Ok(ViewSpec { tolerance, ..*spec })
-}
-
 /// Catallax's hidden-line view of any body in the one Model, each stroke drawn as an exact
 /// or fitted curve. Tangent edges are left out unless `spec.smooth_edges`, seams unless
 /// `spec.seams`. A refusal reaches the caller as a refusal.
@@ -297,22 +277,39 @@ fn exact_view(view: ModelBody<'_>, spec: &ViewSpec, approximate_body: bool) -> K
         }
         Ok(Answer::with_marks(drawn, marks))
     })?;
-    let mut curves = Vec::with_capacity(drawn.value.len());
-    for (source, visibility, smooth, curve) in drawn.value {
-        curves.push(ViewCurve {
-            curve: curve3(&curve.curve),
-            source,
-            visible: visibility != Visibility::Hidden,
-            uncertain: visibility == Visibility::Uncertain,
-            smooth,
-            approximate: curve.fit.is_some() || visibility == Visibility::Uncertain || approximate_body,
-        });
-    }
+    let curves = drawn
+        .value
+        .into_iter()
+        .map(|(source, visibility, smooth, curve)| {
+            let fitted = curve.fit.is_some() || approximate_body;
+            stroke_curve(curve3(&curve.curve), source, visibility, smooth, fitted)
+        })
+        .collect();
     let mut approximate = view_marks(&drawn.marks);
     if approximate_body && !approximate.iter().any(|code| code == APPROXIMATE_BODY) {
         approximate.push(APPROXIMATE_BODY.into());
     }
     Ok(ViewCurves { catallax: true, approximate, ..ViewCurves::new(curves, &frame) })
+}
+
+/// One stroke of a hidden-line view. A stroke whose visibility the engine could not decide is
+/// kept, drawn as seen, and marked as undecided and approximate.
+fn stroke_curve(
+    curve: Curve3,
+    source: CurveSource,
+    visibility: Visibility,
+    smooth: bool,
+    approximate: bool,
+) -> ViewCurve {
+    let undecided = visibility == Visibility::Uncertain;
+    ViewCurve {
+        curve,
+        source,
+        visible: visibility != Visibility::Hidden,
+        uncertain: undecided,
+        smooth,
+        approximate: approximate || undecided,
+    }
 }
 
 /// The outline of `body` seen from `direction`: Catallax's contour generators, each drawn
@@ -806,5 +803,24 @@ fn missing(what: &str) -> KernelError {
         query: "drawing".into(),
         code: 0,
         message: format!("a Catallax {what} of the view has no SolidDraft id"),
+    }
+}
+
+#[cfg(test)]
+mod marked_strokes {
+    use super::*;
+
+    #[test]
+    fn an_undecided_stroke_is_drawn_and_marked() {
+        let line = || Curve3::Line { a: Vec3::ZERO, b: Vec3::X };
+        let curve =
+            |visibility, approximate| stroke_curve(line(), CurveSource::Unknown, visibility, false, approximate);
+        let undecided = curve(Visibility::Uncertain, false);
+        assert!(undecided.visible && undecided.uncertain && undecided.approximate);
+        for (visibility, seen) in [(Visibility::Visible, true), (Visibility::Hidden, false)] {
+            let exact = curve(visibility, false);
+            assert!(exact.visible == seen && !exact.uncertain && !exact.approximate);
+            assert!(curve(visibility, true).approximate);
+        }
     }
 }

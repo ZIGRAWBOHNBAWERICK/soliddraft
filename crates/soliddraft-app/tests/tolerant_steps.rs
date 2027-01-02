@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use soliddraft_app::command_tools::{CommandTools, ProposalBook, Surface};
 use soliddraft_app::document::{Command, Document, FeatureKind, FeatureStatus};
 use soliddraft_assistant::{Caller, ToolHost};
-use soliddraft_kernel_api::{BodyAccuracy, FaceInfo, OpKind, StepOptions, Vec3, drawing};
+use soliddraft_kernel_api::{BodyAccuracy, FaceInfo, OpKind, StepOptions, SurfaceKind, Vec3, drawing};
 use soliddraft_kernel_catallax::CatallaxKernel;
 use soliddraft_materials::{Appearance, Srgb};
 use soliddraft_model::{AppearanceTarget, DirectFaceFeature, DirectFaceOperation};
@@ -134,6 +134,12 @@ impl Part {
     /// The step made the volume it should, on a part that is still one known within a tolerance.
     fn is(&self, step: &str, expected: f64) {
         self.tolerant();
+        self.weighs(step, expected);
+    }
+
+    /// The same of a part that a step built within a tolerance the engine states as a length.
+    fn weighs(&self, step: &str, expected: f64) {
+        assert_ne!(self.doc.kernel().body_accuracy(self.body()).unwrap(), BodyAccuracy::Exact, "{step}");
         let volume = self.volume();
         assert!((volume - expected).abs() < 2e-3, "{step}: {volume} is not {expected}");
         let topology = self.doc.kernel().topology(self.body()).unwrap();
@@ -300,39 +306,140 @@ fn a_part_cut_in_two_goes_on_as_one_body() {
     assert_eq!(part.reopened().names(), part.names());
 }
 
-/// A drawing of an opened spline or a form box keeps the visible outlines and what they cost:
-/// the display-mesh line work at a drawing chord, not a screen preview, and not the exact view.
+/// What a picture needs of a view's visible lines: they reach as far each way as the part does,
+/// and none of them just stops. Each end meets another line, or the line goes on out of sight,
+/// as a contour does that turns behind its own face.
+fn the_outline_is_whole(part: &Part, view: drawing::StandardView, seen: &drawing::ViewCurves, label: &str) {
+    let frame = drawing::ViewSpec::standard(view).frame().unwrap();
+    let sampled = |visible: bool| -> Vec<(drawing::CurveSource, Vec<Vec3>)> {
+        let seen = seen.curves.iter().filter(|curve| curve.visible == visible);
+        seen.map(|curve| (curve.source, curve.curve.sample(1e-3))).collect()
+    };
+    let (shown, hidden) = (sampled(true), sampled(false));
+    let lines: Vec<&Vec<Vec3>> = shown.iter().map(|(_, line)| line).collect();
+    let across = |points: &mut dyn Iterator<Item = Vec3>| {
+        points.map(|p| frame.project(p)).fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, p| {
+            [b[0].min(p.u), b[1].min(p.v), b[2].max(p.u), b[3].max(p.v)]
+        })
+    };
+    let mesh = part.doc.kernel().tessellate(part.body(), &Default::default()).unwrap();
+    let body = across(&mut mesh.positions.iter().map(|p| Vec3::new(p[0].into(), p[1].into(), p[2].into())));
+    let drawn = across(&mut lines.iter().flat_map(|line| line.iter()).copied());
+    for (side, (body, drawn)) in body.iter().zip(drawn).enumerate() {
+        assert!((body - drawn).abs() < 0.05, "{label} {view:?}: side {side} is drawn to {drawn}, the part to {body}");
+    }
+    let on_sheet = |p: Vec3| {
+        let p = frame.project(p);
+        (p.u, p.v)
+    };
+    let from = |p: (f64, f64), a: (f64, f64), b: (f64, f64)| {
+        let (du, dv) = (b.0 - a.0, b.1 - a.1);
+        let long = du * du + dv * dv;
+        let along = if long > 0.0 { (((p.0 - a.0) * du + (p.1 - a.1) * dv) / long).clamp(0.0, 1.0) } else { 0.0 };
+        (p.0 - a.0 - du * along).hypot(p.1 - a.1 - dv * along)
+    };
+    for (i, line) in lines.iter().enumerate() {
+        let (first, last) = (line[0], line[line.len() - 1]);
+        if first.distance(last) < 1e-6 {
+            continue;
+        }
+        for end in [first, last].map(on_sheet) {
+            let passes = |other: &[Vec3]| other.windows(2).any(|w| from(end, on_sheet(w[0]), on_sheet(w[1])) < 0.05);
+            let met = lines.iter().enumerate().any(|(other, line)| other != i && passes(line));
+            let goes_on = hidden.iter().any(|(source, line)| *source == shown[i].0 && passes(line));
+            assert!(met || goes_on, "{label} {view:?}: line {i} stops at {end:?}");
+        }
+    }
+}
+
+/// A fillet or a hole asked for by a face or an edge of one body is made on that body,
+/// whichever body is active.
+#[test]
+fn a_step_joins_the_body_it_is_made_on() {
+    for (from, mut part) in Part::from_everywhere() {
+        let (top, bottom, edge) = (part.face(Vec3::Z), part.face(-Vec3::Z), part.edge(Vec3::new(0.0, 8.0, 6.0)));
+        let apart = json!([{ "shape": "circle", "center": [100, 100, 0], "diameter": 10 }]);
+        part.ok("sketch", json!({ "plane": "top", "shapes": apart }));
+        let sketch = last_sketch(&part);
+        part.ok("extrude", json!({ "sketch": sketch, "depth": 5, "flip": false, "merge": false }));
+        let bodies = |part: &Part| -> Vec<f64> {
+            let kernel = part.doc.kernel();
+            let volume = |body| kernel.mass_properties(body).unwrap().volume.without_mark();
+            part.doc.model().live_bodies().into_iter().map(|(_, body)| volume(body)).collect()
+        };
+        let between = part.call("measure", json!({ "a": top, "b": bottom })).unwrap();
+        assert_eq!(between["distance_mm"], 6.0, "{from}");
+        let before = bodies(&part);
+        part.ok("hole", json!({ "face": top, "points": [[-6.5, 0, 6]], "diameter": 3 }));
+        part.ok("fillet", json!({ "edges": [edge], "radius": 1 }));
+        let after = bodies(&part);
+        assert_eq!(after.len(), 2, "{from}");
+        assert!(after[0] < before[0] - 40.0 && (after[1] - before[1]).abs() < 1e-3, "{from}: {before:?} {after:?}");
+    }
+}
+
+/// A cut, a hole or a pattern placed beside the part would build and change nothing, so it is
+/// refused with where it went wrong, wherever the part came from.
+#[test]
+fn what_takes_nothing_from_the_part_is_refused_wherever_it_came_from() {
+    for (from, mut part) in Part::from_everywhere() {
+        let top = part.face(Vec3::Z);
+        let beside = json!([{ "shape": "circle", "center": [200, 200, 6], "diameter": 5 }]);
+        part.ok("sketch", json!({ "plane": top, "shapes": beside }));
+        let sketch = last_sketch(&part);
+        let (volume, depth) = (part.volume(), part.doc.undo_depth());
+        let far = json!([200, 200, 6]);
+        for (tool, input, says) in [
+            ("cut", json!({ "sketch": sketch, "through_all": true, "depth": 1, "flip": false }), "does not meet"),
+            ("hole", json!({ "face": top, "points": [far], "diameter": 2 }), "does not meet"),
+        ] {
+            let why = part.call(tool, input).expect_err(&format!("{from}: {tool} beside the part"));
+            let why = soliddraft_app::geometry_message::for_user(&why);
+            assert!(why.contains(says), "{from}: {tool}: {why}");
+            assert_eq!((part.doc.undo_depth(), part.volume()), (depth, volume), "{from}: {tool}");
+        }
+    }
+}
+
+/// A drawing of an opened spline or a form box keeps the engine's clean visible outlines and
+/// what they cost: the sampled whole-curve view, not a screen preview.
 #[test]
 fn a_spline_and_a_form_box_draw_solid_outlines_in_each_view_fast() {
     let doc = Document::new("form box", soliddraft_app::startup::kernel());
     let mut form = Part { doc, book: ProposalBook::default() };
     form.ok("form", json!({ "box": { "size": [10, 10, 10] } }));
     for (label, part) in [("public spline", Part::opened("public-spline-b", PUBLIC_B)), ("form box", form)] {
-        let expected = if label == "public spline" { [5usize, 207, 5, 12] } else { [12, 12, 12, 15] };
+        let expected = if label == "public spline" { [5usize, 4, 9, 7] } else { [4, 6, 4, 12] };
         let started = std::time::Instant::now();
-        for (view, expected) in [
+        let mut counts = Vec::new();
+        for view in [
             drawing::StandardView::Front,
             drawing::StandardView::Top,
             drawing::StandardView::Left,
             drawing::StandardView::Isometric,
-        ]
-        .into_iter()
-        .zip(expected)
-        {
+        ] {
             let seen = part.doc.kernel().view_curves(part.body(), &drawing::ViewSpec::standard(view)).unwrap();
             let visible = seen.curves.iter().filter(|curve| curve.visible).count();
-            assert_eq!(
-                visible, expected,
-                "{label} {view:?}: {visible} visible curves, not {expected}: {:?}",
+            counts.push(visible);
+            assert!(!seen.unproved, "{label} {view:?}: a drawing view is not a screen preview");
+            assert!(
+                seen.curves.iter().all(|curve| !curve.uncertain),
+                "{label} {view:?}: a clean outline has no uncertain curve: {:?}",
                 seen.curves
             );
-            assert!(!seen.unproved, "{label} {view:?}: a drawing view is not a screen preview");
             assert!(
                 seen.approximate.iter().any(|code| code == "app.approximate-body"),
                 "{label} {view:?}: a view of a body within a tolerance is an estimate: {:?}",
                 seen.approximate
             );
+            assert!(
+                seen.approximate.iter().any(|code| code == "app.view-sampled"),
+                "{label} {view:?}: the view is sampled from the body's mesh: {:?}",
+                seen.approximate
+            );
+            the_outline_is_whole(&part, view, &seen, label);
         }
+        assert_eq!(counts, expected, "{label}: visible whole curves");
         let elapsed = started.elapsed();
         assert!(elapsed < std::time::Duration::from_secs(2), "{label} views took {elapsed:?}");
     }
@@ -365,7 +472,6 @@ fn what_cannot_be_done_on_a_tolerant_part_says_so() {
     let depth = part.doc.undo_depth();
     for (tool, input, says) in [
         ("shell", json!({ "open_faces": [top], "thickness": 7 }), "too thick"),
-        ("imprint", json!({ "path": { "start": [-5, -8, 6], "end": [-5, 8, 6] } }), "known only within a tolerance"),
         ("hole", json!({ "face": top, "points": [[40, 0, 6]], "diameter": 2 }), "does not meet the part"),
         ("fillet", json!({ "edges": [edge], "radius": 30 }), "radius"),
     ] {
@@ -387,9 +493,35 @@ fn thicken_and_up_to_next_refusals_name_the_face() {
     let round = part.doc.any_face_ref(round).unwrap().label;
     let why = part.call("thicken", json!({ "faces": [round], "thickness": 1, "side": "front" })).expect_err("round");
     let why = soliddraft_app::geometry_message::for_user(&why);
-    assert!(why.contains("Thicken cannot add a wall to a curved face or a face written as a spline sheet"), "{why}");
-    assert!(why.contains("pick a flat face with straight edges"), "{why}");
-    assert!(!why.contains("smaller thickness") && !why.contains("one planar face"), "{why}");
+    assert!(
+        why.contains("Thicken cannot add a wall to a curved face or a flat face written as a spline sheet"),
+        "{why}"
+    );
+    assert!(why.contains("use another feature, or a part whose flat faces are exact planes"), "{why}");
+    assert!(
+        !why.contains("pick a flat face") && !why.contains("smaller thickness") && !why.contains("one planar face"),
+        "{why}"
+    );
+
+    // A part whose six flat faces are all written as spline sheets, as in public 00006623: every one
+    // gives the same truthful refusal, with no impossible "pick a flat face" next step.
+    let mut sheets = Part::opened("sheet box", include_str!("data/sheet-box.step"));
+    let flats: Vec<_> =
+        sheets.faces().into_iter().filter(|face| face.surface == SurfaceKind::Plane && face.normal.is_some()).collect();
+    assert_eq!(flats.len(), 6);
+    for face in flats {
+        let label = sheets.doc.any_face_ref(face.id).unwrap().label;
+        let why = sheets
+            .call("thicken", json!({ "faces": [label], "thickness": 1, "side": "front" }))
+            .expect_err("spline flat");
+        let why = soliddraft_app::geometry_message::for_user(&why);
+        assert!(
+            why.contains("Thicken cannot add a wall to a curved face or a flat face written as a spline sheet"),
+            "{why}"
+        );
+        assert!(why.contains("use another feature, or a part whose flat faces are exact planes"), "{why}");
+        assert!(!why.contains("pick a flat face") && !why.contains("smaller thickness"), "{why}");
+    }
 
     part.ok(
         "sketch",
@@ -403,6 +535,171 @@ fn thicken_and_up_to_next_refusals_name_the_face() {
     assert!(why.contains("The extrusion does not meet a next face all the way round"), "{why}");
     assert!(why.contains("pick a face limit or give it a depth"), "{why}");
     assert!(!why.contains("another depth"), "{why}");
+}
+
+/// A flat face of an opened part is a loft section at either end of the profile list, and the
+/// loft joins the part it was built on.
+#[test]
+fn an_opened_flat_face_is_a_loft_section_at_either_end() {
+    // The rectangles taper linearly over 3 mm: height * (A0 + A1 + sqrt(A0*A1)) is not the
+    // ruled loft's volume; integrating (16 - 8s)(6 - 2s) gives 3 * (96 - 40 + 16/3).
+    let one_section = 3.0 * (16.0 * 6.0 - 40.0 + 16.0 / 3.0);
+    for face_first in [true, false] {
+        let mut part = Part::opened("loft face", BLOCK);
+        let face = part.face(Vec3::X);
+        part.ok(
+            "sketch",
+            json!({ "plane": "right", "offset": 13, "shapes": [
+                { "shape": "rectangle", "center": [0, 3], "width": 8, "height": 4 }
+            ] }),
+        );
+        let sketch = part.doc.features.last().unwrap().name.clone();
+        let profiles = if face_first { json!([face, sketch]) } else { json!([sketch, face]) };
+        part.ok("loft", json!({ "profiles": profiles, "shape": "ruled" }));
+        part.is("loft from a face", WHOLE + one_section);
+        assert!(part.doc.kernel().validate(part.body()).unwrap().manifold_solid);
+        // The face the loft started from is gone from the part; naming it again keeps it.
+        let loft = part.doc.features.last().unwrap().name.clone();
+        part.ok("edit_loft", json!({ "feature": loft, "profiles": profiles, "shape": "smooth" }));
+        part.is("the same loft edited", WHOLE + one_section);
+    }
+}
+
+/// A circle has one start, so the other outline turns to meet it even when it is named first.
+/// With the rectangle's own start kept, the sides twisted until they crossed.
+#[test]
+fn a_rectangle_lofts_to_a_circle_named_after_it() {
+    let doc = Document::new("circle loft", soliddraft_app::startup::kernel());
+    let mut part = Part { doc, book: ProposalBook::default() };
+    let rectangle = json!([{ "shape": "rectangle", "center": [0, 0, 0], "width": 8, "height": 6 }]);
+    part.ok("sketch", json!({ "plane": "top", "shapes": rectangle }));
+    let circle = json!([{ "shape": "circle", "center": [0, 0, 10], "diameter": 10 }]);
+    part.ok("sketch", json!({ "plane": "top", "offset": 10, "shapes": circle }));
+    part.ok("loft", json!({ "profiles": ["Sketch1", "Sketch2"], "shape": "ruled" }));
+    assert!(part.doc.kernel().validate(part.body()).unwrap().manifold_solid);
+    // More than a prism on the rectangle, less than a cylinder on the circle.
+    let volume = part.volume();
+    assert!(volume > 480.0 && volume < 250.0 * std::f64::consts::PI, "{volume}");
+}
+
+/// An opened box whose edges are rounded is hollowed by the app's own shell command.
+#[test]
+fn an_opened_rounded_box_is_hollowed_through_the_app_command() {
+    let mut part = Part::opened("rounded hollow", BLOCK);
+    let corner = part.edge(Vec3::new(10.0, 8.0, 3.0));
+    part.ok("fillet", json!({ "edges": [corner], "radius": 2 }));
+    let before = part.volume();
+    let top = part.face(Vec3::Z);
+    part.ok("shell", json!({ "open_faces": [top], "thickness": 1 }));
+    part.tolerant();
+    let after = part.volume();
+    assert!(after < before - 500.0 && after > 0.0, "hollowed {before} to {after}");
+    assert!(part.doc.kernel().validate(part.body()).unwrap().manifold_solid);
+    let reopened = part.reopened();
+    assert!((reopened.volume() - after).abs() < 2e-3, "{} vs {after}", reopened.volume());
+    assert_eq!(reopened.names(), part.names());
+}
+
+fn apply_styled(
+    part: &mut Part,
+    ids: &[soliddraft_kernel_api::EdgeId],
+    radius: f64,
+    style: soliddraft_kernel_api::FilletStyle,
+) {
+    let edges = ids.iter().map(|&id| part.doc.edge_ref(id).expect("an edge ref on a held part")).collect();
+    let command = Command::AddFillet { params: soliddraft_app::document::FilletParams { edges, radius, style } };
+    let id = part
+        .doc
+        .apply_form(command)
+        .unwrap_or_else(|error| panic!("styled fillet: {}", soliddraft_app::geometry_message::for_user(&error)))
+        .expect("the fillet adds a feature");
+    assert_eq!(part.doc.feature(id).unwrap().status, FeatureStatus::Ok);
+    part.sound("styled fillet");
+}
+
+fn styled_fillet(part: &mut Part, middles: &[Vec3], radius: f64, style: soliddraft_kernel_api::FilletStyle) {
+    let topology = part.doc.kernel().topology(part.body()).unwrap();
+    let ids: Vec<_> = middles
+        .iter()
+        .map(|&middle| {
+            let away = |at: Vec3| at.distance(middle);
+            let edge = topology.edges.iter().min_by(|a, b| away(a.midpoint).total_cmp(&away(b.midpoint))).unwrap();
+            assert!(away(edge.midpoint) < 0.01, "no edge at {middle:?}");
+            edge.id
+        })
+        .collect();
+    apply_styled(part, &ids, radius, style);
+}
+
+fn styled_corner(part: &mut Part, corner: Vec3, radius: f64, style: soliddraft_kernel_api::FilletStyle) {
+    let topology = part.doc.kernel().topology(part.body()).unwrap();
+    let away = |at: Vec3| at.distance(corner);
+    let vertex = topology.vertices.iter().min_by(|a, b| away(a.position).total_cmp(&away(b.position))).unwrap();
+    assert!(away(vertex.position) < 0.01, "no corner at {corner:?}");
+    let ids: Vec<_> =
+        topology.edges.iter().filter(|edge| edge.vertices.contains(&vertex.id)).map(|edge| edge.id).collect();
+    assert_eq!(ids.len(), 3, "corner at {corner:?} has {} edges", ids.len());
+    apply_styled(part, &ids, radius, style);
+}
+
+fn held(part: &Part, step: &str) {
+    let accuracy = part.doc.kernel().body_accuracy(part.body()).unwrap();
+    assert!(matches!(accuracy, BodyAccuracy::Tolerant | BodyAccuracy::Approximate { .. }), "{step}: {accuracy:?}");
+    assert!(part.doc.kernel().validate(part.body()).unwrap().manifold_solid, "{step}");
+}
+
+/// Wrapping, imprinting, smooth rounds, a corner of smooth rounds and a variable round all
+/// build on an opened part and on a part fitted within a tolerance.
+#[test]
+fn smooth_rounds_variable_rounds_wrap_and_imprint_build_on_held_parts() {
+    use soliddraft_kernel_api::{FilletStyle, SetbackFit};
+    for opened in [true, false] {
+        let label = if opened { "opened" } else { "fitted round" };
+        let make = || if opened { Part::opened("held", BLOCK) } else { Part::fitted() };
+
+        let mut part = make();
+        let top = part.face(Vec3::Z);
+        wrap_sketch(&mut part);
+        let sketch = last_sketch(&part);
+        part.ok("wrap", json!({ "sketch": sketch, "face": top, "mode": "emboss", "height": 1 }));
+        held(&part, &format!("{label} wrap"));
+
+        let mut part = make();
+        part.ok("imprint", json!({ "path": { "start": [-5, -8, 6], "end": [-5, 8, 6] } }));
+        held(&part, &format!("{label} imprint path"));
+
+        let mut part = make();
+        second_body(&mut part);
+        let tool = part.doc.model().live_bodies().into_iter().find(|(key, _)| *key != 0).map(|(key, _)| key).unwrap();
+        part.ok("imprint", json!({ "tool_body": tool }));
+        held(&part, &format!("{label} imprint body"));
+
+        let mut part = make();
+        styled_fillet(&mut part, &[Vec3::new(0.0, 8.0, 0.0)], 1.0, FilletStyle::CurvatureContinuous);
+        held(&part, &format!("{label} smooth round"));
+
+        let mut part = make();
+        styled_fillet(
+            &mut part,
+            &[Vec3::new(-10.0, 0.0, 6.0)],
+            1.0,
+            FilletStyle::Variable { end_radius: 2.0, reverse: false },
+        );
+        held(&part, &format!("{label} variable round"));
+
+        let mut part = make();
+        styled_corner(
+            &mut part,
+            Vec3::new(-10.0, 8.0, 6.0),
+            1.0,
+            FilletStyle::CurvatureContinuousSetback { setback: 1.5, fit: SetbackFit::Keep },
+        );
+        held(&part, &format!("{label} smooth corner"));
+
+        let mut part = make();
+        styled_corner(&mut part, Vec3::new(-10.0, 8.0, 6.0), 1.0, FilletStyle::CurvatureContinuousCorner);
+        held(&part, &format!("{label} smooth corner patch"));
+    }
 }
 
 /// A step that would leave a wall or a gap with no thickness is refused, with the same words on a
@@ -451,8 +748,8 @@ fn a_part_that_would_touch_itself_is_refused_wherever_it_came_from() {
 /// A round or a bevel larger than the face beside its edge is refused alike, and an exact import
 /// stays exact: the way within a tolerance is for what has no exact construction, not for what
 /// does not fit.
-/// A bevel as wide as that face leaves nothing of it. A part made here refuses it. One within a
-/// tolerance takes it, and is the wedge that is left.
+/// A bevel as wide as that face leaves nothing of it. It is taken wherever the part came from,
+/// and is the wedge that is left.
 #[test]
 fn a_size_that_does_not_fit_is_refused_wherever_the_part_came_from() {
     for (from, mut part) in Part::from_everywhere() {
@@ -467,13 +764,14 @@ fn a_size_that_does_not_fit_is_refused_wherever_the_part_came_from() {
             ("chamfer", "distance", 16.0, "chamfer"),
         ] {
             let answer = part.call(tool, json!({ "edges": [edge], key: size }));
-            if from == "bored" && size == 6.0 {
+            if tool == "chamfer" && size == 6.0 {
                 // Of the 360 mm³ under the bevel the bore had this much: 2 (y - 2) √(9 - y²) from
                 // y = 2 to y = 3.
                 let bored = 10.0 * 5f64.sqrt() / 3.0 - 9.0 * PI + 4.0 * 5f64.sqrt() + 18.0 * (2.0f64 / 3.0).asin();
-                answer.unwrap();
+                let had = if from == "bored" { bored } else { 0.0 };
+                answer.unwrap_or_else(|why| panic!("{from}: {tool} {size}: {why}"));
                 let volume = part.volume();
-                assert!((volume - (before.0 - 360.0 + bored)).abs() < 2e-3, "{from}: {tool} {size} leaves {volume}");
+                assert!((volume - (before.0 - 360.0 + had)).abs() < 2e-3, "{from}: {tool} {size} leaves {volume}");
                 part.undo_to(depth);
                 continue;
             }
@@ -526,10 +824,10 @@ fn an_exact_import_goes_on_within_a_tolerance_from_either_kind_of_file() {
         assert_eq!(part.doc.kernel().body_accuracy(part.body()).unwrap(), BodyAccuracy::Exact);
         let edge = part.edge(Vec3::new(20.0, -11.5, 20.0));
         part.ok("chamfer", json!({ "edges": [edge], "distance": 1.5 }));
-        part.is(tool, whole - removed);
+        part.weighs(tool, whole - removed);
         let top = part.face(Vec3::Z);
         part.ok("hole", json!({ "face": top, "points": [[-10, -10, 20]], "diameter": 4 }));
-        part.is(tool, whole - removed - 80.0 * PI);
+        part.weighs(tool, whole - removed - 80.0 * PI);
         assert_eq!(part.reopened().names(), part.names(), "{tool}");
     }
 }
@@ -637,10 +935,9 @@ fn a_contact_that_was_there_hides_no_new_one() {
     }
 }
 
-/// A round or a bevel that runs past the end of a face is refused, also where some of the face
-/// beside its edge is left, and one that stays on it is made. A part known within a tolerance may
-/// take one that some of the face is left for, but never makes it wrong: it goes along its own edge
-/// and no further.
+/// A round or a bevel that runs past the end of a face is made wherever some of the face beside
+/// its edge is left, from every source, and is never wrong: it goes along its own edge and no
+/// further. One larger than the face is refused.
 #[test]
 fn a_size_that_runs_past_part_of_a_face_is_refused_wherever_the_part_came_from() {
     for (from, mut part) in bored_from_everywhere() {
@@ -656,7 +953,8 @@ fn a_size_that_runs_past_part_of_a_face_is_refused_wherever_the_part_came_from()
                 let taken = |size: f64| edges.len() as f64 * 9.0 * size * size * share;
                 for size in [2.5, 5.0, 7.0] {
                     let answer = part.call(tool, json!({ "edges": edges, key: size }));
-                    if answer.is_ok() && from == "bored" && size < 6.0 {
+                    if size < 6.0 {
+                        answer.unwrap_or_else(|why| panic!("{from}: {tool} {size}: {why}"));
                         let expected = before - taken(size);
                         let volume = part.volume();
                         assert!((volume - expected).abs() < 2e-3, "{tool} {size} leaves {volume} for {expected}");
@@ -1038,8 +1336,8 @@ fn second_body(part: &mut Part) {
     part.ok(
         "sketch",
         json!({ "plane": "top", "offset": 3, "shapes": [
-            { "shape": "rectangle", "center": [0, 0, 3], "width": 4, "height": 4 }
-        ] }),
+                { "shape": "rectangle", "center": [6, 0, 3], "width": 4, "height": 4 }
+            ] }),
     );
     let sketch = last_sketch(part);
     part.ok("extrude", json!({ "sketch": sketch, "depth": 4, "flip": false }));
@@ -1400,17 +1698,11 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
             .map(String::as_str)
             .unwrap_or_else(|| panic!("{label}: {name}"))
     }
-    for name in ["loft from a face", "wrap", "imprint body", "imprint path"] {
-        let said = refusal(&refusals, "opened", name);
-        assert!(said.contains("known only within a tolerance"), "opened, {name}: wrong cause: {said}");
-        assert!(!said.contains("add it before"), "opened, {name}: impossible next step: {said}");
-    }
-    for name in ["loft from a face", "wrap", "imprint body", "imprint path"] {
-        let said = refusal(&refusals, "fitted round", name);
-        assert!(said.contains("known only within a tolerance"), "fitted round, {name}: wrong cause: {said}");
-    }
+    let said = refusal(&refusals, "opened", "loft from a face");
+    assert!(said.contains("matching closed regions"), "opened, loft from a face: wrong cause: {said}");
+    assert!(!said.contains("known only within a tolerance"), "opened, loft from a face: {said}");
     let said = refusal(&refusals, "fitted round", "draft");
-    assert!(said.contains("add it before that one in the history"), "fitted round, draft: true next step lost: {said}");
+    assert!(said.contains("draft before rounding"), "fitted round, draft: true next step lost: {said}");
     assert!(
         !said.contains("pick a flat face") && !said.contains("smaller angle"),
         "fitted round, draft: false cause: {said}"
@@ -1443,8 +1735,188 @@ fn every_modelling_command_is_offered_on_an_opened_part_and_on_a_fitted_round() 
         assert_eq!(results.get(&("opened", name)), Some(&true), "opened: {name}");
     }
     for label in ["opened", "fitted round"] {
-        for name in ["bend", "twist", "extrude up to next", "thicken", "fill face"] {
+        for name in
+            ["bend", "twist", "extrude up to next", "thicken", "fill face", "wrap", "imprint body", "imprint path"]
+        {
             assert_eq!(results.get(&(label, name)), Some(&true), "{label}: {name}");
         }
+    }
+}
+
+/// One new tool on one opened part, on its largest flat face or its longest straight edges.
+/// `None` where the part offers nothing to use it on.
+fn new_tool(part: &mut Part, tool: &str) -> Option<Result<(), String>> {
+    use soliddraft_kernel_api::{CurveKind, FilletStyle};
+    let topology = part.doc.kernel().topology(part.body()).unwrap();
+    let size = topology.bbox.diagonal();
+    if let Some(style) = match tool {
+        "smooth round" => Some(FilletStyle::CurvatureContinuous),
+        "variable round" => Some(FilletStyle::Variable { end_radius: size * 0.012, reverse: false }),
+        "corner round" => Some(FilletStyle::CurvatureContinuousCorner),
+        _ => None,
+    } {
+        let mut straight: Vec<_> = topology.edges.iter().filter(|edge| edge.curve == CurveKind::Line).collect();
+        straight.sort_by(|a, b| b.length.total_cmp(&a.length));
+        let ids: Vec<_> = if tool == "corner round" {
+            let at = topology.vertices.iter().find_map(|vertex| {
+                let three: Vec<_> = straight.iter().filter(|edge| edge.vertices.contains(&vertex.id)).collect();
+                (three.len() == 3).then(|| three.iter().map(|edge| edge.id).collect::<Vec<_>>())
+            });
+            at?
+        } else {
+            vec![straight.first()?.id]
+        };
+        let edges = ids.iter().map(|&id| part.doc.edge_ref(id).expect("an edge ref")).collect();
+        let params = soliddraft_app::document::FilletParams { edges, radius: size * 0.008, style };
+        return Some(part.doc.apply_form(Command::AddFillet { params }).map(|_| ()));
+    }
+    let face = part
+        .faces()
+        .into_iter()
+        .filter(|face| face.surface == SurfaceKind::Plane && face.normal.is_some())
+        // A loft from a face takes its holes along, and the sketch here has none.
+        .filter(|face| {
+            tool != "loft from a face" || part.doc.kernel().face_loops(part.body(), face.id).unwrap().len() == 1
+        })
+        .max_by(|a, b| a.area.total_cmp(&b.area))?;
+    let label = part.doc.any_face_ref(face.id).unwrap().label;
+    let shown = part.call("feature", json!({ "name": "Import1" })).unwrap();
+    let frame =
+        shown["faces"].as_array().unwrap().iter().find(|f| f["name"] == label.as_str()).unwrap()["sketch_frame"]
+            .clone();
+    let axis = |name: &str| {
+        let v: Vec<f64> = frame[name].as_array().unwrap().iter().map(|x| x.as_f64().unwrap()).collect();
+        Vec3::new(v[0], v[1], v[2])
+    };
+    let (origin, u, v) = (axis("origin"), axis("u"), axis("v"));
+    let middle = [(face.centroid - origin).dot(u), (face.centroid - origin).dot(v)];
+    let wide = face.area.sqrt() * 0.2;
+    if tool == "imprint path" {
+        // Well inside the face: a face's centroid may lie in a hole of it, the middle of one
+        // of its triangles may not.
+        let (centre, wide) = roomiest(part, face.id);
+        let corner = |a: f64, b: f64| {
+            let p = centre + u * (a * wide) + v * (b * wide * 0.5);
+            json!([p.x, p.y, p.z])
+        };
+        let corners = [corner(-0.5, -0.5), corner(0.5, -0.5), corner(0.5, 0.5), corner(-0.5, 0.5)];
+        let to: Vec<Value> = [1, 2, 3, 0].map(|i: usize| json!({ "kind": "line", "to": corners[i] })).to_vec();
+        return Some(part.call("imprint", json!({ "path": { "start": corners[0], "segments": to } })).map(|_| ()));
+    }
+    let offset = if tool == "wrap" { 0.5 } else { 3.0 };
+    let shape = json!({ "shape": "rectangle", "center": middle, "width": wide, "height": wide * 0.5 });
+    part.ok("sketch", json!({ "plane": label, "offset": offset, "shapes": [shape] }));
+    let sketch = last_sketch(part);
+    Some(
+        match tool {
+            "loft from a face" => part.call("loft", json!({ "profiles": [label, sketch], "shape": "ruled" })),
+            _ => part.call("wrap", json!({ "sketch": sketch, "face": label, "mode": "emboss", "height": wide * 0.1 })),
+        }
+        .map(|_| ()),
+    )
+}
+
+/// Two steps the check of these parts found refused: a closed path typed to four places on a
+/// slanted face of 00000058, and a radius that changes along a straight edge of 00000196 where
+/// one radius builds.
+#[test]
+fn a_typed_path_is_imprinted_and_a_radius_changes_where_one_radius_builds() {
+    use soliddraft_kernel_api::FilletStyle;
+    let mut part = Part::read("00000058", "import_step", include_str!("data/abc-00000058.step"));
+    let corners = [[-3.3915, 21.9, 4.9712], [-3.3915, 20.1, 4.9712], [-2.6085, 20.1, 5.4212], [-2.6085, 21.9, 5.4212]];
+    let to = [1, 2, 3, 0].map(|i: usize| json!({ "kind": "line", "to": corners[i] }));
+    let (faces, volume) = (part.faces().len(), part.volume());
+    part.ok("imprint", json!({ "path": { "start": corners[0], "segments": to } }));
+    assert_eq!(part.faces().len(), faces + 1);
+    assert!((part.volume() - volume).abs() < 2e-3);
+    assert!(part.doc.kernel().validate(part.body()).unwrap().manifold_solid);
+
+    let mut part = Part::read("00000196", "import_step", include_str!("data/abc-00000196.step"));
+    let named = |edge| part.doc.named_edge(edge).is_some_and(|named| named.label == "Edge 20");
+    let edge = part.doc.edges.iter().find(|edge| named(edge.id)).expect("Edge 20").id;
+    let edges = vec![part.doc.edge_ref(edge).expect("an edge ref")];
+    let (volume, depth) = (part.volume(), part.doc.undo_depth());
+    for style in [FilletStyle::Circular, FilletStyle::Variable { end_radius: 0.17, reverse: false }] {
+        let params = soliddraft_app::document::FilletParams { edges: edges.clone(), radius: 0.106, style };
+        part.doc.apply_form(Command::AddFillet { params }).unwrap_or_else(|why| panic!("{style:?}: {why}"));
+        assert!(part.doc.features.iter().all(|feature| feature.status == FeatureStatus::Ok), "{style:?}");
+        assert!(part.doc.kernel().validate(part.body()).unwrap().manifold_solid, "{style:?}");
+        assert_ne!(part.volume(), volume, "{style:?}");
+        part.undo_to(depth);
+    }
+}
+
+/// The middle of the circle inside the triangle of `face`'s mesh that holds the widest one, and
+/// a width a rectangle half as high keeps inside it.
+fn roomiest(part: &Part, face: soliddraft_kernel_api::FaceId) -> (Vec3, f64) {
+    let mesh = part.doc.kernel().tessellate(part.body(), &Default::default()).unwrap();
+    let corner = |at: u32| {
+        let p = mesh.positions[at as usize];
+        Vec3::new(p[0].into(), p[1].into(), p[2].into())
+    };
+    let circles = mesh.indices.as_chunks::<3>().0.iter().zip(&mesh.triangle_faces).filter(|(_, of)| **of == face);
+    let (centre, radius) = circles
+        .map(|(triangle, _)| {
+            let [a, b, c] = triangle.map(corner);
+            let [opposite_a, opposite_b, opposite_c] = [b.distance(c), c.distance(a), a.distance(b)];
+            let around = opposite_a + opposite_b + opposite_c;
+            let centre = (a * opposite_a + b * opposite_b + c * opposite_c) * (1.0 / around);
+            (centre, (b - a).cross(c - a).length() / around)
+        })
+        .max_by(|one, other| one.1.total_cmp(&other.1))
+        .expect("the face has triangles");
+    (centre, radius * 1.5)
+}
+
+/// The tools opened parts gained, on six public parts (ABC dataset, chunk 0000): each either
+/// makes a sound solid or says why in plain words and leaves the part as it was.
+#[test]
+fn the_new_tools_work_on_six_opened_public_parts_or_say_why() {
+    let parts = [
+        ("00000024", include_str!("data/abc-00000024.step")),
+        ("00000058", include_str!("data/abc-00000058.step")),
+        ("00000139", include_str!("data/abc-00000139.step")),
+        ("00000196", include_str!("data/abc-00000196.step")),
+        ("00000280", include_str!("data/abc-00000280.step")),
+        ("00000387", include_str!("data/abc-00000387.step")),
+    ];
+    // How many of the six each tool builds on today. An engine cure may only raise them.
+    let at_least = [
+        ("loft from a face", 3),
+        ("wrap", 6),
+        ("imprint path", 6),
+        ("smooth round", 3),
+        ("variable round", 2),
+        ("corner round", 0),
+    ];
+    for (tool, least) in at_least {
+        let mut built = 0;
+        for (name, source) in parts {
+            let mut part = Part::read(name, "import_step", source);
+            let before = part.names();
+            let volume = part.volume();
+            let Some(done) = new_tool(&mut part, tool) else { continue };
+            let broken = part.doc.features.iter().any(|feature| feature.status != FeatureStatus::Ok);
+            match done {
+                Ok(()) if !broken => {
+                    assert!(part.doc.kernel().validate(part.body()).unwrap().manifold_solid, "{name}: {tool}");
+                    assert!(part.volume() > 0.0, "{name}: {tool}");
+                    println!("{tool} on {name}: built");
+                    built += 1;
+                }
+                done => {
+                    let why = soliddraft_app::geometry_message::for_user(&done.err().unwrap_or_default());
+                    println!("{tool} on {name}: {why}");
+                    for word in ["kernel", "segment", "loop ", "tolerant.", "topology.", "{"] {
+                        assert!(!why.contains(word), "{name}: {tool} speaks of the engine: {why}");
+                    }
+                    if !broken {
+                        assert_eq!(part.names(), before, "{name}: {tool} changed the part and refused");
+                        assert!((part.volume() - volume).abs() < 1e-6, "{name}: {tool}");
+                    }
+                }
+            }
+        }
+        assert!(built >= least, "{tool} builds on {built} of the six, not {least}");
     }
 }

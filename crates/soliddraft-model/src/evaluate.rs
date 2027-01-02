@@ -609,6 +609,33 @@ impl Document {
         self.sketch_input(sketch, current, false)
     }
 
+    /// What to say of feature `id` if it takes material away, or repeats others, and left its
+    /// body as it was, as one placed beside the part does. A rebuild keeps such a feature,
+    /// since suppressing another may be all that left it nothing to take. A new one is refused.
+    pub fn took_nothing(&self, id: FeatureId) -> Option<&'static str> {
+        let refusal = match &self.feature(id)?.kind {
+            FeatureKind::Hole(_) => "The hole does not meet the part. Move it",
+            FeatureKind::Slot(_) => "The slot does not meet the part. Move it",
+            FeatureKind::Pattern(_) => "No copy of this pattern meets the part. Change its spacing or direction",
+            kind if kind.removes_material() => "This cut does not meet the part. Move it",
+            _ => return None,
+        };
+        let [before, after] = [self.body_before(id)?, self.body_after(id)?];
+        let [before, after] = [before, after].map(|body| self.kernel.shared_topology(body).ok());
+        let (before, after) = (before?, after?);
+        let areas = |topology: &Topology| {
+            let mut areas: Vec<f64> = topology.faces.iter().map(|face| face.area).collect();
+            areas.sort_by(f64::total_cmp);
+            areas
+        };
+        let same = before.faces.len() == after.faces.len()
+            && before.edges.len() == after.edges.len()
+            && before.bbox.min.distance(after.bbox.min) <= 1e-9
+            && before.bbox.max.distance(after.bbox.max) <= 1e-9
+            && areas(&before).into_iter().zip(areas(&after)).all(|(a, b)| (a - b).abs() <= 1e-9 * a.max(1.0));
+        same.then_some(refusal)
+    }
+
     /// The built sketch a feature reads, with or without closed regions: a thin
     /// extrusion follows open chains as well (`open`).
     pub(crate) fn sketch_input(

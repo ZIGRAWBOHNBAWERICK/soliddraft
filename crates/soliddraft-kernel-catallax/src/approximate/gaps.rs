@@ -8,8 +8,7 @@ use std::collections::HashMap;
 
 use catallax_import::tolerant::Change;
 use catallax_import::tolerant::opened::{Gap, OpenedStep};
-use catallax_numbers::NumericalCheck;
-use catallax_topology::numerical::tolerance::{RECORDED_USE, RECORDED_VERTEX};
+use catallax_topology::Tolerance as CatTolerance;
 use soliddraft_kernel_api::EdgeGap;
 
 use super::*;
@@ -200,67 +199,32 @@ impl Approximate {
             .collect()
     }
 
-    /// What was measured of a numerical body as it was made. Its records are in the order of its
-    /// definition: one for the ends of each edge, and one for each use of an edge by a face. That
-    /// of a use is how far the edge's curve is from its trace on the face at the same parameter.
-    /// Where the two run at different speeds both can be on the face and yet far apart, so it says
-    /// how wide the gap is at most.
-    fn of_numerical(&self, body: &Admission) -> Option<Vec<Reading>> {
-        let definition = body.definition();
-        let on_curve = |edge: usize, parameters: &[Rational]| -> Option<Vec3> {
-            let curve: &catallax_shapes::Curve = &definition.edges[edge].curve;
-            let point = curve.sample(parameters.first()?, 64, &Decider::default()).ok()??;
-            Some(Vec3::from(point.each_ref().map(|along| along.mid().to_f64_nearest())))
+    /// What was measured of a numerical body as it was made. Each edge and corner of it holds a
+    /// tolerance over the widest gap found there, and none where it is exact. The body does not say
+    /// which of an edge's faces it is off.
+    fn of_numerical(&self, body: &FittedBody) -> Option<Vec<Reading>> {
+        let edit = body.edit().ok()?;
+        let model = edit.model();
+        let gap = |held: &Option<CatTolerance>| {
+            held.as_ref().map_or(0.0, |held| held.mm().to_f64_nearest() / STORED_OVER_MEASURED)
         };
-        let mut found: Vec<Found> = definition.edges.iter().map(|_| Found::default()).collect();
-        let mut ends = 0..definition.edges.len();
-        let mut uses = definition.faces.iter().flat_map(|face| {
-            let key = self.faces.get(&face.key);
-            face.loops.iter().flatten().map(move |trim| (key, trim.edge))
-        });
-        for check in body.evidence().checks() {
-            match check {
-                NumericalCheck::Samples { name, .. } if [RECORDED_USE, RECORDED_VERTEX].contains(&name.as_str()) => {
-                    return None;
-                }
-                NumericalCheck::Samples { name, samples, .. }
-                    if matches!(name.as_str(), "edge.vertex-distance" | "edge.numerical-pair-vertex-distance") =>
-                {
-                    let edge = ends.next()?;
-                    for sample in samples {
-                        let gap = sample.distance_upper_mm.to_f64_nearest();
-                        found[edge].corner(gap, || on_curve(edge, &sample.parameters));
-                    }
-                }
-                NumericalCheck::Samples { name, samples, .. } if name.contains("edge-surface-") => {
-                    let (face, edge) = uses.next()?;
-                    let over = if name.ends_with("derived-bound") { 1.0 } else { STORED_OVER_MEASURED };
-                    let ends = &definition.edges[edge].parameters;
-                    for sample in samples {
-                        let gap = sample.distance_upper_mm.to_f64_nearest() / over;
-                        let place = || on_curve(edge, &sample.parameters);
-                        // The place kept is where the edge is farthest off. At its end that is the corner.
-                        if sample.parameters.first().is_some_and(|at| ends.contains(at)) {
-                            found[edge].corner(gap, place);
-                            found[edge].face(*face?, 0.0, || None);
-                        } else {
-                            found[edge].face(*face?, gap, place);
-                        }
-                    }
-                }
-                NumericalCheck::ProvedRange { range, upper_mm, .. } => {
-                    let (face, edge) = uses.next()?;
-                    let upper = upper_mm.to_f64_nearest();
-                    found[edge].face(*face?, upper, || on_curve(edge, &range[..]));
-                }
-                _ => {}
+        let mut found: Vec<Found> = edit.edges().iter().map(|_| Found::default()).collect();
+        for face in 0..edit.faces().len() {
+            let own = *self.faces.get(edit.face_key(face))?;
+            for used in edit.uses(face).ok()?.iter().flatten() {
+                found[used.edge].face(own, gap(&model.edge(edit.edges()[used.edge]).tolerance), || None);
             }
         }
-        if ends.next().is_some() || uses.next().is_some() {
-            return None;
+        for (edge, found) in found.iter_mut().enumerate() {
+            for end in edit.edge_ends(edge) {
+                let corner = gap(&model.vertex(edit.vertices()[end]).tolerance);
+                if corner > 0.0 {
+                    found.corner(corner, || edit.position(end).ok().map(|at| position(&at)));
+                }
+            }
         }
-        let keyed = definition.edges.iter().zip(found);
-        keyed.map(|(edge, found)| Some(found.read(*self.edges.get(&edge.key)?))).collect()
+        let keyed = found.into_iter().enumerate();
+        keyed.map(|(edge, found)| Some(found.read(*self.edges.get(edit.edge_key(edge))?))).collect()
     }
 }
 

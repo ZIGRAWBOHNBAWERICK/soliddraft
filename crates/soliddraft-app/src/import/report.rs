@@ -239,11 +239,38 @@ fn opened_as(doc: &Document, id: FeatureId) -> (Tier, String) {
     };
     let own = |of: &str| solid.is_none_or(|solid| solid == of);
     let faces = record.face_tolerances.iter().filter(|f| own(&f.solid)).count();
+    let size = record.largest_repair_mm().map(|mm| format!(" The largest repair was about {} mm.", shown_mm(mm)));
     if faces == 0 {
-        return exact;
+        return if record.was_repaired() {
+            (
+                Tier::Repaired,
+                format!("The file was repaired when it was opened to close the solid.{}", size.unwrap_or_default()),
+            )
+        } else {
+            exact
+        };
     }
     let faces = if faces == 1 { "1 face was".to_owned() } else { format!("{faces} faces were") };
-    (Tier::Repaired, format!("{faces} moved within a stated distance of the file to close the solid."))
+    (
+        Tier::Repaired,
+        format!("{faces} moved within a stated distance of the file to close the solid.{}", size.unwrap_or_default()),
+    )
+}
+
+/// A repair note in plain words, with the largest distance it moved.
+pub fn repair_sentence(record: &soliddraft_kernel_api::RepairRecord) -> Option<String> {
+    if !record.was_repaired() {
+        return None;
+    }
+    let size = record.largest_repair_mm().map(|mm| format!(" The largest repair was about {} mm.", shown_mm(mm)));
+    Some(format!("The file was repaired when it was opened to close the solid.{}", size.unwrap_or_default()))
+}
+
+/// A distance in millimetres, in plain decimal words.
+pub fn shown_mm(mm: f64) -> String {
+    let value = format!("{mm:.6}");
+    let value = value.trim_end_matches('0').trim_end_matches('.');
+    if value.is_empty() { "0".into() } else { value.into() }
 }
 
 /// The status bar's link asks for the report through this flag, read by [`window`].

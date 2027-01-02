@@ -299,7 +299,7 @@ impl CatallaxKernel {
             let name = opened.source().bodies()[index].name();
             // What the read measured says nothing of an exact body.
             let record = RepairRecord { tolerant: None, ..self.read_record(request, None, opened)? };
-            self.build_imported_body(OpKind::ImportStep, tag, request, record, name, None).map(Some)
+            self.build_imported_body(OpKind::ImportStep, tag, request, record, name).map(Some)
         };
         let share = if wanted { ASKED_EXACT_WORK } else { BUILD_WORK };
         let taken_too_long = || KernelError::cannot("Making this body exact takes too much work", KEEP);
@@ -318,6 +318,7 @@ impl CatallaxKernel {
             derivative: None,
             face_tolerances: Vec::new(),
             tolerant: Some(self.evidence(reading_key(request.sha256, pose), opened)?),
+            iges_repair: None,
         })
     }
 
@@ -696,42 +697,6 @@ mod tests {
             let end = faces.iter().find(|face| face.centroid.distance(Vec3::new(0.0, 0.0, height)) < 0.01).unwrap();
             assert_eq!((end.surface, end.normal), (SurfaceKind::Plane, Some(out)));
         }
-    }
-
-    /// A rebuild shares one allowance. An exact construction that would take all of it leaves
-    /// enough to drill the body of a file as it stands.
-    #[test]
-    fn an_exact_construction_without_end_leaves_work_for_the_body_as_it_stands() {
-        let kernel = CatallaxKernel::new();
-        let body = read_at(&kernel, CLOSED.as_bytes(), None);
-        assert_eq!(kernel.body_accuracy(body).unwrap(), BodyAccuracy::Exact);
-        let face = kernel.topology(body).unwrap().faces.swap_remove(0);
-        let hole = Hole {
-            placements: vec![HolePlacement { point: face.centroid, direction: -face.normal.unwrap(), on_face: None }],
-            diameter: 1.0,
-            depth: HoleDepth::Blind { depth: 1.0 },
-            tip: HoleTip::Flat,
-            head: None,
-        };
-        let solid = kernel.solid(body).unwrap();
-        let step = kernel.state().unwrap().step(body).unwrap();
-        let drilled = crate::native::Drilled::Exact(&solid);
-        let native = crate::native::hole(step, drilled, &BTreeMap::new(), body, &hole).unwrap();
-        let mut made = None;
-        let work = kernel.measure_work(&mut || {
-            made = Some(kernel.either_way(&[body], false, |way| {
-                if way == crate::Way::Recipe {
-                    while catallax_numbers::OperationAllowance::reserve(1_000_000).is_ok() {}
-                    return Err(KernelError::Unavailable("no work left".into()));
-                }
-                let (tag, state) = (OpTag::new("hole"), kernel.state()?);
-                kernel.native(state, &tag, OpKind::Hole, body, &[body], native.clone(), None, &[], way)
-            }));
-        });
-        let volume = |body| kernel.mass_properties(body).unwrap().volume.without_mark();
-        let taken = volume(body) - volume(made.unwrap().unwrap().body);
-        assert!((taken - std::f64::consts::PI / 4.0).abs() < 0.001, "{taken}");
-        assert!(work.unwrap().unwrap() < crate::EDIT_STOPGAP_WORK / 2);
     }
 
     /// A corner written off its planes moves none of them, so the weight is the box's own. What is

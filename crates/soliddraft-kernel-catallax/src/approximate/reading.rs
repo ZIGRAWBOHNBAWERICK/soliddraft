@@ -143,7 +143,7 @@ impl Approximate {
 
     fn read(&self) -> KernelResult<Reading> {
         let Geometry::Opened(opened) = &self.geometry else {
-            return Ok(Reading::of_definition(self.body()?.definition()));
+            return Reading::of_fitted(self.body()?);
         };
         let mut whole = Reading::default();
         let mut dec = Decider::default();
@@ -401,34 +401,37 @@ impl Reading {
         }
     }
 
-    fn of_definition(definition: &catallax_topology::numerical::NumericalDefinition) -> Self {
-        Self {
-            faces: definition
-                .faces
-                .iter()
-                .map(|face| ReadFace {
-                    key: face.key.clone(),
-                    carrier: carrier(&face.surface),
-                    same_sense: face.sense == Sense::Same,
-                    loops: face
-                        .loops
-                        .iter()
-                        .map(|trims| trims.iter().map(|trim| (trim.edge, trim.sense == Sense::Same)).collect())
-                        .collect(),
-                })
-                .collect(),
-            edges: definition
-                .edges
-                .iter()
-                .map(|edge| ReadEdge {
-                    key: edge.key.clone(),
-                    path: path(&edge.curve),
-                    along: edge.parameters[0] < edge.parameters[1],
-                    vertices: Some(edge.vertices),
-                })
-                .collect(),
-            vertices: definition.vertices.iter().map(|vertex| vertex.position.clone()).collect(),
+    fn of_fitted(body: &FittedBody) -> KernelResult<Self> {
+        let refused = |e| crate::query_error("topology", e);
+        let edit = body.edit().map_err(refused)?;
+        let mut faces = Vec::with_capacity(edit.faces().len());
+        for face in 0..edit.faces().len() {
+            let loops = edit.uses(face).map_err(refused)?;
+            faces.push(ReadFace {
+                key: edit.face_key(face).to_owned(),
+                carrier: carrier(edit.surface(face)),
+                same_sense: edit.sense(face) == Sense::Same,
+                loops: loops
+                    .iter()
+                    .map(|uses| uses.iter().map(|own| (own.edge, own.sense == Sense::Same)).collect())
+                    .collect(),
+            });
         }
+        let edges = (0..edit.edges().len()).map(|edge| {
+            let [from, to] = edit.parameters(edge);
+            ReadEdge {
+                key: edit.edge_key(edge).to_owned(),
+                path: path(edit.curve(edge)),
+                along: from < to,
+                vertices: Some(edit.edge_ends(edge)),
+            }
+        });
+        let edges = edges.collect();
+        let mut vertices = Vec::with_capacity(edit.vertices().len());
+        for vertex in 0..edit.vertices().len() {
+            vertices.push(edit.position(vertex).map_err(refused)?);
+        }
+        Ok(Self { faces, edges, vertices })
     }
 
     fn of_model(model: &Model, body: catallax_topology::BodyId) -> Self {

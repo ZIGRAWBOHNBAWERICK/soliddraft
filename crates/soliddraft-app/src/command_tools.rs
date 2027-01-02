@@ -2709,16 +2709,35 @@ impl Line {
                 if profiles.len() < 2 {
                     return Err("Loft needs at least two profiles in order".into());
                 }
+                // The faces a saved loft was made on are gone from the part it joined, so an
+                // edit that names one again keeps the loft's own reference.
+                let saved_faces: Vec<_> = match self {
+                    Line::EditLoft { feature, .. } => {
+                        match doc.feature(feature_by_name(doc, feature)?).map(|f| &f.kind) {
+                            Some(FeatureKind::Loft(saved)) => saved
+                                .profiles
+                                .iter()
+                                .filter_map(|profile| match profile {
+                                    soliddraft_model::LoftProfile::Face { face } => Some(face.clone()),
+                                    soliddraft_model::LoftProfile::Sketch { .. } => None,
+                                })
+                                .collect(),
+                            _ => return Err(format!("{feature} is not a loft")),
+                        }
+                    }
+                    _ => Vec::new(),
+                };
                 let profiles = profiles
                     .iter()
                     .map(|name| {
                         if let Ok(id) = run.sketch(doc, name) {
-                            Ok(soliddraft_model::LoftProfile::Sketch {
+                            return Ok(soliddraft_model::LoftProfile::Sketch {
                                 feature: soliddraft_model::FeatureId(id as u32),
-                            })
-                        } else {
-                            face_ref_by_name(doc, name).map(|face| soliddraft_model::LoftProfile::Face { face })
+                            });
                         }
+                        let kept = saved_faces.iter().find(|face| face.label.eq_ignore_ascii_case(name)).cloned();
+                        kept.map_or_else(|| face_ref_by_name(doc, name), Ok)
+                            .map(|face| soliddraft_model::LoftProfile::Face { face })
                     })
                     .collect::<Result<Vec<_>, String>>()?;
                 let mut loft = soliddraft_model::LoftFeature {
@@ -4534,10 +4553,15 @@ macro_rules! names_help {
 
 pub(crate) const NAMES_HELP: &str = names_help!();
 
-/// What the user should know of an import another version of the app saved.
+/// What the user should know of an import: a repair made when it opened, or what another
+/// version of the app saved.
 fn import_note(doc: &Document, id: FeatureId) -> Option<Value> {
-    let (_, note) = doc.model().import_notes().into_iter().find(|(import, _)| import.0 == id as u32)?;
-    Some(json!(note))
+    if let Some((_, note)) = doc.model().import_notes().into_iter().find(|(import, _)| import.0 == id as u32) {
+        return Some(json!(note));
+    }
+    let record = doc.model().import_record(soliddraft_model::FeatureId(id as u32))?;
+    let message = crate::import::report::repair_sentence(record)?;
+    Some(json!({ "message": message, "changed": false }))
 }
 
 /// The tools whose replies shorten what was read from a file unless `full_report` asks.

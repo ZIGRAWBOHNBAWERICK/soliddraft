@@ -88,6 +88,9 @@ pub struct RepairRecord {
     /// this reading of the file and is never saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tolerant: Option<SharedJson>,
+    /// The IGES repair route's record, with the trim gaps and movements it measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iges_repair: Option<serde_json::Value>,
 }
 
 impl RepairRecord {
@@ -96,6 +99,37 @@ impl RepairRecord {
     pub fn largest_movement_mm(&self) -> Option<f64> {
         let faces = self.face_tolerances.iter().map(|f| &f.deviation_upper_mm);
         faces.filter_map(|mm| mm.parse().ok()).filter(|mm| *mm > 0.0).reduce(f64::max)
+    }
+
+    /// Whether the import had to repair anything to close the body.
+    pub fn was_repaired(&self) -> bool {
+        self.largest_repair_mm().is_some()
+            || self.derivative.is_some()
+            || self.iges_repair.as_ref().is_some_and(|record| {
+                record["components"]
+                    .as_array()
+                    .is_some_and(|parts| parts.iter().any(|part| part["outcome"].as_str() == Some("repaired")))
+            })
+    }
+
+    /// The largest distance, in millimetres, any repair moved geometry or closed a trim gap.
+    pub fn largest_repair_mm(&self) -> Option<f64> {
+        let mut largest = self.largest_movement_mm();
+        let Some(record) = &self.iges_repair else { return largest };
+        let mut any = |mm: &serde_json::Value| {
+            if let Some(mm) = mm.as_str().and_then(|text| text.parse::<f64>().ok()).filter(|mm| *mm > 0.0) {
+                largest = Some(largest.map_or(mm, |have| have.max(mm)));
+            }
+        };
+        for part in record["components"].as_array().into_iter().flatten() {
+            for moved in part["movements"].as_array().into_iter().flatten() {
+                any(&moved["displacement_upper_mm"]);
+            }
+            for gap in part["gaps"].as_array().into_iter().flatten() {
+                any(&gap["distance_upper_mm"]);
+            }
+        }
+        largest
     }
 }
 

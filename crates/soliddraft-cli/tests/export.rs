@@ -173,15 +173,38 @@ fn an_allowance_above_the_application_limit_is_refused_before_the_part_opens() {
 }
 
 #[test]
-fn an_iges_refusal_leaves_the_whole_batch_untouched() {
-    let dir = std::env::temp_dir().join(format!("soliddraft-cli-iges-refusal-{}", std::process::id()));
+fn a_refusal_of_one_format_leaves_the_whole_batch_untouched() {
+    let dir = std::env::temp_dir().join(format!("soliddraft-cli-batch-refusal-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // A box far from the origin, where a print cannot be held to 0.00001 mm.
+    let mut recipe: Value = serde_json::from_str(include_str!("../../../recipes/box.json")).unwrap();
+    recipe["steps"][0]["rectangle"]["center"][0] = serde_json::json!(99900.1);
+    let input = dir.join("offset.json");
+    std::fs::write(&input, serde_json::to_vec(&recipe).unwrap()).unwrap();
+    let files = ["previous.step", "previous.iges", "previous.stl"].map(|name| dir.join(name));
+    let sentinel = b"previous export";
+    let mut export = Process::new(env!("CARGO_BIN_EXE_soliddraft"));
+    export.arg("export").arg(&input).args(["--accuracy-mm", "0.00001"]);
+    for file in &files {
+        std::fs::write(file, sentinel).unwrap();
+        export.arg("--out").arg(file);
+    }
+    let out = export.output().unwrap();
+    assert!(!out.status.success());
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(error.contains("--accuracy-mm"), "{error}");
+    for file in files {
+        assert_eq!(std::fs::read(file).unwrap(), sentinel);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_rounded_part_is_written_as_step_and_iges_in_one_batch() {
+    let dir = std::env::temp_dir().join(format!("soliddraft-cli-iges-rounded-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let recipe = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../recipes/fillet.json");
-    let step = dir.join("previous.step");
-    let iges = dir.join("previous.iges");
-    let sentinel = b"previous export";
-    std::fs::write(&step, sentinel).unwrap();
-    std::fs::write(&iges, sentinel).unwrap();
+    let (step, iges) = (dir.join("rounded.step"), dir.join("rounded.iges"));
     let out = Process::new(env!("CARGO_BIN_EXE_soliddraft"))
         .arg("export")
         .arg(recipe)
@@ -191,11 +214,10 @@ fn an_iges_refusal_leaves_the_whole_batch_untouched() {
         .arg(&iges)
         .output()
         .unwrap();
-    assert!(!out.status.success());
-    let error = String::from_utf8_lossy(&out.stderr);
-    assert!(error.contains("written as IGES"), "{error}");
-    assert_eq!(std::fs::read(step).unwrap(), sentinel);
-    assert_eq!(std::fs::read(iges).unwrap(), sentinel);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(std::fs::read(step).unwrap().starts_with(b"ISO-10303-21;"));
+    let written = String::from_utf8(std::fs::read(iges).unwrap()).unwrap();
+    assert!(written.lines().last().is_some_and(|last| last.get(72..73) == Some("T")), "{written:.200}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 

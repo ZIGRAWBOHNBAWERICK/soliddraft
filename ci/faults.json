@@ -106,8 +106,8 @@
       "changes": [
         {
           "file": "crates/soliddraft-kernel-catallax/src/lib.rs",
-          "find": "\"a chamfer needs at least one edge\".into()));\n            }\n            self.either_way(",
-          "put": "\"a chamfer needs at least one edge\".into()));\n            }\n            let edges = if FAULT { &edges[..1] } else { edges };\n            self.either_way("
+          "find": "\"a chamfer needs at least one edge\".into()));\n            }\n            let refs = self.edge_edit_refs(body, edges)?;",
+          "put": "\"a chamfer needs at least one edge\".into()));\n            }\n            let edges = if FAULT { &edges[..1] } else { edges };\n            let refs = self.edge_edit_refs(body, edges)?;"
         }
       ]
     },
@@ -194,8 +194,8 @@
       "changes": [
         {
           "file": "crates/soliddraft-kernel-catallax/src/drawing_queries.rs",
-          "find": "            visible: visibility != Visibility::Hidden,\n            uncertain: visibility == Visibility::Uncertain,\n            smooth,\n            approximate: curve.fit.is_some() || visibility == Visibility::Uncertain || approximate_body,\n        });\n    }\n    let mut approximate = view_marks(&drawn.marks);",
-          "put": "            visible: visibility != Visibility::Hidden || FAULT,\n            uncertain: visibility == Visibility::Uncertain,\n            smooth,\n            approximate: curve.fit.is_some() || visibility == Visibility::Uncertain || approximate_body,\n        });\n    }\n    let mut approximate = view_marks(&drawn.marks);"
+          "find": "        visible: visibility != Visibility::Hidden,\n        uncertain: undecided,",
+          "put": "        visible: visibility != Visibility::Hidden || FAULT,\n        uncertain: undecided,"
         }
       ]
     },

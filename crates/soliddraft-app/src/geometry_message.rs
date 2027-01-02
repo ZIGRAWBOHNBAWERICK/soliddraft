@@ -486,6 +486,8 @@ fn known(message: &str) -> Option<String> {
         "The fillet surface could not be fitted along these edges. Try a different radius or select different edges."
     } else if says(&["recipe.ambiguous-reference"]) {
         "This selection matches more than one edge or face. Pick the intended edge or face again."
+    } else if says(&["the tilted wall leaves the face that it goes on into"]) {
+        "The face beside this one runs on smoothly from it, so tilting this face alone would pull them apart. Tilt both faces, or draft before rounding."
     } else if says(&["draft.parallel-face-normal"]) {
         "Draft cannot tilt a face that lies across the pull. Pick side faces."
     } else if has_code(message, "draft") {

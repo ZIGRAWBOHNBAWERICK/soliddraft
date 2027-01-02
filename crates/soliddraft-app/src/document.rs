@@ -2612,6 +2612,9 @@ pub struct Document {
     /// A copy that only shows what commands make of a feature's definition: it builds
     /// sketches, whose planes later commands read, and no body.
     unbuilt: bool,
+    /// A copy a part's script is making the part in from nothing. As in a rebuild, a step
+    /// that takes nothing from the part stays: deleting an earlier one may leave it so.
+    replayed: bool,
 }
 
 fn kv(v: soliddraft_kernel_api::Vec3) -> Vec3 {
@@ -2696,6 +2699,7 @@ impl Document {
             kept_apart: false,
             headless: false,
             unbuilt: false,
+            replayed: false,
         };
         doc.sync();
         doc.retain_proved_revision();
@@ -2768,6 +2772,7 @@ impl Document {
             kept_apart: self.kept_apart,
             headless: self.headless,
             unbuilt: self.unbuilt,
+            replayed: self.replayed,
         }
     }
 
@@ -4224,6 +4229,13 @@ impl Document {
                 }
                 return Err(msg);
             }
+            if !deferred
+                && !self.replayed
+                && let Some(why) = done.created.and_then(|id| self.model.took_nothing(id))
+            {
+                self.withdraw(depth, drawn, retained).map_err(|e| format!("{why}; {e}"))?;
+                return Err(why.to_owned());
+            }
             // A body with no display mesh would leave the viewport empty, so it does not
             // replace the part on screen.
             if !deferred
@@ -4292,7 +4304,8 @@ impl Document {
                 model::FeatureKind::Sweep(s) => Some(s.sketch),
                 _ => None,
             };
-            let mut body = sketch.and_then(|id| self.model.feature(id)).map_or(self.active_body, |f| f.body);
+            let mut body =
+                sketch.and_then(|id| self.model.feature(id)).map_or_else(|| self.body_made_on(&kind), |f| f.body);
             if !merge && self.model.features().iter().any(|f| f.body == body && makes_solid(&f.kind)) {
                 body = self.model.next_body();
             }
@@ -5225,6 +5238,7 @@ impl Document {
     /// Empties a copy for a script that builds the part from nothing.
     pub(crate) fn start_fresh(&mut self, ids: Vec<model::FeatureId>) {
         self.model.start_fresh(ids);
+        self.replayed = true;
         (self.rollback, self.active_body) = (None, 0);
         self.after_change();
     }
@@ -5248,6 +5262,45 @@ impl Document {
     /// Gives the features a copy makes next these ids.
     pub(crate) fn plan_ids(&mut self, ids: Vec<model::FeatureId>) {
         self.model.plan_ids(ids);
+    }
+
+    /// The body a feature with no sketch of its own joins: the one that holds the faces,
+    /// edges or features it is made on. The active body where it names none, or names that
+    /// body too.
+    fn body_made_on(&self, kind: &model::FeatureKind) -> u32 {
+        // A combine's target is the body it is added to, and what it reads is its tool.
+        if matches!(kind, model::FeatureKind::Combine { .. }) {
+            return self.active_body;
+        }
+        // A new body that is still empty takes the sketch or plane drawn on another's face.
+        let placed = matches!(kind, model::FeatureKind::Sketch(_)) || kind.is_plane();
+        if placed && !self.model.features().iter().any(|f| f.body == self.active_body) {
+            return self.active_body;
+        }
+        // Where a body's faces are now: a combine takes its tool into its own body.
+        let holder = |mut body: u32| {
+            while let Some(combine) = self
+                .model
+                .features()
+                .iter()
+                .find(|f| matches!(f.kind, model::FeatureKind::Combine { tool, .. } if tool == body))
+            {
+                body = combine.body;
+            }
+            body
+        };
+        let read = kind.dependencies().into_iter().filter_map(|id| self.model.feature(id));
+        // Sketches and planes place a feature; they are not what it is made on.
+        let bodies: Vec<u32> = read
+            .filter(|f| {
+                !matches!(f.kind, model::FeatureKind::Sketch(_) | model::FeatureKind::Parting(_)) && !f.kind.is_plane()
+            })
+            .map(|f| holder(f.body))
+            .collect();
+        match bodies.first() {
+            Some(&first) if !bodies.contains(&self.active_body) => first,
+            _ => self.active_body,
+        }
     }
 
     /// Takes back ids given to what has been abandoned.

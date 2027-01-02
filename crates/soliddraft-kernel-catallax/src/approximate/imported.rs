@@ -453,7 +453,7 @@ fn of_a_file(text: String, solids: usize) -> StepExport {
         },
         views: Vec::new(),
         faces: Vec::new(),
-    })
+    }
 }
 
 /// The bodies at `places` of an opened file, written as the whole file is: each as its own

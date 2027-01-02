@@ -39,7 +39,18 @@ struct Request {
     flip: bool,
 }
 
-type Answer = Result<Arc<DisplayMesh>, String>;
+/// A section's mesh, and whether its cap was cut from the display mesh because the
+/// kernel had no exact cut for that plane, which the window then says.
+#[derive(Clone)]
+struct Cut {
+    mesh: Arc<DisplayMesh>,
+    display_only: bool,
+}
+
+type Answer = Result<Cut, String>;
+
+/// What the window says over a cap cut from the display mesh.
+const DISPLAY_ONLY_CAP: &str = "The exact cut could not be made at this plane, so the section shown is approximate.";
 
 struct Pending {
     request: Request,
@@ -202,8 +213,11 @@ impl State {
                         &params,
                     )
                 });
-                let result =
-                    if work.exhausted { Err("This section is too complex. Try another plane.".into()) } else { result };
+                // A cut of the display mesh stands although the exact cut before it used up the work.
+                let result = match result {
+                    Err(_) if work.exhausted => Err("This section is too complex. Try another plane.".into()),
+                    result => result,
+                };
                 let _ = sender.send(result);
                 ctx.request_repaint();
             });
@@ -228,7 +242,15 @@ impl State {
             return None;
         }
         let (request, answer) = self.cached.as_ref()?;
-        (Some(request) == self.request(doc).as_ref()).then(|| answer.as_ref().ok().map(Arc::clone)).flatten()
+        (Some(request) == self.request(doc).as_ref())
+            .then(|| answer.as_ref().ok().map(|cut| cut.mesh.clone()))
+            .flatten()
+    }
+
+    /// Whether the section shown has a cap cut from the display mesh.
+    pub fn display_only(&self, doc: &Document) -> bool {
+        self.mesh(doc).is_some()
+            && self.cached.as_ref().is_some_and(|(_, answer)| answer.as_ref().is_ok_and(|cut| cut.display_only))
     }
 
     pub fn show(&mut self, ctx: &egui::Context, doc: &Document, view: egui::Rect) {
@@ -293,12 +315,19 @@ impl State {
                     ui.label("Previewing section");
                 } else {
                     let request = self.request(doc);
+                    let live_cap = self.gpu_plane(doc).is_some();
                     match self.cached.as_ref().filter(|(cached, _)| Some(cached) == request.as_ref()) {
+                        Some((_, Err(_))) if live_cap => {
+                            crate::look::error(ui, DISPLAY_ONLY_CAP);
+                        }
                         Some((_, Err(error))) => {
                             crate::look::error(ui, error);
                         }
-                        Some((_, Ok(mesh))) if mesh.indices.is_empty() => {
+                        Some((_, Ok(cut))) if cut.mesh.indices.is_empty() => {
                             ui.label("Nothing of the part is on this side of the plane");
+                        }
+                        Some((_, Ok(cut))) if cut.display_only => {
+                            crate::look::error(ui, DISPLAY_ONLY_CAP);
                         }
                         Some(_) => {}
                         None => {
@@ -330,8 +359,10 @@ fn cut_bodies(
         return cut_one(kernel, *body, plane, flip, params);
     }
     let mut mesh = DisplayMesh::default();
+    let mut display_only = false;
     for body in bodies {
-        let cut = cut_one(kernel, *body, plane, flip, params)?;
+        let Cut { mesh: cut, display_only: from_display } = cut_one(kernel, *body, plane, flip, params)?;
+        display_only |= from_display;
         let offset = mesh.positions.len() as u32;
         mesh.positions.extend_from_slice(&cut.positions);
         mesh.normals.extend_from_slice(&cut.normals);
@@ -342,7 +373,7 @@ fn cut_bodies(
         mesh.edges.extend_from_slice(&cut.edges);
         mesh.corners.extend_from_slice(&cut.corners);
     }
-    Ok(Arc::new(mesh))
+    Ok(Cut { mesh: Arc::new(mesh), display_only })
 }
 
 #[cfg(test)]
@@ -353,10 +384,10 @@ fn cut_mesh(
     flip: bool,
     params: &soliddraft_kernel_api::TessellationParams,
 ) -> Result<Arc<DisplayMesh>, String> {
-    cut_one(kernel, body, plane, flip, params)
+    cut_one(kernel, body, plane, flip, params).map(|cut| cut.mesh)
 }
 
-/// One body cut on the plane by the kernel.
+/// One body cut on the plane: by the kernel where it can, else on its display mesh.
 fn cut_one(
     kernel: &dyn Kernel,
     body: BodyId,
@@ -364,7 +395,7 @@ fn cut_one(
     flip: bool,
     params: &soliddraft_kernel_api::TessellationParams,
 ) -> Answer {
-    let build = || -> Result<Arc<DisplayMesh>, soliddraft_kernel_api::KernelError> {
+    let build = || -> Result<(Arc<DisplayMesh>, bool), soliddraft_kernel_api::KernelError> {
         if !plane.is_well_formed() {
             return Err(soliddraft_kernel_api::KernelError::InvalidInput("invalid section plane".into()));
         }
@@ -389,10 +420,11 @@ fn cut_one(
         }
         // Only conservative outside bounds can skip the cut; tangential size cannot erase a slab.
         if at <= near {
-            return Ok(Arc::new(DisplayMesh::default()));
+            return Ok((Arc::new(DisplayMesh::default()), false));
         }
         if at >= far {
-            return preview_mesh(kernel, body, params).map_err(soliddraft_kernel_api::KernelError::InvalidInput);
+            let whole = preview_mesh(kernel, body, params).map_err(soliddraft_kernel_api::KernelError::InvalidInput)?;
+            return Ok((whole, false));
         }
         let centre = bbox.center();
         let tool_plane = Plane { origin: centre - normal * (centre.dot(normal) - at), normal, x_dir: plane.x_dir };
@@ -421,10 +453,16 @@ fn cut_one(
             let _ = kernel.release(cut.body);
             mesh.map_err(soliddraft_kernel_api::KernelError::InvalidInput)
         };
-        exact()
+        let on_display = || Ok((mesh_cut(kernel, body, tool_plane.origin, normal, size, params)?, true));
+        // Where the kernel cannot make the cut, the view is not lost: the display mesh is cut,
+        // and the window says that what it shows is approximate.
+        exact().map(|mesh| (mesh, false)).or_else(|error| {
+            log::info!("Section view: cutting the display mesh instead: {error}");
+            on_display()
+        })
     };
     build()
-        .map(|mut mesh| {
+        .map(|(mut mesh, display_only)| {
             let display = Arc::make_mut(&mut mesh);
             display.face_picks.fill(0);
             for ((point, normal), feature) in
@@ -436,12 +474,43 @@ fn cut_one(
                     *feature = crate::document::PREVIEW_MADE;
                 }
             }
-            mesh
+            Cut { mesh, display_only }
         })
         .map_err(|error| {
             log::warn!("Section view: {error}");
             "Could not cut this part on that plane. Try another plane or offset.".into()
         })
+}
+
+/// `body`'s display mesh with the side `normal` points to cut away and the cut capped,
+/// and its edges clipped to the plane.
+fn mesh_cut(
+    kernel: &dyn Kernel,
+    body: BodyId,
+    origin: Vec3,
+    normal: Vec3,
+    size: f64,
+    params: &soliddraft_kernel_api::TessellationParams,
+) -> Result<Arc<DisplayMesh>, soliddraft_kernel_api::KernelError> {
+    use soliddraft_kernel_api::drawing::section;
+    let mesh = kernel.rendering(body, params)?;
+    let cut = section::cut_and_cap(&mesh, origin, normal, size)?;
+    let topology = kernel.topology(body)?;
+    let mut display = crate::document::section_display_mesh(&cut, &topology);
+    let at = origin.dot(normal);
+    let past = |p: Vec3| p.dot(normal) - at;
+    let edges = kernel.rendering_edges(body, params).unwrap_or_else(|error| {
+        log::warn!("Section view: edges of body {body:?}: {error}");
+        Vec::new()
+    });
+    let point = |p: Vec3| glam::Vec3::new(p.x as f32, p.y as f32, p.z as f32);
+    for edge in &edges {
+        for run in section::clip_polyline(&edge.points, &past, 1e-6 * size) {
+            let segments = run.windows(2).flat_map(|w| [point(w[0]), point(w[1])]).collect();
+            display.edges.push(crate::document::DisplayEdge { pick: 0, segments });
+        }
+    }
+    Ok(Arc::new(display))
 }
 
 #[cfg(test)]
@@ -550,6 +619,21 @@ mod tests {
     }
 
     #[test]
+    fn a_cut_the_kernel_cannot_make_is_shown_from_the_display_and_marked() {
+        let doc = block();
+        let body = doc.display_body().unwrap();
+        let plane = Plane::XY.with_origin(Vec3::new(0.0, 0.0, 10.0));
+        // No work is left for a Boolean, as where the engine has no cut to give.
+        let (cut, _) = soliddraft_kernel_catallax::with_request_allowance(1, || {
+            cut_one(doc.kernel().as_ref(), body, plane, false, &doc.tess_params)
+        });
+        let Cut { mesh, display_only } = cut.unwrap();
+        assert!(display_only, "the window says the cap is cut from the display");
+        assert!((volume(&mesh) - 24_000.0).abs() < 0.1, "a capped half has half the source volume");
+        assert!(mesh.face_features.contains(&crate::document::PREVIEW_MADE), "the cap has its own tint");
+    }
+
+    #[test]
     fn a_cap_keeps_the_opening_through_a_hollow_part() {
         let kernel = crate::startup::kernel();
         let mut profile = Profile::rectangle(Plane::XY, Point2::new(0.0, 0.0), 60.0, 40.0);
@@ -585,7 +669,7 @@ mod tests {
     }
 
     #[test]
-    fn a_body_built_within_a_tolerance_is_cut_and_capped() {
+    fn a_body_built_within_a_tolerance_is_cut_on_its_mesh_and_capped() {
         let kernel = soliddraft_kernel_catallax::CatallaxKernel::with_numerical_stand_in(&[
             soliddraft_kernel_api::OpKind::Extrude,
         ]);
@@ -600,7 +684,8 @@ mod tests {
             soliddraft_kernel_api::BodyAccuracy::Approximate { .. }
         ));
         let plane = Plane::XY.with_origin(Vec3::new(0.0, 0.0, 10.0));
-        let mesh = cut_one(&kernel, part.body, plane, false, &Default::default()).unwrap();
+        let Cut { mesh, display_only } = cut_one(&kernel, part.body, plane, false, &Default::default()).unwrap();
+        assert!(!display_only, "the engine cuts this body itself, so the window says nothing");
         let cap: Vec<usize> = (0..mesh.triangle_count())
             .filter(|t| mesh.face_features[mesh.indices[3 * t] as usize] == crate::document::PREVIEW_MADE)
             .collect();
@@ -625,7 +710,7 @@ mod tests {
         let (send, answer) = mpsc::channel();
         state.pending = Some(Pending { request: old, answer });
         state.offset += 2.0;
-        send.send(Ok(Arc::new(DisplayMesh::default()))).unwrap();
+        send.send(Ok(Cut { mesh: Arc::new(DisplayMesh::default()), display_only: false })).unwrap();
         let wanted = state.request(&doc);
         state.receive(wanted.as_ref(), &egui::Context::default());
         assert!(state.pending.is_none(), "the old answer is taken");

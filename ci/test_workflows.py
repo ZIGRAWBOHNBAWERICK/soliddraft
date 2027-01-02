@@ -222,7 +222,36 @@ class WindowsInstallerAssociations(unittest.TestCase):
 
 
 class BoatRunners(unittest.TestCase):
-    def test_no_pull_request_reaches_a_private_machine(self):
+    def test_the_merge_test_sends_only_the_owners_own_code_to_boat(self):
+        text = next(p for p in WORKFLOWS if p.name == 'merge.yml').read_text()
+        jobs = dict(re.findall(r"^  ([\w-]+):\n(.*?)(?=^  [\w-]+:|\Z)", text, re.M | re.S))
+        repository, owner = 'ZIGRAWBOHNBAWERICK/soliddraft', 'BohnBawerick'
+
+        def pull_request(author=owner, head=repository):
+            return dict(event_name='pull_request',
+                        event={'pull_request': {'user': {'login': author}, 'head': {'repo': {'full_name': head}}}})
+
+        cases = [
+            ('a push to main', {}, 'boat-large'),
+            ("the owner's pull request", pull_request(), 'boat-large'),
+            ('a fork', pull_request(head='fork/soliddraft'), 'ubuntu-latest'),
+            ("another author's branch", pull_request(author='outsider'), 'ubuntu-latest'),
+            ('another actor', {'actor': 'outsider'}, 'ubuntu-latest'),
+            ('another user starting it again', {'triggering_actor': 'outsider'}, 'ubuntu-latest'),
+            ('another repository', {'repository': 'fork/soliddraft'}, 'ubuntu-latest'),
+        ]
+        for job in ('lint', 'tests', 'browser'):
+            expression = re.search(r'^    runs-on: \$\{\{ (.*) \}\}$', jobs[job], re.M)[1]
+            for name, change, expected in cases:
+                values = dict(dict(repository=repository, actor=owner, triggering_actor=owner,
+                                   event_name='push'), **change)
+                with self.subTest(job=job, run=name):
+                    self.assertEqual(evaluate(expression, **values, variables={'USE_BOAT': 'true'}), expected)
+                    self.assertEqual(evaluate(expression, **values, variables={'USE_BOAT': 'false'}),
+                                     'ubuntu-latest')
+        self.assertIn('    runs-on: ubuntu-latest\n', jobs['gate'])
+
+    def test_no_pull_request_reaches_a_machine_of_the_owner(self):
         # The jobs trust who started the run. A pull request brings code of others under that name.
         for path in WORKFLOWS:
             text = path.read_text()

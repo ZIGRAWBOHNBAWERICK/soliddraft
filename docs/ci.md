@@ -1,6 +1,10 @@
 # Continuous integration
 
-Pushes to branches other than `main` and `release/**` run `branch-check.yml` on a GitHub-hosted Ubuntu runner. It checks Rust formatting and Clippy, then builds the desktop app.
+A push to a work branch starts no check; the [merge test](#merge-test) runs on its pull request. `branch-check.yml` runs only by hand, for a branch that has no pull request yet. It checks Rust formatting and Clippy on a GitHub-hosted Ubuntu runner, then builds the desktop app:
+
+```sh
+gh workflow run branch-check.yml --ref <branch>
+```
 
 ## Lane check
 
@@ -25,6 +29,8 @@ To run it locally:
 ci/run lint
 python3 ci/merge-tests.py run
 ```
+
+After `ci/run lint`, the lint job runs Clippy without `--all-targets` and builds `soliddraft-app` with its default features. Tests bring in dependencies that can hide an error in what the app is built from.
 
 ## Step score
 
@@ -295,7 +301,7 @@ The versioned `release_limitations` records disclose measured strict timing fail
 
 ## Superseded runs
 
-A new push to a work branch cancels the older Branch check run for that branch. Each work branch has its own concurrency group.
+A new Branch check run cancels the older one for that branch. Each work branch has its own concurrency group.
 
 A new push to a pull request cancels its older merge test, queued runs included. Runs on `main` each finish. The nightly run of Hosted CI has a group of its own. Release branch runs each use their own run id and never cancel one another. Manual runs use the pushed ref, and the benchmark input suffixes keep benchmark runs separate from normal runs. `ci/test_workflows.py`, run in the lint job, checks these groups and cancellation settings, including a pull request from a branch called `main`. Other workflows retain independent main runs.
 

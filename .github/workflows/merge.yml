@@ -39,6 +39,10 @@ jobs:
           shared-key: native-dev
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ci/run lint
+      # What the app is built from, without the test-only dependencies that every other step of
+      # this workflow brings in.
+      - run: cargo clippy --locked --workspace --all-features -- -D warnings
+      - run: cargo build --locked -p soliddraft-app
 
   tests:
     name: Quick tests, and what must never break (${{ matrix.share }}/2)
